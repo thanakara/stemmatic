@@ -2,6 +2,7 @@
 
 mod data;
 mod raw;
+mod shard;
 
 use std::fs;
 use std::path::PathBuf;
@@ -22,6 +23,23 @@ struct Cli {
 enum Command {
     /// Raw-disk write/read and blake3 baselines (the ceiling for qvr's I/O paths).
     Raw(RawArgs),
+    /// qvr shard write/read vs raw 128 MiB files (same bytes, same threads).
+    Shard(ShardArgs),
+}
+
+#[derive(clap::Args)]
+struct ShardArgs {
+    #[arg(long, default_value_t = 1024)]
+    dims: usize,
+    /// Number of shards (128 MiB of vectors each).
+    #[arg(long, default_value_t = 32)]
+    shards: usize,
+    #[arg(long, default_value_t = 8)]
+    threads: usize,
+    #[arg(long, default_value = "bench-data")]
+    dir: PathBuf,
+    #[arg(long, default_value_t = 42)]
+    seed: u64,
 }
 
 #[derive(clap::Args)]
@@ -68,7 +86,45 @@ struct Machine {
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Raw(args) => run_raw(&args),
+        Command::Shard(args) => run_shard(&args),
     }
+}
+
+fn run_shard(args: &ShardArgs) -> Result<()> {
+    fs::create_dir_all(&args.dir)?;
+    let r = shard::run(&args.dir, args.seed, args.dims, args.shards, args.threads)?;
+    println!(
+        "{} shards x {} rows x {} dims = {:.2} GB payload, {} threads",
+        r.shards,
+        r.rows_per_shard,
+        r.dims,
+        r.payload_bytes as f64 / 1e9,
+        r.threads
+    );
+    println!("{:>6} {:>12} {:>12}", "", "write GB/s", "read GB/s");
+    println!(
+        "{:>6} {:>12.2} {:>12.2}",
+        "raw", r.raw.write_gbps, r.raw.read_gbps
+    );
+    println!(
+        "{:>6} {:>12.2} {:>12.2}",
+        "qvr", r.qvr.write_gbps, r.qvr.read_gbps
+    );
+    println!(
+        "{:>6} {:>11.0}% {:>11.0}%",
+        "ratio",
+        r.write_ratio * 100.0,
+        r.read_ratio * 100.0
+    );
+    let created_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let out = args
+        .dir
+        .join("results")
+        .join(format!("shard-{created_unix}.json"));
+    fs::create_dir_all(out.parent().unwrap())?;
+    fs::write(&out, serde_json::to_string_pretty(&r)?)?;
+    println!("results: {}", out.display());
+    Ok(())
 }
 
 fn run_raw(args: &RawArgs) -> Result<()> {

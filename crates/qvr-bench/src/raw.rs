@@ -68,7 +68,7 @@ fn single_stream(dir: &Path, pool: &[u8], bytes: u64) -> Result<Throughput> {
 }
 
 /// `bytes` split into SHARD_BYTES files, written then read by `threads` workers.
-fn sharded(dir: &Path, pool: &[u8], bytes: u64, threads: usize) -> Result<Throughput> {
+pub fn sharded(dir: &Path, pool: &[u8], bytes: u64, threads: usize) -> Result<Throughput> {
     let shard = SHARD_BYTES as u64;
     let files: Vec<(PathBuf, u64)> = (0..bytes.div_ceil(shard))
         .map(|i| {
@@ -77,8 +77,8 @@ fn sharded(dir: &Path, pool: &[u8], bytes: u64, threads: usize) -> Result<Throug
         })
         .collect();
 
-    let write = timed(|| for_each_parallel(&files, threads, |p, n| write_file(p, pool, n)))?;
-    let read = timed(|| for_each_parallel(&files, threads, read_file))?;
+    let write = timed(|| for_each_parallel(&files, threads, |(p, n)| write_file(p, pool, *n)))?;
+    let read = timed(|| for_each_parallel(&files, threads, |(p, n)| read_file(p, *n)))?;
     for (path, _) in &files {
         fs::remove_file(path)?;
     }
@@ -86,17 +86,18 @@ fn sharded(dir: &Path, pool: &[u8], bytes: u64, threads: usize) -> Result<Throug
 }
 
 /// Run `f` over `items` on `threads` scoped workers pulling from a shared index.
-fn for_each_parallel<F>(items: &[(PathBuf, u64)], threads: usize, f: F) -> Result<()>
+pub fn for_each_parallel<T, F>(items: &[T], threads: usize, f: F) -> Result<()>
 where
-    F: Fn(&Path, u64) -> Result<()> + Sync,
+    T: Sync,
+    F: Fn(&T) -> Result<()> + Sync,
 {
     let next = AtomicUsize::new(0);
     std::thread::scope(|s| {
         let workers: Vec<_> = (0..threads.max(1))
             .map(|_| {
                 s.spawn(|| -> Result<()> {
-                    while let Some((path, size)) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        f(path, *size)?;
+                    while let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        f(item)?;
                     }
                     Ok(())
                 })
@@ -161,13 +162,13 @@ pub fn hash(pool: &[u8]) -> HashResult {
     }
 }
 
-fn timed(f: impl FnOnce() -> Result<()>) -> Result<Duration> {
+pub fn timed(f: impl FnOnce() -> Result<()>) -> Result<Duration> {
     let start = Instant::now();
     f()?;
     Ok(start.elapsed())
 }
 
-fn throughput(bytes: u64, write: Duration, read: Duration) -> Throughput {
+pub fn throughput(bytes: u64, write: Duration, read: Duration) -> Throughput {
     Throughput {
         write_gbps: gbps(bytes, write),
         read_gbps: gbps(bytes, read),

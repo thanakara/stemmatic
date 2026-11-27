@@ -26,6 +26,12 @@ pub enum Error {
     InvalidHead(String),
     #[error("repository is locked by another qvr process ({})", .0.display())]
     Locked(PathBuf),
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
+    #[error("corrupt object {}: {message}", path.display())]
+    Corrupt { path: PathBuf, message: String },
+    #[error(transparent)]
+    Arrow(#[from] arrow_schema::ArrowError),
 }
 
 /// Attach the path an I/O error happened on.

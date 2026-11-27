@@ -7,6 +7,7 @@ mod id;
 mod lock;
 mod object;
 mod refs;
+pub mod shard;
 mod store;
 
 pub use error::{Error, Result};
@@ -14,6 +15,7 @@ pub use id::ObjectId;
 pub use lock::WriteLock;
 pub use object::{ObjectKind, ObjectWriter};
 pub use refs::Head;
+pub use shard::Shard;
 pub use store::{DIR, Store};
 
 /// On-disk format version written by this crate.

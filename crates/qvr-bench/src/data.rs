@@ -26,21 +26,26 @@ impl SplitMix64 {
     }
 }
 
-/// `rows` L2-normalised vectors of `dims` f32, row-major, as little-endian bytes.
+/// `rows` L2-normalised vectors of `dims` f32, row-major.
 ///
 /// Random floats are a realistic worst case: real embeddings don't compress either.
-pub fn vectors_le_bytes(seed: u64, rows: usize, dims: usize) -> Vec<u8> {
+pub fn vectors(seed: u64, rows: usize, dims: usize) -> Vec<f32> {
     let mut rng = SplitMix64::new(seed);
-    let mut row = vec![0f32; dims];
-    let mut out = Vec::with_capacity(rows * dims * 4);
-    for _ in 0..rows {
+    let mut out = vec![0f32; rows * dims];
+    for row in out.chunks_mut(dims) {
         row.iter_mut().for_each(|x| *x = rng.next_f32());
         let norm = row.iter().map(|x| x * x).sum::<f32>().sqrt();
-        for x in &row {
-            out.extend_from_slice(&(x / norm).to_le_bytes());
-        }
+        row.iter_mut().for_each(|x| *x /= norm);
     }
     out
+}
+
+/// [`vectors`] as little-endian bytes.
+pub fn vectors_le_bytes(seed: u64, rows: usize, dims: usize) -> Vec<u8> {
+    vectors(seed, rows, dims)
+        .iter()
+        .flat_map(|x| x.to_le_bytes())
+        .collect()
 }
 
 #[cfg(test)]
