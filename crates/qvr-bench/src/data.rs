@@ -56,10 +56,12 @@ mod tests {
     #[test]
     fn rows_are_unit_norm() {
         let bytes = vectors_le_bytes(42, 4, 1024);
-        for row in bytes.chunks_exact(1024 * 4) {
+        for row in bytes.as_chunks::<{ 1024 * 4 }>().0 {
             let norm: f32 = row
-                .chunks_exact(4)
-                .map(|b| f32::from_le_bytes(b.try_into().unwrap()).powi(2))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b).powi(2))
                 .sum::<f32>()
                 .sqrt();
             assert!((norm - 1.0).abs() < 1e-5, "norm = {norm}");

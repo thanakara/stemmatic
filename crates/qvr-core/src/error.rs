@@ -1,0 +1,43 @@
+use std::path::{Path, PathBuf};
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{}: {source}", path.display())]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("not a qvr repository (no .qvr/ in {} or any parent)", .0.display())]
+    NotARepo(PathBuf),
+    #[error("already a qvr repository: {}", .0.display())]
+    AlreadyInitialized(PathBuf),
+    #[error("unsupported format version {found} (this qvr supports {supported})")]
+    UnsupportedFormat { found: u32, supported: u32 },
+    #[error("invalid config {}: {message}", path.display())]
+    Config { path: PathBuf, message: String },
+    #[error("invalid object id {0:?}")]
+    InvalidObjectId(String),
+    #[error("invalid branch name {0:?}")]
+    InvalidBranchName(String),
+    #[error("invalid HEAD: {0:?}")]
+    InvalidHead(String),
+    #[error("repository is locked by another qvr process ({})", .0.display())]
+    Locked(PathBuf),
+}
+
+/// Attach the path an I/O error happened on.
+pub(crate) trait IoContext<T> {
+    fn at(self, path: &Path) -> Result<T>;
+}
+
+impl<T> IoContext<T> for std::io::Result<T> {
+    fn at(self, path: &Path) -> Result<T> {
+        self.map_err(|source| Error::Io {
+            path: path.to_path_buf(),
+            source,
+        })
+    }
+}
