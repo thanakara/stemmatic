@@ -1,0 +1,21 @@
+# Rust
+/target/
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+
+# Benchmark data and scratch repos
+/bench-data/
+.qvr/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

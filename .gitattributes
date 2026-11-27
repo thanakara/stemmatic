@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.arrow binary
+*.npy binary
+*.parquet binary
+*.safetensors binary

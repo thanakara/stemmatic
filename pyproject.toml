@@ -1,0 +1,53 @@
+[project]
+name = "qvr"
+version = "0.0.0"
+description = "Version control for embeddings"
+requires-python = ">=3.12"
+dependencies = []
+
+# No build-system yet: the maturin backend arrives with crates/qvr-py in M1.
+[tool.uv]
+package = false
+
+[dependency-groups]
+dev = [
+    "pre-commit",
+    "ruff",
+    "pytest",
+]
+
+[tool.ruff]
+line-length = 100
+# target-version is inferred from requires-python.
+
+[tool.ruff.format]
+docstring-code-format = true
+
+[tool.ruff.lint]
+# Explicit list (not "ALL"), so upgrades never switch on new rules silently.
+select = [
+    "E", "W", "F",  # pycodestyle + pyflakes: the essentials
+    "I",            # import sorting
+    "UP",           # pyupgrade: modern syntax for requires-python
+    "B",            # bugbear: likely bugs and design smells
+    "C4",           # comprehensions
+    "SIM",          # simplifications
+    "RET",          # return hygiene
+    "PIE",          # misc low-noise lints
+    "PTH",          # pathlib over os.path
+    "BLE",          # no blind `except Exception`
+    "ISC",          # implicit string concatenation (catches missing commas)
+    "ICN",          # import conventions (np, pd, ...)
+    "TID",          # absolute imports
+    "NPY",          # numpy deprecations / legacy random API
+    "PT",           # pytest style
+    "LOG",          # logging misuse
+    "FURB",         # idiomatic rewrites
+    "RUF",          # ruff-specific
+]
+ignore = [
+    "E501",                          # line length is the formatter's job
+    "W191", "E111", "E114", "E117",  # conflict with the formatter (ruff docs)
+    "RET504",                        # allow `x = ...; return x` when it reads better
+    "SIM108",                        # don't force ternaries
+]
