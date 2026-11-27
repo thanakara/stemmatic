@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help sync hooks fmt lint test check
+.PHONY: help sync hooks fmt lint test check bench-raw bench-numpy bench
 
 help:  ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-8s %s\n", $$1, $$2}'
@@ -21,3 +21,11 @@ test:  ## Run tests
 	cargo test --workspace
 
 check: lint test  ## lint + test
+
+bench-raw:  ## Raw-disk + blake3 baselines (writes ~40 GB transiently to bench-data/)
+	cargo run --release -q -p qvr-bench -- raw
+
+bench-numpy:  ## numpy.save/load baseline (cases up to 8 GB in RAM)
+	uv run python crates/qvr-bench/numpy_baseline.py
+
+bench: bench-raw bench-numpy  ## All baselines
