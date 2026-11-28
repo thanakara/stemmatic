@@ -4,6 +4,7 @@
 
 mod error;
 mod id;
+pub mod ingest;
 mod lock;
 mod object;
 mod refs;

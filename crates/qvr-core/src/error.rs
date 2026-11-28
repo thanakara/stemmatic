@@ -28,6 +28,8 @@ pub enum Error {
     Locked(PathBuf),
     #[error("invalid input: {0}")]
     InvalidInput(String),
+    #[error("{}: {message}", path.display())]
+    BadFile { path: PathBuf, message: String },
     #[error("corrupt object {}: {message}", path.display())]
     Corrupt { path: PathBuf, message: String },
     #[error(transparent)]
