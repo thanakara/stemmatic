@@ -12,6 +12,7 @@ mod lock;
 pub mod manifest;
 mod object;
 mod refs;
+pub mod rev;
 pub mod shard;
 mod store;
 
@@ -24,6 +25,7 @@ pub use lock::WriteLock;
 pub use manifest::{ManifestEntry, Record};
 pub use object::{ObjectKind, ObjectWriter};
 pub use refs::Head;
+pub use rev::{log, resolve};
 pub use shard::Shard;
 pub use store::{DIR, Store};
 

@@ -30,6 +30,20 @@ pub enum Error {
     InvalidInput(String),
     #[error("{}: {message}", path.display())]
     BadFile { path: PathBuf, message: String },
+    #[error("unknown revision {0:?}")]
+    UnknownRevision(String),
+    #[error("ambiguous revision {prefix:?}: matches {count} commits; use more characters")]
+    AmbiguousRevision { prefix: String, count: usize },
+    #[error("branch {0:?} has no commits yet")]
+    UnbornBranch(String),
+    #[error(
+        "revision {rev:?} goes back {wanted} commits, but history has only {available} before it"
+    )]
+    RevisionOutOfRange {
+        rev: String,
+        wanted: usize,
+        available: usize,
+    },
     #[error("nothing to commit (no staged changes)")]
     NothingToCommit,
     #[error("HEAD is detached; check out a branch to commit")]
