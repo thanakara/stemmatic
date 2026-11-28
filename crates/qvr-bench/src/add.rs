@@ -1,0 +1,103 @@
+//! End-to-end `add` from a real `.npy` + `ids.txt` vs raw sharded writes of the same payload.
+
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
+use std::path::Path;
+use std::time::Instant;
+
+use anyhow::Result;
+use qvr_core::ingest::{Ids, NpyF32};
+use qvr_core::{AddOptions, Store, add_npy, shard};
+use serde::Serialize;
+
+use crate::{data, raw};
+
+#[derive(Serialize)]
+pub struct AddResult {
+    pub dims: usize,
+    pub rows: usize,
+    pub payload_bytes: u64,
+    pub threads: usize,
+    pub raw_write_gbps: f64,
+    pub ids_read_s: f64,
+    pub add_s: f64,
+    pub add_gbps: f64,
+    /// add vs raw 8-thread write; the M1 target is >= 0.80.
+    pub ratio: f64,
+}
+
+pub fn run(dir: &Path, seed: u64, dims: usize, rows: usize, threads: usize) -> Result<AddResult> {
+    let payload_bytes = (rows * dims * 4) as u64;
+    // One shard's worth of vectors, repeated; ids are unique, so every shard is distinct.
+    let pool: Vec<u8> = data::vectors(seed, shard::rows_per_shard(dims), dims)
+        .iter()
+        .flat_map(|x| x.to_le_bytes())
+        .collect();
+
+    let npy_path = dir.join("add-bench.npy");
+    let ids_path = dir.join("add-bench-ids.txt");
+    write_npy(&npy_path, &pool, rows, dims)?;
+    let mut ids = BufWriter::new(File::create(&ids_path)?);
+    for i in 0..rows {
+        writeln!(ids, "doc{i:09}")?;
+    }
+    ids.into_inner()?.sync_all()?;
+
+    let raw = raw::sharded(dir, &pool, payload_bytes, threads)?;
+
+    let workdir = dir.join("qvr-add-bench");
+    if workdir.exists() {
+        fs::remove_dir_all(&workdir)?;
+    }
+    fs::create_dir_all(&workdir)?;
+    let store = Store::init(&workdir)?;
+    let npy = NpyF32::open(&npy_path)?;
+    let start = Instant::now();
+    let ids = Ids::read(&ids_path, npy.rows())?;
+    let ids_read_s = start.elapsed().as_secs_f64();
+
+    let opts = AddOptions {
+        threads,
+        ..AddOptions::default()
+    };
+    let start = Instant::now();
+    add_npy(&store, &npy, &ids, &opts)?;
+    let add_s = start.elapsed().as_secs_f64();
+
+    drop((npy, ids, store));
+    fs::remove_dir_all(&workdir)?;
+    fs::remove_file(&npy_path)?;
+    fs::remove_file(&ids_path)?;
+
+    let add_gbps = payload_bytes as f64 / 1e9 / add_s;
+    Ok(AddResult {
+        dims,
+        rows,
+        payload_bytes,
+        threads,
+        raw_write_gbps: raw.write_gbps,
+        ids_read_s,
+        add_s,
+        add_gbps,
+        ratio: add_gbps / raw.write_gbps,
+    })
+}
+
+/// A v1 `.npy` header for a C-order `<f4` (rows, dims) array, padded to 64 bytes.
+fn write_npy(path: &Path, pool: &[u8], rows: usize, dims: usize) -> Result<()> {
+    let dict = format!("{{'descr': '<f4', 'fortran_order': False, 'shape': ({rows}, {dims}), }}");
+    let pad = 64 - (10 + dict.len() + 1) % 64;
+    let header = format!("{dict}{}\n", " ".repeat(pad % 64));
+    let mut f = BufWriter::with_capacity(8 << 20, File::create(path)?);
+    f.write_all(b"\x93NUMPY\x01\x00")?;
+    f.write_all(&u16::try_from(header.len())?.to_le_bytes())?;
+    f.write_all(header.as_bytes())?;
+    let mut left = rows * dims * 4;
+    while left > 0 {
+        let n = left.min(pool.len());
+        f.write_all(&pool[..n])?;
+        left -= n;
+    }
+    f.into_inner()?.sync_all()?;
+    Ok(())
+}

@@ -74,10 +74,22 @@ fn schema(dims: usize) -> Schema {
 }
 
 /// Write one shard from `ids` and row-major `vectors` (`ids.len() * dims` floats).
+/// Copies `vectors`; see [`write_values`] for the zero-copy path.
 pub fn write<S: AsRef<str>>(
     store: &Store,
     ids: &[S],
     vectors: &[f32],
+    dims: usize,
+) -> Result<ObjectId> {
+    write_values(store, ids, ScalarBuffer::from(vectors.to_vec()), dims)
+}
+
+/// Like [`write`], but takes an Arrow buffer (e.g. a slice of a memory-mapped `.npy`),
+/// so the vectors are never copied before encoding. Same bytes, same id.
+pub fn write_values<S: AsRef<str>>(
+    store: &Store,
+    ids: &[S],
+    vectors: ScalarBuffer<f32>,
     dims: usize,
 ) -> Result<ObjectId> {
     if dims == 0 || dims > i32::MAX as usize {
@@ -98,7 +110,7 @@ pub fn write<S: AsRef<str>>(
     }
 
     let schema = Arc::new(schema(dims));
-    let values = Float32Array::new(ScalarBuffer::from(vectors.to_vec()), None);
+    let values = Float32Array::new(vectors, None);
     let list = FixedSizeListArray::try_new(item_field(), dims as i32, Arc::new(values), None)?;
     let ids = StringArray::from_iter_values(ids.iter().map(AsRef::as_ref));
     let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(ids), Arc::new(list)])?;

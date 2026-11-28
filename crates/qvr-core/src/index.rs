@@ -1,0 +1,251 @@
+//! The staging index `.qvr/index`: rows added or removed since the last commit (Design §2.6).
+//!
+//! Entries are kept sorted by `chunk_id` and unique, so `commit` can merge them with the
+//! parent manifest in one linear pass. The index is replaced atomically on every change.
+
+use std::fs;
+use std::io::{Cursor, ErrorKind};
+use std::sync::Arc;
+
+use arrow_array::cast::AsArray;
+use arrow_array::types::UInt32Type;
+use arrow_array::{Array, FixedSizeBinaryArray, RecordBatch, StringArray, UInt32Array};
+use arrow_ipc::reader::FileReader;
+use arrow_ipc::writer::FileWriter;
+use arrow_schema::{DataType, Field, Schema};
+use serde::{Deserialize, Serialize};
+
+use crate::FORMAT_VERSION;
+use crate::error::{Error, IoContext, Result};
+use crate::id::ObjectId;
+use crate::store::Store;
+
+/// The model that produced a set of vectors.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Model {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+}
+
+/// An embedding space: one per commit, fixed per branch (Decisions, 2026-11-28).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Space {
+    pub dims: usize,
+    pub dtype: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<Model>,
+    pub normalized: bool,
+}
+
+impl Space {
+    pub fn f32(dims: usize, model: Option<Model>, normalized: bool) -> Self {
+        Self {
+            dims,
+            dtype: "f32".into(),
+            model,
+            normalized,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Location {
+    pub shard: ObjectId,
+    pub row: u32,
+}
+
+/// A staged change: a new location for `chunk_id`, or `None` to delete it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Staged {
+    pub chunk_id: String,
+    pub location: Option<Location>,
+}
+
+#[derive(Debug, Default)]
+pub struct Index {
+    pub space: Option<Space>,
+    /// The staged adds are the complete set: on commit, everything else is deleted.
+    pub snapshot: bool,
+    entries: Vec<Staged>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Meta {
+    format_version: u32,
+    kind: String,
+    snapshot: bool,
+    space: Option<Space>,
+}
+
+const META_KEY: &str = "qvr";
+const FILE: &str = "index";
+
+fn schema(meta: &Meta) -> Schema {
+    Schema::new(vec![
+        Field::new("chunk_id", DataType::Utf8, false),
+        Field::new("shard", DataType::FixedSizeBinary(32), true),
+        Field::new("row", DataType::UInt32, true),
+    ])
+    .with_metadata([(
+        META_KEY,
+        serde_json::to_string(meta).expect("meta serializes"),
+    )])
+}
+
+impl Index {
+    /// Sorted by `chunk_id`, unique.
+    pub fn entries(&self) -> &[Staged] {
+        &self.entries
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty() && !self.snapshot
+    }
+
+    /// Load `.qvr/index`, or an empty index if there is none.
+    pub fn load(store: &Store) -> Result<Self> {
+        let path = store.root().join(FILE);
+        let bytes = match fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e).at(&path),
+        };
+        let corrupt = |message: String| Error::Corrupt {
+            path: path.clone(),
+            message,
+        };
+        let reader = FileReader::try_new(Cursor::new(bytes), None)?;
+        let meta: Meta = reader
+            .schema()
+            .metadata()
+            .get(META_KEY)
+            .and_then(|json| serde_json::from_str(json).ok())
+            .ok_or_else(|| corrupt("missing or bad qvr metadata".into()))?;
+        if meta.kind != "index" || meta.format_version != FORMAT_VERSION {
+            return Err(corrupt(format!(
+                "unsupported index (kind {}, format {})",
+                meta.kind, meta.format_version
+            )));
+        }
+
+        let mut entries = Vec::new();
+        for batch in reader {
+            let batch = batch?;
+            let ids = batch.column(0).as_string::<i32>();
+            let shards = batch.column(1).as_fixed_size_binary();
+            let rows = batch.column(2).as_primitive::<UInt32Type>();
+            for i in 0..batch.num_rows() {
+                let location = (!shards.is_null(i)).then(|| Location {
+                    shard: ObjectId::from_bytes(shards.value(i).try_into().expect("32 bytes")),
+                    row: rows.value(i),
+                });
+                entries.push(Staged {
+                    chunk_id: ids.value(i).to_owned(),
+                    location,
+                });
+            }
+        }
+        Ok(Self {
+            space: meta.space,
+            snapshot: meta.snapshot,
+            entries,
+        })
+    }
+
+    /// Replace `.qvr/index` atomically (or remove it when nothing is staged).
+    pub fn save(&self, store: &Store) -> Result<()> {
+        let path = store.root().join(FILE);
+        if self.is_empty() {
+            return match fs::remove_file(&path) {
+                Err(e) if e.kind() != ErrorKind::NotFound => Err(e).at(&path),
+                _ => Ok(()),
+            };
+        }
+        let meta = Meta {
+            format_version: FORMAT_VERSION,
+            kind: "index".into(),
+            snapshot: self.snapshot,
+            space: self.space.clone(),
+        };
+        let schema = Arc::new(schema(&meta));
+        let ids = StringArray::from_iter_values(self.entries.iter().map(|e| e.chunk_id.as_str()));
+        let shards = FixedSizeBinaryArray::try_from_sparse_iter_with_size(
+            self.entries
+                .iter()
+                .map(|e| e.location.map(|l| *l.shard.as_bytes())),
+            32,
+        )?;
+        let rows: UInt32Array = self
+            .entries
+            .iter()
+            .map(|e| e.location.map(|l| l.row))
+            .collect();
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![Arc::new(ids), Arc::new(shards), Arc::new(rows)],
+        )?;
+        let mut bytes = Vec::new();
+        let mut writer = FileWriter::try_new(&mut bytes, &schema)?;
+        writer.write(&batch)?;
+        writer.finish()?;
+        drop(writer);
+        store.write_atomic(&path, &bytes)
+    }
+
+    /// Fix the staged space on first use; reject a different one afterwards.
+    pub(crate) fn check_space(&mut self, space: &Space) -> Result<()> {
+        match &self.space {
+            None => {
+                self.space = Some(space.clone());
+                Ok(())
+            }
+            Some(staged) if staged == space => Ok(()),
+            Some(staged) => Err(Error::SpaceMismatch {
+                staged: describe(staged),
+                adding: describe(space),
+            }),
+        }
+    }
+
+    /// Merge `new` (unique ids, any order) into the index; `new` wins on equal ids.
+    pub(crate) fn stage(&mut self, mut new: Vec<Staged>) -> Result<()> {
+        new.sort_unstable_by(|a, b| a.chunk_id.cmp(&b.chunk_id));
+        if let Some(w) = new.windows(2).find(|w| w[0].chunk_id == w[1].chunk_id) {
+            return Err(Error::DuplicateId(w[0].chunk_id.clone()));
+        }
+        let old = std::mem::take(&mut self.entries);
+        let mut merged = Vec::with_capacity(old.len() + new.len());
+        let (mut old, mut new) = (old.into_iter().peekable(), new.into_iter().peekable());
+        loop {
+            let take_new = match (old.peek(), new.peek()) {
+                (Some(o), Some(n)) => match o.chunk_id.cmp(&n.chunk_id) {
+                    std::cmp::Ordering::Less => false,
+                    std::cmp::Ordering::Equal => {
+                        old.next();
+                        true
+                    }
+                    std::cmp::Ordering::Greater => true,
+                },
+                (Some(_), None) => false,
+                (None, Some(_)) => true,
+                (None, None) => break,
+            };
+            merged.push(if take_new { new.next() } else { old.next() }.expect("peeked"));
+        }
+        self.entries = merged;
+        Ok(())
+    }
+}
+
+fn describe(space: &Space) -> String {
+    let model = space.model.as_ref().map_or("no model".to_owned(), |m| {
+        m.revision
+            .as_ref()
+            .map_or(m.name.clone(), |r| format!("{}@{r}", m.name))
+    });
+    format!(
+        "{} x {} ({model}, normalized={})",
+        space.dims, space.dtype, space.normalized
+    )
+}

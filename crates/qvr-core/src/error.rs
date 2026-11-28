@@ -30,6 +30,10 @@ pub enum Error {
     InvalidInput(String),
     #[error("{}: {message}", path.display())]
     BadFile { path: PathBuf, message: String },
+    #[error("duplicate chunk id {0:?}")]
+    DuplicateId(String),
+    #[error("embedding space mismatch: staged {staged}, adding {adding}")]
+    SpaceMismatch { staged: String, adding: String },
     #[error("corrupt object {}: {message}", path.display())]
     Corrupt { path: PathBuf, message: String },
     #[error(transparent)]

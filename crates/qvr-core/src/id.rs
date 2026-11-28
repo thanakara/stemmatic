@@ -19,6 +19,10 @@ impl ObjectId {
         Self::from(blake3::hash(bytes))
     }
 
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }

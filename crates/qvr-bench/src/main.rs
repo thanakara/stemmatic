@@ -1,5 +1,6 @@
 //! `qvr-bench`: throughput benchmarks on synthetic embeddings shaped like SOTA models.
 
+mod add;
 mod data;
 mod raw;
 mod shard;
@@ -25,6 +26,22 @@ enum Command {
     Raw(RawArgs),
     /// qvr shard write/read vs raw 128 MiB files (same bytes, same threads).
     Shard(ShardArgs),
+    /// End-to-end `add` from .npy + ids.txt vs raw sharded writes (the M1 target).
+    Add(AddArgs),
+}
+
+#[derive(clap::Args)]
+struct AddArgs {
+    #[arg(long, default_value_t = 1024)]
+    dims: usize,
+    #[arg(long, default_value_t = 1_000_000)]
+    rows: usize,
+    #[arg(long, default_value_t = 8)]
+    threads: usize,
+    #[arg(long, default_value = "bench-data")]
+    dir: PathBuf,
+    #[arg(long, default_value_t = 42)]
+    seed: u64,
 }
 
 #[derive(clap::Args)]
@@ -87,7 +104,34 @@ fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Raw(args) => run_raw(&args),
         Command::Shard(args) => run_shard(&args),
+        Command::Add(args) => run_add(&args),
     }
+}
+
+fn run_add(args: &AddArgs) -> Result<()> {
+    fs::create_dir_all(&args.dir)?;
+    let r = add::run(&args.dir, args.seed, args.dims, args.rows, args.threads)?;
+    println!(
+        "add {} x {} ({:.2} GB) with {} threads: {:.2} s = {:.2} GB/s; raw {:.2} GB/s; ratio {:.0}% (ids.txt read {:.2} s)",
+        r.rows,
+        r.dims,
+        r.payload_bytes as f64 / 1e9,
+        r.threads,
+        r.add_s,
+        r.add_gbps,
+        r.raw_write_gbps,
+        r.ratio * 100.0,
+        r.ids_read_s
+    );
+    let created_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let out = args
+        .dir
+        .join("results")
+        .join(format!("add-{created_unix}.json"));
+    fs::create_dir_all(out.parent().unwrap())?;
+    fs::write(&out, serde_json::to_string_pretty(&r)?)?;
+    println!("results: {}", out.display());
+    Ok(())
 }
 
 fn run_shard(args: &ShardArgs) -> Result<()> {
