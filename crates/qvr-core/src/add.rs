@@ -75,7 +75,7 @@ pub fn add<S: AsRef<str> + Sync>(
         }
     }
     index.check_space(&Space::f32(dims, opts.model.clone(), opts.normalized))?;
-    check_unique(ids)?;
+    validate_ids(ids)?;
 
     let per_shard = opts
         .rows_per_shard
@@ -154,8 +154,18 @@ pub fn rm<S: AsRef<str>>(store: &Store, ids: &[S]) -> Result<usize> {
     Ok(ids.len())
 }
 
-/// Reject duplicates before any shard is written (cheap: sorts references only).
-fn check_unique<S: AsRef<str>>(ids: &[S]) -> Result<()> {
+/// Reject bad ids before any shard is written: empty, containing a line break (they must
+/// survive a one-per-line `ids.txt` export), or duplicated (cheap: sorts references only).
+fn validate_ids<S: AsRef<str>>(ids: &[S]) -> Result<()> {
+    if let Some(bad) = ids
+        .iter()
+        .map(AsRef::as_ref)
+        .find(|id| id.is_empty() || id.contains(['\n', '\r']))
+    {
+        return Err(Error::InvalidInput(format!(
+            "chunk ids must be non-empty and contain no line breaks: {bad:?}"
+        )));
+    }
     let mut sorted: Vec<&str> = ids.iter().map(AsRef::as_ref).collect();
     sorted.par_sort_unstable();
     match sorted.windows(2).find(|w| w[0] == w[1]) {
