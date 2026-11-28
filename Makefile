@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help sync hooks fmt lint test check bench-raw bench-numpy bench
+.PHONY: help sync hooks fmt lint test check install bench-raw bench-numpy bench
 
 help:  ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-8s %s\n", $$1, $$2}'
@@ -21,6 +21,9 @@ test:  ## Run tests
 	cargo test --workspace
 
 check: lint test  ## lint + test
+
+install:  ## Install the qvr CLI into ~/.cargo/bin
+	cargo install --path crates/qvr-cli --locked
 
 bench-raw:  ## Raw-disk + blake3 baselines (writes ~40 GB transiently to bench-data/)
 	cargo run --release -q -p qvr-bench -- raw

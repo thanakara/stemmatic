@@ -1,0 +1,156 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Output;
+
+use assert_cmd::Command;
+
+/// numpy-written (3, 4) float32: values arange(12) * 0.5, row-major.
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../qvr-core/tests/data/f32_3x4_v1.npy")
+}
+
+fn qvr(dir: &Path, args: &[&str]) -> Output {
+    Command::cargo_bin("qvr")
+        .unwrap()
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn ok(dir: &Path, args: &[&str]) -> String {
+    let out = qvr(dir, args);
+    assert!(
+        out.status.success(),
+        "qvr {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+fn fails(dir: &Path, args: &[&str], code: i32) -> String {
+    let out = qvr(dir, args);
+    assert_eq!(out.status.code(), Some(code), "qvr {args:?}");
+    String::from_utf8(out.stderr).unwrap()
+}
+
+/// A repo with `vectors.npy` (+ `vectors.ids.txt` = c, a, b) ready to add.
+fn workspace() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    fs::copy(fixture(), dir.path().join("vectors.npy")).unwrap();
+    fs::write(dir.path().join("vectors.ids.txt"), "c\na\nb\n").unwrap();
+    assert!(ok(dir.path(), &["init"]).contains("Initialized empty qvr repository"));
+    dir
+}
+
+fn floats(npy: &Path) -> Vec<f32> {
+    let bytes = fs::read(npy).unwrap();
+    let start = 10 + u16::from_le_bytes([bytes[8], bytes[9]]) as usize;
+    bytes[start..]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect()
+}
+
+#[test]
+fn add_commit_log_export_round_trip() {
+    let dir = workspace();
+    let d = dir.path();
+    let out = ok(
+        d,
+        &[
+            "add",
+            "vectors.npy",
+            "--model",
+            "BAAI/bge-m3@abc123",
+            "--normalized",
+        ],
+    );
+    assert!(out.contains("staged 3 rows x 4 dims"), "{out}");
+    let out = ok(d, &["commit", "-m", "first vectors\n\nmore detail"]);
+    assert!(
+        out.starts_with("[main ") && out.contains("] first vectors"),
+        "{out}"
+    );
+    assert!(out.contains("3 rows"), "{out}");
+
+    let full = ok(d, &["log"]);
+    assert!(
+        full.contains("Space:  BAAI/bge-m3@abc123, 4 x f32, normalized"),
+        "{full}"
+    );
+    assert!(full.contains("    more detail"), "{full}");
+
+    ok(d, &["export", "-o", "out.npy"]);
+    // Sorted by id: a (row 1), b (row 2), c (row 0) of the input.
+    assert_eq!(
+        fs::read_to_string(d.join("out.ids.txt")).unwrap(),
+        "a\nb\nc\n"
+    );
+    let input: Vec<f32> = (0..12).map(|i| i as f32 * 0.5).collect();
+    let want: Vec<f32> = [1, 2, 0]
+        .iter()
+        .flat_map(|&r| input[r * 4..r * 4 + 4].to_vec())
+        .collect();
+    assert_eq!(floats(&d.join("out.npy")), want);
+}
+
+#[test]
+fn history_rm_and_revisions() {
+    let dir = workspace();
+    let d = dir.path();
+    ok(d, &["add", "vectors.npy"]);
+    ok(d, &["commit", "-m", "one"]);
+    assert!(ok(d, &["rm", "a", "b"]).contains("staged 2 deletion(s)"));
+    ok(d, &["commit", "-m", "two"]);
+
+    let oneline = ok(d, &["log", "--oneline"]);
+    let lines: Vec<&str> = oneline.lines().collect();
+    assert_eq!(lines.len(), 2, "{oneline}");
+    assert!(lines[0].ends_with("two (1 rows)") && lines[1].ends_with("one (3 rows)"));
+    assert_eq!(ok(d, &["log", "--oneline", "-n", "1"]).lines().count(), 1);
+
+    ok(d, &["export", "HEAD~1", "-o", "old.npy"]);
+    assert_eq!(
+        fs::read_to_string(d.join("old.ids.txt")).unwrap(),
+        "a\nb\nc\n"
+    );
+    let short = lines[1].split(' ').next().unwrap();
+    ok(d, &["export", short, "-o", "by-hash.npy"]);
+    assert_eq!(
+        fs::read(d.join("by-hash.npy")).unwrap(),
+        fs::read(d.join("old.npy")).unwrap()
+    );
+}
+
+#[test]
+fn errors_are_reported_with_exit_codes() {
+    let outside = tempfile::tempdir().unwrap();
+    assert!(fails(outside.path(), &["log"], 1).contains("not a qvr repository"));
+
+    let dir = workspace();
+    let d = dir.path();
+    assert!(fails(d, &["commit", "-m", "x"], 1).contains("nothing to commit"));
+    assert!(fails(d, &["log"], 1).contains("has no commits yet"));
+    assert!(fails(d, &["add", "vectors.ids.txt"], 1).contains("only .npy"));
+    fs::write(d.join("vectors.ids.txt"), "c\na\n").unwrap();
+    assert!(fails(d, &["add", "vectors.npy"], 1).contains("2 ids for 3 vectors"));
+    assert!(fails(d, &["init"], 1).contains("already a qvr repository"));
+    fails(d, &["frobnicate"], 2);
+    fails(d, &["commit"], 2); // missing -m
+}
+
+#[test]
+fn help_and_version_exit_zero() {
+    let d = tempfile::tempdir().unwrap();
+    assert!(ok(d.path(), &["--help"]).contains("Version control for embeddings"));
+    assert!(ok(d.path(), &["--version"]).starts_with("qvr "));
+}
+
+#[test]
+fn run_is_callable_without_exiting() {
+    assert_eq!(qvr_cli::run(["qvr", "--version"]), 0);
+    assert_eq!(qvr_cli::run(["qvr", "no-such-command"]), 2);
+}
