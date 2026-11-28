@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::UInt32Type;
-use arrow_array::{Array, FixedSizeBinaryArray, RecordBatch, StringArray, UInt32Array};
+use arrow_array::{
+    Array, BinaryArray, FixedSizeBinaryArray, RecordBatch, StringArray, UInt32Array,
+};
 use arrow_ipc::reader::FileReader;
 use arrow_ipc::writer::FileWriter;
 use arrow_schema::{DataType, Field, Schema};
@@ -55,11 +57,24 @@ pub struct Location {
     pub row: u32,
 }
 
-/// A staged change: a new location for `chunk_id`, or `None` to delete it.
+/// Where a chunk came from (all optional). Stored per record in the manifest.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Lineage {
+    /// blake3 of the chunk text (computed by `add` when `text` is given).
+    pub text_hash: Option<[u8; 32]>,
+    /// blake3 of the source document, as supplied by the caller.
+    pub source_hash: Option<[u8; 32]>,
+    /// The chunk text itself; kept only with `AddOptions::store_text`.
+    pub text: Option<String>,
+}
+
+/// A staged change: a new location (+ lineage) for `chunk_id`, or `None` to delete it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Staged {
     pub chunk_id: String,
     pub location: Option<Location>,
+    /// Boxed: most rows have none, and an inline `Lineage` would cost ~96 bytes each.
+    pub lineage: Option<Box<Lineage>>,
 }
 
 #[derive(Debug, Default)]
@@ -86,6 +101,9 @@ fn schema(meta: &Meta) -> Schema {
         Field::new("chunk_id", DataType::Utf8, false),
         Field::new("shard", DataType::FixedSizeBinary(32), true),
         Field::new("row", DataType::UInt32, true),
+        Field::new("text_hash", DataType::Binary, true),
+        Field::new("source_hash", DataType::Binary, true),
+        Field::new("text", DataType::Utf8, true),
     ])
     .with_metadata([(
         META_KEY,
@@ -140,14 +158,39 @@ impl Index {
             let ids = batch.column(0).as_string::<i32>();
             let shards = batch.column(1).as_fixed_size_binary();
             let rows = batch.column(2).as_primitive::<UInt32Type>();
+            // Lineage columns arrived after the first indexes; tolerate their absence.
+            // Skip per-row work entirely when no row has lineage (the common case).
+            let any_lineage = batch.num_columns() == 6
+                && (3..6).any(|c| batch.column(c).null_count() < batch.num_rows());
+            let lineage = any_lineage.then(|| {
+                (
+                    batch.column(3).as_binary::<i32>(),
+                    batch.column(4).as_binary::<i32>(),
+                    batch.column(5).as_string::<i32>(),
+                )
+            });
+            let hash = |a: &BinaryArray, i: usize| -> Option<[u8; 32]> {
+                (!a.is_null(i))
+                    .then(|| a.value(i).try_into().ok())
+                    .flatten()
+            };
             for i in 0..batch.num_rows() {
                 let location = (!shards.is_null(i)).then(|| Location {
                     shard: ObjectId::from_bytes(shards.value(i).try_into().expect("32 bytes")),
                     row: rows.value(i),
                 });
+                let lineage = lineage
+                    .map(|(th, sh, tx)| Lineage {
+                        text_hash: hash(th, i),
+                        source_hash: hash(sh, i),
+                        text: (!tx.is_null(i)).then(|| tx.value(i).to_owned()),
+                    })
+                    .filter(|l| *l != Lineage::default())
+                    .map(Box::new);
                 entries.push(Staged {
                     chunk_id: ids.value(i).to_owned(),
                     location,
+                    lineage,
                 });
             }
         }
@@ -186,9 +229,27 @@ impl Index {
             .iter()
             .map(|e| e.location.map(|l| l.row))
             .collect();
+        let hashes = |f: fn(&Lineage) -> Option<[u8; 32]>| -> BinaryArray {
+            self.entries
+                .iter()
+                .map(|e| e.lineage.as_deref().and_then(f).map(|h| h.to_vec()))
+                .collect()
+        };
+        let texts: StringArray = self
+            .entries
+            .iter()
+            .map(|e| e.lineage.as_ref().and_then(|l| l.text.as_deref()))
+            .collect();
         let batch = RecordBatch::try_new(
             schema.clone(),
-            vec![Arc::new(ids), Arc::new(shards), Arc::new(rows)],
+            vec![
+                Arc::new(ids),
+                Arc::new(shards),
+                Arc::new(rows),
+                Arc::new(hashes(|l| l.text_hash)),
+                Arc::new(hashes(|l| l.source_hash)),
+                Arc::new(texts),
+            ],
         )?;
         let mut bytes = Vec::new();
         let mut writer = FileWriter::try_new(&mut bytes, &schema)?;

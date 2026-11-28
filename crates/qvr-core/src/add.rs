@@ -3,16 +3,19 @@
 //! Shards are written first and the index is replaced last, so a crash at any point leaves
 //! the store valid (at worst with unreferenced shards, which `gc` removes).
 
+use std::path::{Path, PathBuf};
+
 use arrow_buffer::ScalarBuffer;
 use rayon::prelude::*;
 
 use crate::commit::{self, Commit};
 use crate::error::{Error, Result};
 use crate::id::ObjectId;
-use crate::index::{Index, Location, Model, Space, Staged};
-use crate::ingest::{Ids, NpyF32};
+use crate::index::{Index, Lineage, Location, Model, Space, Staged};
+use crate::ingest::{Ids, MappedMatrix};
 use crate::shard;
 use crate::store::Store;
+use crate::table::Table;
 
 #[derive(Debug, Clone)]
 pub struct AddOptions {
@@ -23,6 +26,8 @@ pub struct AddOptions {
     pub threads: usize,
     /// Override the shard size (default: [`shard::rows_per_shard`]). Mostly for tests.
     pub rows_per_shard: Option<usize>,
+    /// Keep chunk text in the manifest (off by default: hashes suffice for staleness).
+    pub store_text: bool,
 }
 
 impl Default for AddOptions {
@@ -33,6 +38,7 @@ impl Default for AddOptions {
             snapshot: false,
             threads: default_threads(),
             rows_per_shard: None,
+            store_text: false,
         }
     }
 }
@@ -45,6 +51,7 @@ pub fn default_threads() -> usize {
 #[derive(Debug)]
 pub struct AddReport {
     pub rows: usize,
+    pub dims: usize,
     pub shards: Vec<ObjectId>,
 }
 
@@ -56,6 +63,21 @@ pub fn add<S: AsRef<str> + Sync>(
     dims: usize,
     opts: &AddOptions,
 ) -> Result<AddReport> {
+    add_with_lineage(store, ids, vectors, dims, Vec::new(), opts)
+}
+
+/// Like [`add`], with per-row lineage (`lineage` is empty, or one entry per id).
+///
+/// A row with `text` but no `text_hash` gets `text_hash = blake3(text)`; the text itself is
+/// kept only with [`AddOptions::store_text`].
+pub fn add_with_lineage<S: AsRef<str> + Sync>(
+    store: &Store,
+    ids: &[S],
+    vectors: ScalarBuffer<f32>,
+    dims: usize,
+    mut lineage: Vec<Lineage>,
+    opts: &AddOptions,
+) -> Result<AddReport> {
     let rows = ids.len();
     if rows == 0 || dims == 0 || vectors.len() != rows * dims {
         return Err(Error::InvalidInput(format!(
@@ -63,6 +85,20 @@ pub fn add<S: AsRef<str> + Sync>(
             rows * dims,
             vectors.len()
         )));
+    }
+    if !lineage.is_empty() && lineage.len() != rows {
+        return Err(Error::InvalidInput(format!(
+            "{} lineage entries for {rows} ids",
+            lineage.len()
+        )));
+    }
+    for l in &mut lineage {
+        if let (None, Some(text)) = (l.text_hash, &l.text) {
+            l.text_hash = Some(*blake3::hash(text.as_bytes()).as_bytes());
+        }
+        if !opts.store_text {
+            l.text = None;
+        }
     }
     let _lock = store.lock()?;
     let mut index = Index::load(store)?;
@@ -100,34 +136,82 @@ pub fn add<S: AsRef<str> + Sync>(
             .collect::<Result<_>>()
     })?;
 
-    let staged = ranges
-        .iter()
-        .zip(&shards)
-        .flat_map(|(&(start, len), &shard)| {
-            (0..len).map(move |row| {
-                (
-                    start + row,
-                    Location {
-                        shard,
-                        row: row as u32,
-                    },
-                )
-            })
+    let locations = ranges.iter().zip(&shards).flat_map(|(&(_, len), &shard)| {
+        (0..len).map(move |row| Location {
+            shard,
+            row: row as u32,
         })
-        .map(|(i, location)| Staged {
-            chunk_id: ids[i].as_ref().to_owned(),
+    });
+    let staged = ids
+        .iter()
+        .zip(locations)
+        .zip(
+            lineage
+                .into_iter()
+                .map(|l| (l != Lineage::default()).then(|| Box::new(l)))
+                .chain(std::iter::repeat(None)),
+        )
+        .map(|((id, location), lineage)| Staged {
+            chunk_id: id.as_ref().to_owned(),
             location: Some(location),
+            lineage,
         })
         .collect();
     index.snapshot |= opts.snapshot;
     index.stage(staged)?;
     index.save(store)?;
     tracing::info!(rows, shards = shards.len(), "added");
-    Ok(AddReport { rows, shards })
+    Ok(AddReport { rows, dims, shards })
 }
 
-/// Add a memory-mapped `.npy` file with its ids sidecar.
-pub fn add_npy(store: &Store, npy: &NpyF32, ids: &Ids, opts: &AddOptions) -> Result<AddReport> {
+/// Add any supported file by extension: `.npy` / `.safetensors` (ids from `ids`, default
+/// `<stem>.ids.txt` beside the file) or a `.parquet` / `.arrow` / `.feather` / `.ipc` table
+/// (ids and optional lineage inside).
+pub fn add_file(
+    store: &Store,
+    path: &Path,
+    ids: Option<&Path>,
+    opts: &AddOptions,
+) -> Result<AddReport> {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+    {
+        "npy" | "safetensors" => {
+            let matrix = MappedMatrix::open(path)?;
+            let ids_path = ids.map_or_else(|| sibling_ids(path), Path::to_path_buf);
+            add_mapped(store, &matrix, &Ids::read(&ids_path, matrix.rows())?, opts)
+        }
+        "parquet" | "arrow" | "feather" | "ipc" => {
+            if ids.is_some() {
+                return Err(Error::InvalidInput(
+                    "an ids file is for .npy/.safetensors; tables carry an `id` column".into(),
+                ));
+            }
+            let t = Table::read(path)?;
+            add_with_lineage(store, &t.ids, t.vectors, t.dims, t.lineage, opts)
+        }
+        _ => Err(Error::InvalidInput(format!(
+            "{}: expected .npy, .safetensors, .parquet, .arrow, .feather or .ipc",
+            path.display()
+        ))),
+    }
+}
+
+/// `dir/stem.ids.txt` for `dir/stem.npy` (the default ids sidecar, also used by `export`).
+pub fn sibling_ids(file: &Path) -> PathBuf {
+    let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+    file.with_file_name(format!("{stem}.ids.txt"))
+}
+
+/// Add a memory-mapped `.npy` / `.safetensors` matrix with its ids.
+pub fn add_mapped(
+    store: &Store,
+    npy: &MappedMatrix,
+    ids: &Ids,
+    opts: &AddOptions,
+) -> Result<AddReport> {
     let ids = ids.slice(0, ids.len());
     add(
         store,
@@ -147,6 +231,7 @@ pub fn rm<S: AsRef<str>>(store: &Store, ids: &[S]) -> Result<usize> {
             .map(|id| Staged {
                 chunk_id: id.as_ref().to_owned(),
                 location: None,
+                lineage: None,
             })
             .collect(),
     )?;

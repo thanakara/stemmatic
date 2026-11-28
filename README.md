@@ -4,8 +4,8 @@ Version control for embeddings: a fast, minimal, DVC-style CLI (Rust core, Pytho
 versions embedding sets locally and on [Hugging Face Storage Buckets](https://huggingface.co/docs/hub/storage-buckets),
 for any model.
 
-> **Status: pre-alpha.** The on-disk format and benchmarks are in place; the local store (M1) is in progress.
-> Nothing here is usable yet.
+> **Status: pre-alpha.** The local store works end to end (`qvr` CLI and `import qvr`); pushing to
+> Hugging Face buckets (M2) is next. The on-disk format (v1) is pinned by golden fixtures.
 
 ## What it's for
 
@@ -15,7 +15,26 @@ for any model.
 - **Semantic diff**: compare two versions by their effect on retrieval, not by bytes.
 - **Model migration**: one branch per embedding model, compared side by side, then promoted.
 
-qvr never runs models or chunks text: you embed however you like and hand it the arrays.
+qvr never runs models or chunks text: you embed however you like and hand it the arrays, or a
+`.npy` / `.safetensors` file (+ ids), or a `.parquet` / `.arrow` table with `id`, `vector` and optional
+`text` / `source_hash` lineage columns.
+
+```sh
+qvr init
+qvr add emb.npy --model BAAI/bge-m3 --normalized   # ids from emb.ids.txt
+qvr commit -m "first embeddings"
+qvr log --oneline
+qvr export HEAD~1 -o before.npy
+```
+
+```python
+import qvr
+
+repo = qvr.Repo.open(".")
+repo.add(ids, vectors, model="BAAI/bge-m3", texts=chunks)  # numpy in, no copy
+repo.commit("re-embed changed docs")
+ids, x = repo.vectors("HEAD~1")
+```
 
 ## Building from source
 
@@ -32,7 +51,9 @@ make bench    # raw-disk / numpy baselines (writes ~40 GB transiently to bench-d
 ## Layout
 
 ```
-crates/qvr-core/    format, store, ingest, remote (in progress)
+crates/qvr-core/    format, store, ingest, commit, read path
+crates/qvr-cli/     the `qvr` command
+crates/qvr-py/      Python bindings (`qvr._qvr`); typed API in python/qvr/
 crates/qvr-bench/   throughput benchmarks on synthetic SOTA-shaped embeddings
 experiments/        one-off measurements (e.g. Xet bucket wire cost)
 tools/              dev tooling

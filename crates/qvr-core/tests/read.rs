@@ -1,5 +1,5 @@
 use arrow_buffer::ScalarBuffer;
-use qvr_core::ingest::{Ids, NpyF32};
+use qvr_core::ingest::{Ids, MappedMatrix};
 use qvr_core::{
     AddOptions, CommitOptions, Error, ObjectKind, Store, add, commit, export, resolve, rm, vectors,
 };
@@ -91,7 +91,7 @@ fn export_round_trips_through_ingest() {
     let data_start = 10 + u16::from_le_bytes([bytes[8], bytes[9]]) as usize;
     assert_eq!(data_start % 64, 0, "data is 64-byte aligned");
 
-    let read = NpyF32::open(&npy).unwrap();
+    let read = MappedMatrix::open(&npy).unwrap();
     let read_ids = Ids::read(&ids, read.rows()).unwrap();
     let v = vectors(&store, resolve(&store, "HEAD").unwrap()).unwrap();
     assert_eq!((read.rows(), read.dims()), (40, 3));

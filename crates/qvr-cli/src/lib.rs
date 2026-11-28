@@ -3,14 +3,13 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Instant;
 
 use clap::{Parser, Subcommand};
-use qvr_core::ingest::{Ids, NpyF32};
 use qvr_core::{
-    AddOptions, Chunker, Commit, CommitOptions, Error, Head, Model, Store, add_npy, commit, export,
-    log, resolve, rm,
+    AddOptions, Chunker, Commit, CommitOptions, Error, Head, Model, Store, add_file, commit,
+    export, log, resolve, rm, sibling_ids,
 };
 
 #[derive(Parser)]
@@ -27,10 +26,11 @@ struct Cli {
 enum Command {
     /// Create an empty repository (.qvr/) in DIR (default: current directory).
     Init { dir: Option<PathBuf> },
-    /// Stage vectors from a .npy file (float32, rows x dims) and its ids file.
+    /// Stage vectors: .npy / .safetensors (float32 rows x dims, ids from a sidecar), or
+    /// .parquet / .arrow tables (id + vector columns, optional text/text_hash/source_hash).
     Add {
         file: PathBuf,
-        /// Ids, one per line (default: <file stem>.ids.txt next to FILE).
+        /// Ids for .npy/.safetensors, one per line (default: <file stem>.ids.txt next to FILE).
         #[arg(long)]
         ids: Option<PathBuf>,
         /// The added rows are the whole set; on commit, all other rows are deleted.
@@ -42,6 +42,9 @@ enum Command {
         /// The vectors are L2-normalised.
         #[arg(long)]
         normalized: bool,
+        /// Keep a table's `text` column in the manifest (by default only its hash is kept).
+        #[arg(long)]
+        store_text: bool,
         /// Writer threads (default: min(8, CPUs)).
         #[arg(long)]
         threads: Option<usize>,
@@ -133,12 +136,6 @@ fn open() -> qvr_core::Result<Store> {
     })?)
 }
 
-/// `dir/stem.ids.txt` for `dir/stem.npy`.
-fn sibling_ids(file: &Path) -> PathBuf {
-    let stem = file.file_stem().unwrap_or_default().to_string_lossy();
-    file.with_file_name(format!("{stem}.ids.txt"))
-}
-
 fn parse_model(spec: &str) -> Model {
     match spec.rsplit_once('@') {
         Some((name, revision)) if !name.is_empty() && !revision.is_empty() => Model {
@@ -166,34 +163,28 @@ fn execute(command: Command) -> qvr_core::Result<()> {
             snapshot,
             model,
             normalized,
+            store_text,
             threads,
         } => {
-            if file.extension().and_then(|e| e.to_str()) != Some("npy") {
-                return Err(Error::InvalidInput(format!(
-                    "{}: only .npy input is supported for now (Parquet/safetensors come later)",
-                    file.display()
-                )));
-            }
             let store = open()?;
-            let npy = NpyF32::open(&file)?;
-            let ids = Ids::read(&ids.unwrap_or_else(|| sibling_ids(&file)), npy.rows())?;
             let mut opts = AddOptions {
                 model: model.as_deref().map(parse_model),
                 normalized,
                 snapshot,
+                store_text,
                 ..AddOptions::default()
             };
             if let Some(t) = threads {
                 opts.threads = t;
             }
             let start = Instant::now();
-            let report = add_npy(&store, &npy, &ids, &opts)?;
+            let report = add_file(&store, &file, ids.as_deref(), &opts)?;
+            let dims = report.dims;
             let secs = start.elapsed().as_secs_f64();
-            let gb = (npy.rows() * npy.dims() * 4) as f64 / 1e9;
+            let gb = (report.rows * dims * 4) as f64 / 1e9;
             println!(
-                "staged {} rows x {} dims in {} shard(s): {gb:.2} GB in {secs:.2} s ({:.2} GB/s)",
+                "staged {} rows x {dims} dims in {} shard(s): {gb:.2} GB in {secs:.2} s ({:.2} GB/s)",
                 report.rows,
-                npy.dims(),
                 report.shards.len(),
                 gb / secs.max(1e-9)
             );

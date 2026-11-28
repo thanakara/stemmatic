@@ -1,4 +1,5 @@
-//! Input files for `add`: `.npy` vectors (memory-mapped, no copy) and an ids sidecar.
+//! Input files for `add`: `.npy` / `.safetensors` float32 matrices, memory-mapped (no copy),
+//! plus an ids sidecar. Tables with ids and lineage inside live in [`crate::table`].
 
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -11,30 +12,133 @@ use crate::error::{Error, IoContext, Result};
 
 const NPY_MAGIC: &[u8] = b"\x93NUMPY";
 
-/// A 2-D little-endian float32 `.npy` file, memory-mapped.
+/// A 2-D little-endian float32 matrix from a `.npy` or `.safetensors` file, memory-mapped.
 ///
 /// The values are an Arrow buffer over the mapping, so shards can be built from row
 /// ranges without copying the input.
 #[derive(Debug)]
-pub struct NpyF32 {
+pub struct MappedMatrix {
     values: ScalarBuffer<f32>,
     rows: usize,
     dims: usize,
 }
 
-impl NpyF32 {
+fn bad_file(path: &Path) -> impl Fn(String) -> Error + '_ {
+    move |message| Error::BadFile {
+        path: path.to_path_buf(),
+        message,
+    }
+}
+
+/// Map `path` read-only.
+fn map(path: &Path) -> Result<Mmap> {
+    let file = File::open(path).at(path)?;
+    // SAFETY: the mapping is read-only. If another process modifies the input file while
+    // qvr reads it, values may be torn (as with any reader), but memory safety does not
+    // depend on the contents.
+    unsafe { Mmap::map(&file) }.at(path)
+}
+
+/// `rows * dims` f32s at `offset` in `mmap`, as an Arrow buffer over the mapping.
+fn mapped_values(
+    path: &Path,
+    mmap: Mmap,
+    offset: usize,
+    rows: usize,
+    dims: usize,
+) -> Result<ScalarBuffer<f32>> {
+    if !(mmap.as_ptr() as usize + offset).is_multiple_of(align_of::<f32>()) {
+        return Err(bad_file(path)(format!(
+            "data offset {offset} is not 4-byte aligned"
+        )));
+    }
+    let buffer = Buffer::from(bytes::Bytes::from_owner(mmap));
+    Ok(ScalarBuffer::new(
+        buffer.slice_with_length(offset, rows * dims * 4),
+        0,
+        rows * dims,
+    ))
+}
+
+impl MappedMatrix {
+    /// Open by extension: `.safetensors`, otherwise `.npy`.
     pub fn open(path: &Path) -> Result<Self> {
-        let bad = |message: String| Error::BadFile {
-            path: path.to_path_buf(),
-            message,
+        match path.extension().and_then(|e| e.to_str()) {
+            Some("safetensors") => Self::open_safetensors(path),
+            _ => Self::open_npy(path),
+        }
+    }
+
+    /// A safetensors file's `embeddings` tensor (or its only tensor): F32, 2-D.
+    pub fn open_safetensors(path: &Path) -> Result<Self> {
+        let bad = bad_file(path);
+        let mmap = map(path)?;
+        let header_len = mmap
+            .get(..8)
+            .map(|b| u64::from_le_bytes(b.try_into().expect("8 bytes")) as usize)
+            .ok_or_else(|| bad("not a safetensors file (too short)".into()))?;
+        let header = mmap
+            .get(8..8usize.saturating_add(header_len))
+            .ok_or_else(|| bad("truncated safetensors header".into()))?;
+        let header: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(header)
+            .map_err(|e| bad(format!("bad safetensors header: {e}")))?;
+        let tensors: Vec<&String> = header.keys().filter(|k| *k != "__metadata__").collect();
+        let name = if header.contains_key("embeddings") {
+            "embeddings"
+        } else if let [only] = tensors[..] {
+            only.as_str()
+        } else {
+            return Err(bad(format!(
+                "expected a tensor named \"embeddings\" (or exactly one tensor), found {tensors:?}"
+            )));
         };
-        let file = File::open(path).at(path)?;
-        // SAFETY: the mapping is read-only. If another process modifies the input file
-        // while qvr reads it, values may be torn (as with any reader), but memory safety
-        // does not depend on the contents.
-        let mmap = unsafe { Mmap::map(&file) }.at(path)?;
-        let (header, data_offset) = split_header(&mmap).map_err(bad)?;
-        let (rows, dims) = parse_header(header).map_err(bad)?;
+        let t = &header[name];
+        let dtype = t["dtype"].as_str().unwrap_or("?");
+        if dtype != "F32" {
+            return Err(bad(format!("tensor {name:?} is {dtype}; expected F32")));
+        }
+        let shape: Vec<usize> = t["shape"]
+            .as_array()
+            .map(|s| {
+                s.iter()
+                    .filter_map(|d| d.as_u64().map(|d| d as usize))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (rows, dims) = match shape[..] {
+            [r, d] if r > 0 && d > 0 => (r, d),
+            _ => {
+                return Err(bad(format!(
+                    "tensor {name:?} must be 2-D and non-empty, shape {shape:?}"
+                )));
+            }
+        };
+        let offsets: Vec<usize> = t["data_offsets"]
+            .as_array()
+            .map(|o| {
+                o.iter()
+                    .filter_map(|v| v.as_u64().map(|v| v as usize))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let [begin, end] = offsets[..] else {
+            return Err(bad(format!("tensor {name:?} has bad data_offsets")));
+        };
+        let start = 8 + header_len + begin;
+        if end.checked_sub(begin) != Some(rows * dims * 4) || 8 + header_len + end > mmap.len() {
+            return Err(bad(format!(
+                "tensor {name:?} data does not match shape ({rows}, {dims})"
+            )));
+        }
+        let values = mapped_values(path, mmap, start, rows, dims)?;
+        Ok(Self { values, rows, dims })
+    }
+
+    pub fn open_npy(path: &Path) -> Result<Self> {
+        let bad = bad_file(path);
+        let mmap = map(path)?;
+        let (header, data_offset) = split_header(&mmap).map_err(&bad)?;
+        let (rows, dims) = parse_header(header).map_err(&bad)?;
 
         let data_len = rows
             .checked_mul(dims)
@@ -46,17 +150,7 @@ impl NpyF32 {
                 "expected {data_len} data bytes for shape ({rows}, {dims}), found {actual}"
             )));
         }
-        if !(mmap.as_ptr() as usize + data_offset).is_multiple_of(align_of::<f32>()) {
-            return Err(bad(format!(
-                "data offset {data_offset} is not 4-byte aligned"
-            )));
-        }
-        let buffer = Buffer::from(bytes::Bytes::from_owner(mmap));
-        let values = ScalarBuffer::new(
-            buffer.slice_with_length(data_offset, data_len),
-            0,
-            rows * dims,
-        );
+        let values = mapped_values(path, mmap, data_offset, rows, dims)?;
         Ok(Self { values, rows, dims })
     }
 

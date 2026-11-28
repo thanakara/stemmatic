@@ -311,7 +311,14 @@ fn merge(base: Vec<Record>, staged: Vec<Staged>) -> Vec<Record> {
         }
         base.next_if(|b| b.chunk_id == s.chunk_id); // replaced or deleted
         if let Some(location) = s.location {
-            out.push(Record::new(s.chunk_id, location));
+            let l = s.lineage.map(|l| *l).unwrap_or_default();
+            out.push(Record {
+                chunk_id: s.chunk_id,
+                location,
+                text_hash: l.text_hash,
+                source_hash: l.source_hash,
+                text: l.text,
+            });
         }
     }
     out.extend(base);

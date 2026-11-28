@@ -15,6 +15,15 @@ from qvr import _qvr
 logger = logging.getLogger(__name__)
 
 
+def _hex(h: bytes | str | None) -> str | None:
+    """A 32-byte hash as 64 hex characters (hex strings pass through)."""
+    if h is None or isinstance(h, str):
+        return h
+    if len(h) != 32:
+        raise _qvr.InvalidInputError(f"source hash must be 32 bytes, got {len(h)}")
+    return h.hex()
+
+
 @dataclass(frozen=True)
 class CommitInfo:
     id: str
@@ -66,11 +75,18 @@ class Repo:
         normalized: bool = False,
         snapshot: bool = False,
         threads: int | None = None,
+        texts: Sequence[str | None] | None = None,
+        source_hashes: Sequence[bytes | str | None] | None = None,
+        store_text: bool = False,
     ) -> int:
         """Stage `vectors` (rows x dims) under `ids`; returns the number of rows staged.
 
         A C-contiguous float32 array is read in place, without copying; don't modify it while
         `add` runs. Anything else (other dtypes, strided views) is converted first, which copies.
+
+        Lineage (optional, one entry per id): `texts` are hashed (blake3) to detect stale chunks
+        and kept only with `store_text=True`; `source_hashes` identify each chunk's source
+        document (32 bytes or 64 hex characters).
         """
         array = np.asarray(vectors)
         if array.ndim != 2:
@@ -90,8 +106,38 @@ class Repo:
             normalized=normalized,
             snapshot=snapshot,
             threads=threads,
+            texts=None if texts is None else list(texts),
+            source_hashes=None if source_hashes is None else [_hex(h) for h in source_hashes],
+            store_text=store_text,
         )
         logger.info("staged %d rows in %d shard(s)", rows, shards)
+        return rows
+
+    def add_file(
+        self,
+        path: str | os.PathLike[str],
+        *,
+        ids_path: str | os.PathLike[str] | None = None,
+        model: str | None = None,
+        model_revision: str | None = None,
+        normalized: bool = False,
+        snapshot: bool = False,
+        threads: int | None = None,
+        store_text: bool = False,
+    ) -> int:
+        """Stage a file: `.npy` / `.safetensors` (ids from `ids_path`, default `<stem>.ids.txt`)
+        or a `.parquet` / `.arrow` table (`id`, `vector`, optional lineage columns)."""
+        rows, shards = self._inner.add_file(
+            Path(path),
+            ids=None if ids_path is None else Path(ids_path),
+            model=model,
+            model_revision=model_revision,
+            normalized=normalized,
+            snapshot=snapshot,
+            threads=threads,
+            store_text=store_text,
+        )
+        logger.info("staged %d rows from %s in %d shard(s)", rows, path, shards)
         return rows
 
     def rm(self, ids: Sequence[str]) -> int:

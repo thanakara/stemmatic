@@ -12,7 +12,7 @@ use pyo3::create_exception;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
-use qvr_core::{AddOptions, Chunker, Commit, CommitOptions, Error, Model, Store};
+use qvr_core::{AddOptions, Chunker, Commit, CommitOptions, Error, Lineage, Model, Store};
 
 create_exception!(_qvr, QvrError, PyException, "Base class for qvr errors.");
 create_exception!(_qvr, NotARepoError, QvrError, "No .qvr/ repository found.");
@@ -110,6 +110,75 @@ fn commit_dict<'py>(
     Ok(d)
 }
 
+fn add_options(
+    model: Option<String>,
+    model_revision: Option<String>,
+    normalized: bool,
+    snapshot: bool,
+    threads: Option<usize>,
+    store_text: bool,
+) -> AddOptions {
+    let mut opts = AddOptions {
+        model: model.map(|name| Model {
+            name,
+            revision: model_revision,
+        }),
+        normalized,
+        snapshot,
+        store_text,
+        ..AddOptions::default()
+    };
+    if let Some(t) = threads {
+        opts.threads = t;
+    }
+    opts
+}
+
+/// Per-row lineage from optional `texts` / hex `source_hashes` (each `rows` long).
+fn lineage(
+    rows: usize,
+    texts: Option<Vec<Option<String>>>,
+    source_hashes: Option<Vec<Option<String>>>,
+) -> PyResult<Vec<Lineage>> {
+    if texts.is_none() && source_hashes.is_none() {
+        return Ok(Vec::new());
+    }
+    for (name, len) in [
+        ("texts", texts.as_ref().map(Vec::len)),
+        ("source_hashes", source_hashes.as_ref().map(Vec::len)),
+    ] {
+        if len.is_some_and(|n| n != rows) {
+            return Err(InvalidInputError::new_err(format!(
+                "{name} has {} entries for {rows} ids",
+                len.unwrap_or(0)
+            )));
+        }
+    }
+    let mut texts = texts.map(Vec::into_iter);
+    let mut hashes = source_hashes.map(Vec::into_iter);
+    (0..rows)
+        .map(|_| {
+            let source_hash = hashes
+                .as_mut()
+                .and_then(Iterator::next)
+                .flatten()
+                .map(|hex| {
+                    hex.parse::<qvr_core::ObjectId>()
+                        .map(|id| *id.as_bytes())
+                        .map_err(|_| {
+                            InvalidInputError::new_err(format!("{hex:?} is not 64 hex characters"))
+                        })
+                })
+                .transpose()?;
+            Ok(Lineage {
+                text: texts.as_mut().and_then(Iterator::next).flatten(),
+                source_hash,
+                text_hash: None,
+            })
+        })
+        .collect()
+}
+
 #[pyclass(module = "qvr._qvr", name = "Repo", frozen)]
 struct Repo {
     store: Store,
@@ -139,7 +208,9 @@ impl Repo {
 
     /// Stage `ids` with `vectors` (float32, C-contiguous, rows x dims). Returns
     /// (rows, shards). The array is read in place without copying; don't mutate it meanwhile.
-    #[pyo3(signature = (ids, vectors, *, model=None, model_revision=None, normalized=false, snapshot=false, threads=None))]
+    /// Optional lineage: `texts` (hashed; kept only with `store_text`) and `source_hashes`
+    /// (64-char hex), each one per id.
+    #[pyo3(signature = (ids, vectors, *, model=None, model_revision=None, normalized=false, snapshot=false, threads=None, texts=None, source_hashes=None, store_text=false))]
     #[allow(clippy::too_many_arguments)]
     fn add(
         &self,
@@ -151,24 +222,55 @@ impl Repo {
         normalized: bool,
         snapshot: bool,
         threads: Option<usize>,
+        texts: Option<Vec<Option<String>>>,
+        source_hashes: Option<Vec<Option<String>>>,
+        store_text: bool,
     ) -> PyResult<(usize, usize)> {
         let dims = vectors.shape()[1];
         let values = numpy_values(&vectors)?;
-        let mut opts = AddOptions {
-            model: model.map(|name| Model {
-                name,
-                revision: model_revision,
-            }),
+        let opts = add_options(
+            model,
+            model_revision,
             normalized,
             snapshot,
-            ..AddOptions::default()
-        };
-        if let Some(t) = threads {
-            opts.threads = t;
-        }
+            threads,
+            store_text,
+        );
+        let lineage = lineage(ids.len(), texts, source_hashes)?;
         let store = &self.store;
         let report = py
-            .detach(|| qvr_core::add(store, &ids, values, dims, &opts))
+            .detach(|| qvr_core::add_with_lineage(store, &ids, values, dims, lineage, &opts))
+            .map_err(to_py)?;
+        Ok((report.rows, report.shards.len()))
+    }
+
+    /// Stage a file: .npy/.safetensors (+ ids, default `<stem>.ids.txt`) or a .parquet/.arrow
+    /// table. Returns (rows, shards).
+    #[pyo3(signature = (path, *, ids=None, model=None, model_revision=None, normalized=false, snapshot=false, threads=None, store_text=false))]
+    #[allow(clippy::too_many_arguments)]
+    fn add_file(
+        &self,
+        py: Python<'_>,
+        path: PathBuf,
+        ids: Option<PathBuf>,
+        model: Option<String>,
+        model_revision: Option<String>,
+        normalized: bool,
+        snapshot: bool,
+        threads: Option<usize>,
+        store_text: bool,
+    ) -> PyResult<(usize, usize)> {
+        let opts = add_options(
+            model,
+            model_revision,
+            normalized,
+            snapshot,
+            threads,
+            store_text,
+        );
+        let store = &self.store;
+        let report = py
+            .detach(|| qvr_core::add_file(store, &path, ids.as_deref(), &opts))
             .map_err(to_py)?;
         Ok((report.rows, report.shards.len()))
     }

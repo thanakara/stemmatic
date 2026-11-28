@@ -6,8 +6,10 @@ use std::path::Path;
 use std::time::Instant;
 
 use anyhow::Result;
-use qvr_core::ingest::{Ids, NpyF32};
-use qvr_core::{AddOptions, CommitOptions, Store, add, add_npy, commit, resolve, shard, vectors};
+use qvr_core::ingest::{Ids, MappedMatrix};
+use qvr_core::{
+    AddOptions, CommitOptions, Store, add, add_mapped, commit, resolve, shard, vectors,
+};
 use serde::Serialize;
 
 use crate::{data, raw};
@@ -66,7 +68,7 @@ pub fn run(dir: &Path, seed: u64, dims: usize, rows: usize, threads: usize) -> R
     }
     fs::create_dir_all(&workdir)?;
     let store = Store::init(&workdir)?;
-    let npy = NpyF32::open(&npy_path)?;
+    let npy = MappedMatrix::open(&npy_path)?;
     let start = Instant::now();
     let ids = Ids::read(&ids_path, npy.rows())?;
     let ids_read_s = start.elapsed().as_secs_f64();
@@ -76,7 +78,7 @@ pub fn run(dir: &Path, seed: u64, dims: usize, rows: usize, threads: usize) -> R
         ..AddOptions::default()
     };
     let start = Instant::now();
-    add_npy(&store, &npy, &ids, &opts)?;
+    add_mapped(&store, &npy, &ids, &opts)?;
     let add_s = start.elapsed().as_secs_f64();
     let start = Instant::now();
     commit(

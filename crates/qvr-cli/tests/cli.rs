@@ -134,7 +134,7 @@ fn errors_are_reported_with_exit_codes() {
     let d = dir.path();
     assert!(fails(d, &["commit", "-m", "x"], 1).contains("nothing to commit"));
     assert!(fails(d, &["log"], 1).contains("has no commits yet"));
-    assert!(fails(d, &["add", "vectors.ids.txt"], 1).contains("only .npy"));
+    assert!(fails(d, &["add", "vectors.ids.txt"], 1).contains("expected .npy, .safetensors"));
     fs::write(d.join("vectors.ids.txt"), "c\na\n").unwrap();
     assert!(fails(d, &["add", "vectors.npy"], 1).contains("2 ids for 3 vectors"));
     assert!(fails(d, &["init"], 1).contains("already a qvr repository"));

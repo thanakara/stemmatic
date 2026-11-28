@@ -26,6 +26,21 @@ class Repo:
         normalized: bool = False,
         snapshot: bool = False,
         threads: int | None = None,
+        texts: list[str | None] | None = None,
+        source_hashes: list[str | None] | None = None,
+        store_text: bool = False,
+    ) -> tuple[int, int]: ...
+    def add_file(
+        self,
+        path: Path,
+        *,
+        ids: Path | None = None,
+        model: str | None = None,
+        model_revision: str | None = None,
+        normalized: bool = False,
+        snapshot: bool = False,
+        threads: int | None = None,
+        store_text: bool = False,
     ) -> tuple[int, int]: ...
     def rm(self, ids: list[str]) -> int: ...
     def commit(self, message: str, *, chunker_fp: str | None = None) -> str: ...

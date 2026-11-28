@@ -16,12 +16,16 @@ mod refs;
 pub mod rev;
 pub mod shard;
 mod store;
+pub mod table;
 
-pub use add::{AddOptions, AddReport, add, add_npy, default_threads, rm};
+pub use add::{
+    AddOptions, AddReport, add, add_file, add_mapped, add_with_lineage, default_threads, rm,
+    sibling_ids,
+};
 pub use commit::{Chunker, Commit, CommitOptions, commit};
 pub use error::{Error, Result};
 pub use id::ObjectId;
-pub use index::{Index, Location, Model, Space, Staged};
+pub use index::{Index, Lineage, Location, Model, Space, Staged};
 pub use lock::WriteLock;
 pub use manifest::{ManifestEntry, Record};
 pub use object::{ObjectKind, ObjectWriter};
