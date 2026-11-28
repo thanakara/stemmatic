@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use anyhow::Result;
 use qvr_core::ingest::{Ids, NpyF32};
-use qvr_core::{AddOptions, CommitOptions, Store, add, add_npy, commit, shard};
+use qvr_core::{AddOptions, CommitOptions, Store, add, add_npy, commit, resolve, shard, vectors};
 use serde::Serialize;
 
 use crate::{data, raw};
@@ -33,6 +33,12 @@ pub struct AddResult {
     pub incr_commit_s: f64,
     /// Bytes the incremental add + commit wrote, as a fraction of the first full commit's.
     pub incr_bytes_ratio: f64,
+    pub raw_read_gbps: f64,
+    /// `vectors(HEAD)`: every row gathered into one array, in id order.
+    pub read_s: f64,
+    pub read_gbps: f64,
+    /// read vs raw 8-thread read; the M1 target is >= 0.80.
+    pub read_ratio: f64,
 }
 
 pub fn run(dir: &Path, seed: u64, dims: usize, rows: usize, threads: usize) -> Result<AddResult> {
@@ -101,6 +107,17 @@ pub fn run(dir: &Path, seed: u64, dims: usize, rows: usize, threads: usize) -> R
     let incr_rows = incr_ids.len();
     drop(incr_ids);
 
+    let head = resolve(&store, "HEAD")?;
+    let start = Instant::now();
+    let read = vectors(&store, head)?;
+    let read_s = start.elapsed().as_secs_f64();
+    anyhow::ensure!(
+        read.ids.len() == rows,
+        "read {} of {rows} rows",
+        read.ids.len()
+    );
+    drop(read);
+
     drop((npy, ids, store));
     fs::remove_dir_all(&workdir)?;
     fs::remove_file(&npy_path)?;
@@ -123,6 +140,10 @@ pub fn run(dir: &Path, seed: u64, dims: usize, rows: usize, threads: usize) -> R
         incr_add_s,
         incr_commit_s,
         incr_bytes_ratio: incr_bytes as f64 / full_bytes as f64,
+        raw_read_gbps: raw.read_gbps,
+        read_s,
+        read_gbps: payload_bytes as f64 / 1e9 / read_s,
+        read_ratio: payload_bytes as f64 / 1e9 / read_s / raw.read_gbps,
     })
 }
 

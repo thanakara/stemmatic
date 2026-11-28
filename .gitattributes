@@ -3,3 +3,5 @@
 *.npy binary
 *.parquet binary
 *.safetensors binary
+crates/qvr-core/tests/fixtures/** -text
+crates/qvr-core/tests/data/** -text

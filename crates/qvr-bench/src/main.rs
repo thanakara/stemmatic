@@ -135,6 +135,13 @@ fn run_add(args: &AddArgs) -> Result<()> {
         r.incr_commit_s,
         r.incr_bytes_ratio * 100.0
     );
+    println!(
+        "read vectors(HEAD): {:.2} s = {:.2} GB/s; raw read {:.2} GB/s; ratio {:.0}%",
+        r.read_s,
+        r.read_gbps,
+        r.raw_read_gbps,
+        r.read_ratio * 100.0
+    );
     let created_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     let out = args
         .dir
