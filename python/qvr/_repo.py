@@ -150,8 +150,20 @@ class Repo:
         logger.info("committed %s", commit_id[:12])
         return commit_id
 
+    def remotes(self) -> dict[str, str]:
+        """Configured remotes as `{name: url}`."""
+        return self._inner.remotes()
+
+    def remote_add(self, name: str, url: str) -> None:
+        """Add a remote: `hf://buckets/<user>/<bucket>[/<prefix>]` or a local directory."""
+        self._inner.remote_add(name, url)
+
+    def remote_remove(self, name: str) -> None:
+        """Remove a remote and its tracking refs."""
+        self._inner.remote_remove(name)
+
     def resolve(self, revision: str = "HEAD") -> str:
-        """Commit id for `revision` (HEAD, HEAD~n, branch, hash prefix)."""
+        """Commit id for `revision` (HEAD, HEAD~n, branch, remote/branch, hash prefix)."""
         return self._inner.resolve(revision)
 
     def log(self, revision: str = "HEAD", max_count: int | None = None) -> list[CommitInfo]:

@@ -41,12 +41,22 @@ create_exception!(
     "A stored object failed validation."
 );
 
+create_exception!(
+    _qvr,
+    RemoteError,
+    QvrError,
+    "Unknown remote or a failed remote operation."
+);
+
 fn to_py(e: Error) -> PyErr {
     let msg = e.to_string();
     match e {
         Error::NotARepo(_) => NotARepoError::new_err(msg),
         Error::Locked(_) => LockedError::new_err(msg),
         Error::Corrupt { .. } => CorruptError::new_err(msg),
+        Error::UnknownRemote(_) | Error::Remote { .. } | Error::NonFastForward { .. } => {
+            RemoteError::new_err(msg)
+        }
         Error::UnknownRevision(_)
         | Error::AmbiguousRevision { .. }
         | Error::UnbornBranch(_)
@@ -55,7 +65,8 @@ fn to_py(e: Error) -> PyErr {
         | Error::BadFile { .. }
         | Error::DuplicateId(_)
         | Error::SpaceMismatch { .. }
-        | Error::InvalidBranchName(_) => InvalidInputError::new_err(msg),
+        | Error::InvalidBranchName(_)
+        | Error::RemoteExists(_) => InvalidInputError::new_err(msg),
         _ => QvrError::new_err(msg),
     }
 }
@@ -302,6 +313,19 @@ impl Repo {
             .map_err(to_py)
     }
 
+    /// Configured remotes as `{name: url}`.
+    fn remotes(&self) -> PyResult<std::collections::BTreeMap<String, String>> {
+        self.store.remotes().map_err(to_py)
+    }
+
+    fn remote_add(&self, name: &str, url: &str) -> PyResult<()> {
+        self.store.add_remote(name, url).map_err(to_py)
+    }
+
+    fn remote_remove(&self, name: &str) -> PyResult<()> {
+        self.store.remove_remote(name).map_err(to_py)
+    }
+
     fn resolve(&self, revision: &str) -> PyResult<String> {
         qvr_core::resolve(&self.store, revision)
             .map(|id| id.to_hex())
@@ -373,5 +397,6 @@ fn _qvr(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("RevisionError", py.get_type::<RevisionError>())?;
     m.add("LockedError", py.get_type::<LockedError>())?;
     m.add("CorruptError", py.get_type::<CorruptError>())?;
+    m.add("RemoteError", py.get_type::<RemoteError>())?;
     Ok(())
 }

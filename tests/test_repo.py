@@ -104,3 +104,14 @@ def test_errors_map_to_exception_classes(
     with pytest.raises(qvr.InvalidInputError, match="space mismatch"):
         repo.add(ids(1, 5), embeddings(1, 32))
     assert issubclass(qvr.RevisionError, qvr.QvrError)
+
+
+def test_remotes(repo: qvr.Repo) -> None:
+    assert repo.remotes() == {}
+    repo.remote_add("origin", "hf://buckets/me/b")
+    assert repo.remotes() == {"origin": "hf://buckets/me/b"}
+    with pytest.raises(qvr.InvalidInputError):
+        repo.remote_add("origin", "x")
+    repo.remote_remove("origin")
+    with pytest.raises(qvr.RemoteError):
+        repo.remote_remove("origin")

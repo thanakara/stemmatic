@@ -15,7 +15,7 @@ const WRITE_BUF: usize = 1 << 20;
 /// Writes at least this big are hashed concurrently with the file write.
 const PARALLEL_HASH_MIN: usize = 8 << 20;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ObjectKind {
     /// Shards and manifest segments (Arrow IPC).
     Arrow,

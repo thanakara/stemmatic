@@ -91,7 +91,7 @@ pub(crate) fn validate_remote(name: &str) -> Result<()> {
 
 /// A conservative subset of git's rules: `/`-separated components of `[A-Za-z0-9._-]`,
 /// none empty, none starting with `.` or `-`, none ending in `.lock`.
-fn validate_branch(name: &str) -> Result<()> {
+pub(crate) fn validate_branch(name: &str) -> Result<()> {
     let ok = !name.is_empty()
         && name.split('/').all(|c| {
             !c.is_empty()

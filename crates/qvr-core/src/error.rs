@@ -28,6 +28,15 @@ pub enum Error {
 
     #[error("remote {0:?} already exists")]
     RemoteExists(String),
+
+    #[error("remote {remote:?}: {message}")]
+    Remote { remote: String, message: String },
+
+    #[error(
+        "rejected: {remote}/{branch} is not an ancestor of the local branch (fetch first, or --force)"
+    )]
+    NonFastForward { remote: String, branch: String },
+
     #[error("invalid HEAD: {0:?}")]
     InvalidHead(String),
     #[error("repository is locked by another qvr process ({})", .0.display())]

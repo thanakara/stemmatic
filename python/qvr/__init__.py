@@ -6,6 +6,7 @@ from qvr._qvr import (
     LockedError,
     NotARepoError,
     QvrError,
+    RemoteError,
     RevisionError,
 )
 from qvr._repo import CommitInfo, Repo
@@ -17,6 +18,7 @@ __all__ = [
     "LockedError",
     "NotARepoError",
     "QvrError",
+    "RemoteError",
     "Repo",
     "RevisionError",
 ]
