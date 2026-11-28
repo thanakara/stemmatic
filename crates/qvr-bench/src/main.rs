@@ -123,6 +123,11 @@ fn run_add(args: &AddArgs) -> Result<()> {
         r.ratio * 100.0,
         r.ids_read_s
     );
+    println!(
+        "commit {:.3} s = {:.1}% of add time",
+        r.commit_s,
+        r.commit_ratio * 100.0
+    );
     let created_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     let out = args
         .dir

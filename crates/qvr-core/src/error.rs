@@ -30,6 +30,10 @@ pub enum Error {
     InvalidInput(String),
     #[error("{}: {message}", path.display())]
     BadFile { path: PathBuf, message: String },
+    #[error("nothing to commit (no staged changes)")]
+    NothingToCommit,
+    #[error("HEAD is detached; check out a branch to commit")]
+    DetachedHead,
     #[error("duplicate chunk id {0:?}")]
     DuplicateId(String),
     #[error("embedding space mismatch: staged {staged}, adding {adding}")]

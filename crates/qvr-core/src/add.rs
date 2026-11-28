@@ -6,6 +6,7 @@
 use arrow_buffer::ScalarBuffer;
 use rayon::prelude::*;
 
+use crate::commit::{self, Commit};
 use crate::error::{Error, Result};
 use crate::id::ObjectId;
 use crate::index::{Index, Location, Model, Space, Staged};
@@ -65,6 +66,14 @@ pub fn add<S: AsRef<str> + Sync>(
     }
     let _lock = store.lock()?;
     let mut index = Index::load(store)?;
+    if index.space.is_none() {
+        // The branch's space is fixed by its commits; fail here, not at commit time.
+        match commit::branch_tip(store) {
+            Ok((_, Some(tip))) => index.space = Some(Commit::read(store, tip)?.space.space),
+            Ok((_, None)) | Err(Error::DetachedHead) => {}
+            Err(e) => return Err(e),
+        }
+    }
     index.check_space(&Space::f32(dims, opts.model.clone(), opts.normalized))?;
     check_unique(ids)?;
 

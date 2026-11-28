@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use anyhow::Result;
 use qvr_core::ingest::{Ids, NpyF32};
-use qvr_core::{AddOptions, Store, add_npy, shard};
+use qvr_core::{AddOptions, CommitOptions, Store, add_npy, commit, shard};
 use serde::Serialize;
 
 use crate::{data, raw};
@@ -24,6 +24,9 @@ pub struct AddResult {
     pub add_gbps: f64,
     /// add vs raw 8-thread write; the M1 target is >= 0.80.
     pub ratio: f64,
+    pub commit_s: f64,
+    /// commit time / add time; the M1 target is < 0.05.
+    pub commit_ratio: f64,
 }
 
 pub fn run(dir: &Path, seed: u64, dims: usize, rows: usize, threads: usize) -> Result<AddResult> {
@@ -63,6 +66,15 @@ pub fn run(dir: &Path, seed: u64, dims: usize, rows: usize, threads: usize) -> R
     let start = Instant::now();
     add_npy(&store, &npy, &ids, &opts)?;
     let add_s = start.elapsed().as_secs_f64();
+    let start = Instant::now();
+    commit(
+        &store,
+        &CommitOptions {
+            message: "bench".into(),
+            ..CommitOptions::default()
+        },
+    )?;
+    let commit_s = start.elapsed().as_secs_f64();
 
     drop((npy, ids, store));
     fs::remove_dir_all(&workdir)?;
@@ -80,6 +92,8 @@ pub fn run(dir: &Path, seed: u64, dims: usize, rows: usize, threads: usize) -> R
         add_s,
         add_gbps,
         ratio: add_gbps / raw.write_gbps,
+        commit_s,
+        commit_ratio: commit_s / add_s,
     })
 }
 
