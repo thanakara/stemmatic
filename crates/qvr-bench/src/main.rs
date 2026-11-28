@@ -128,6 +128,13 @@ fn run_add(args: &AddArgs) -> Result<()> {
         r.commit_s,
         r.commit_ratio * 100.0
     );
+    println!(
+        "incremental: re-embed {} rows (1%): add {:.3} s, commit {:.3} s; wrote {:.2}% of the full commit's bytes",
+        r.incr_rows,
+        r.incr_add_s,
+        r.incr_commit_s,
+        r.incr_bytes_ratio * 100.0
+    );
     let created_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     let out = args
         .dir

@@ -152,3 +152,16 @@ fn writer_lock_is_exclusive_and_released_on_drop() {
     drop(held);
     assert!(other.lock().is_ok());
 }
+
+#[test]
+fn large_writes_hash_correctly_on_the_parallel_path() {
+    let (_dir, store) = tmp_store();
+    let data: Vec<u8> = (0..20_000_000u32).map(|i| (i % 253) as u8).collect();
+    let mut w = ObjectWriter::new(&store, ObjectKind::Arrow).unwrap();
+    w.write_all(&data[..9_000_000]).unwrap(); // >= 8 MiB: hashed on a helper thread
+    w.write_all(&data[9_000_000..9_000_100]).unwrap(); // small: inline
+    w.write_all(&data[9_000_100..]).unwrap();
+    let id = w.finish().unwrap();
+    assert_eq!(id, ObjectId::of(&data));
+    assert_eq!(store.read(id, ObjectKind::Arrow).unwrap(), data);
+}

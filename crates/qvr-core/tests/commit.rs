@@ -334,3 +334,98 @@ fn one_row_change_rewrites_few_segments() {
     assert_eq!(c2.manifest.len(), c1.manifest.len());
     assert_eq!(new, 1, "only the segment holding doc-075000 changes");
 }
+
+/// Oracle: the manifest a from-scratch segmentation of the commit's records would produce.
+fn assert_matches_full_segmentation(store: &Store, c: &Commit) {
+    let records = c.records(store).unwrap();
+    let expected: Vec<(String, u64)> = manifest::segment(&records)
+        .into_iter()
+        .map(|r| (records[r.start].chunk_id.clone(), r.len() as u64))
+        .collect();
+    let actual: Vec<(String, u64)> = c
+        .manifest
+        .iter()
+        .map(|m| (m.first.clone(), m.count))
+        .collect();
+    assert_eq!(actual, expected);
+    assert_eq!(c.stats.count, records.len() as u64);
+}
+
+#[test]
+fn incremental_commit_equals_full_resegmentation() {
+    let (_dir, store) = tmp_store();
+    let n = 200_000;
+    add(
+        &store,
+        &ids(0..n),
+        vecs(n, 1, 0.0),
+        1,
+        &AddOptions::default(),
+    )
+    .unwrap();
+    commit(&store, &at(1, "big")).unwrap();
+    let (_, c1) = head_commit(&store);
+    assert!(c1.manifest.len() >= 4, "{} segments", c1.manifest.len());
+
+    // Re-embeds clustered in the first segments, a large deletion (forces boundary shifts),
+    // inserts at both ends; the segments around 130k-190k stay untouched.
+    let re: Vec<String> = (0..20_000)
+        .step_by(997)
+        .map(|i| format!("doc-{i:06}"))
+        .collect();
+    add(
+        &store,
+        &re,
+        vecs(re.len(), 1, 0.5),
+        1,
+        &AddOptions::default(),
+    )
+    .unwrap();
+    let gone: Vec<String> = (50_000..90_000).map(|i| format!("doc-{i:06}")).collect();
+    rm(&store, &gone).unwrap();
+    let new = ["aaa-first", "doc-120000x", "zzz-last"];
+    add(&store, &new, vecs(3, 1, 7.0), 1, &AddOptions::default()).unwrap();
+    commit(&store, &at(2, "mixed")).unwrap();
+
+    let (_, c2) = head_commit(&store);
+    assert_matches_full_segmentation(&store, &c2);
+    let got = chunk_ids(&store, &c2);
+    assert_eq!(got.len(), n - gone.len() + new.len());
+    assert_eq!(got.first().unwrap(), "aaa-first");
+    assert_eq!(got.last().unwrap(), "zzz-last");
+    let gone_set: std::collections::HashSet<&String> = gone.iter().collect();
+    assert!(!got.iter().any(|id| gone_set.contains(id)));
+    let reused = c2
+        .manifest
+        .iter()
+        .filter(|m| c1.manifest.contains(m))
+        .count();
+    assert!(reused >= 1, "untouched segments must be reused");
+}
+
+#[test]
+fn shard_list_stays_exact_when_shards_are_superseded() {
+    let (_dir, store) = tmp_store();
+    let opts = AddOptions::default();
+    add(&store, &ids(0..10), vecs(10, 2, 0.0), 2, &opts).unwrap(); // shard A
+    add(&store, &ids(10..20), vecs(10, 2, 0.0), 2, &opts).unwrap(); // shard B
+    commit(&store, &at(1, "two shards")).unwrap();
+    let (_, c1) = head_commit(&store);
+    assert_eq!(c1.shards.len(), 2);
+
+    // Re-embed every row of B, and one row of A: B is gone, A stays, C is new.
+    let mut again = ids(10..20);
+    again.push("doc-000003".into());
+    add(&store, &again, vecs(11, 2, 1.0), 2, &opts).unwrap();
+    commit(&store, &at(2, "supersede B")).unwrap();
+    let (_, c2) = head_commit(&store);
+    let referenced: std::collections::BTreeSet<ObjectId> = c2
+        .records(&store)
+        .unwrap()
+        .iter()
+        .map(|r| r.location.shard)
+        .collect();
+    assert_eq!(c2.shards, referenced.into_iter().collect::<Vec<_>>());
+    assert_eq!(c2.shards.len(), 2, "A + C, not B");
+    assert_matches_full_segmentation(&store, &c2);
+}

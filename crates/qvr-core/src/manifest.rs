@@ -5,7 +5,7 @@
 //! (after at least [`SEG_MIN`] records), or when the segment reaches [`SEG_MAX`]. Boundaries
 //! depend only on the keys, so a small change rewrites only the segments it touches.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::ops::Range;
 use std::sync::Arc;
@@ -13,11 +13,13 @@ use std::sync::Arc;
 use arrow_array::cast::AsArray;
 use arrow_array::types::UInt32Type;
 use arrow_array::{
-    Array, DictionaryArray, FixedSizeBinaryArray, RecordBatch, StringArray, UInt32Array,
+    Array, BinaryArray, DictionaryArray, FixedSizeBinaryArray, RecordBatch, StringArray,
+    UInt32Array,
 };
 use arrow_ipc::reader::FileReader;
 use arrow_ipc::writer::FileWriter;
 use arrow_schema::{DataType, Field, Schema};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::FORMAT_VERSION;
@@ -68,21 +70,59 @@ fn is_boundary(chunk_id: &str) -> bool {
     u32::from_le_bytes([b[0], b[1], b[2], b[3]]).is_multiple_of(SEG_TARGET)
 }
 
-/// Split sorted records into segment ranges.
+/// Split sorted records into segment ranges (the last one may be an open tail).
 pub fn segment(records: &[Record]) -> Vec<Range<usize>> {
+    let (mut ranges, tail) = segment_open(records);
+    if tail < records.len() {
+        ranges.push(tail..records.len());
+    }
+    ranges
+}
+
+/// Segments closed by the boundary rule, and where the open tail starts. The tail equals
+/// `records.len()` when the last record closed a segment.
+pub fn segment_open(records: &[Record]) -> (Vec<Range<usize>>, usize) {
+    // Hashing every id is the costly part; do it in parallel, then scan sequentially.
+    let boundary: Vec<bool> = records
+        .par_iter()
+        .map(|r| is_boundary(&r.chunk_id))
+        .collect();
     let mut ranges = Vec::new();
     let mut start = 0;
-    for (i, r) in records.iter().enumerate() {
+    for (i, &is_b) in boundary.iter().enumerate() {
         let len = i + 1 - start;
-        if len >= SEG_MAX || (len >= SEG_MIN && is_boundary(&r.chunk_id)) {
+        if len >= SEG_MAX || (len >= SEG_MIN && is_b) {
             ranges.push(start..i + 1);
             start = i + 1;
         }
     }
-    if start < records.len() {
-        ranges.push(start..records.len());
+    (ranges, start)
+}
+
+/// The distinct shards a segment references (reads only its shard dictionary).
+pub fn segment_shards(store: &Store, id: ObjectId) -> Result<HashSet<ObjectId>> {
+    let path = store.object_path(id, ObjectKind::Arrow);
+    let corrupt = |message: String| Error::Corrupt {
+        path: path.clone(),
+        message,
+    };
+    let reader = FileReader::try_new(Cursor::new(store.read(id, ObjectKind::Arrow)?), None)
+        .map_err(|e| corrupt(format!("not a segment: {e}")))?;
+    let mut out = HashSet::new();
+    for batch in reader {
+        let batch = batch.map_err(|e| corrupt(e.to_string()))?;
+        let values = batch
+            .column(1)
+            .as_dictionary::<UInt32Type>()
+            .values()
+            .clone();
+        let values = values.as_fixed_size_binary();
+        out.extend(
+            (0..values.len())
+                .map(|i| ObjectId::from_bytes(values.value(i).try_into().expect("32 bytes"))),
+        );
     }
-    ranges
+    Ok(out)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -109,8 +149,8 @@ fn schema() -> Schema {
             false,
         ),
         Field::new("row", DataType::UInt32, false),
-        Field::new("text_hash", DataType::FixedSizeBinary(32), true),
-        Field::new("source_hash", DataType::FixedSizeBinary(32), true),
+        Field::new("text_hash", DataType::Binary, true),
+        Field::new("source_hash", DataType::Binary, true),
         Field::new("text", DataType::Utf8, true),
     ])
     .with_metadata([(
@@ -119,17 +159,10 @@ fn schema() -> Schema {
     )])
 }
 
-fn hashes(
-    records: &[Record],
-    f: impl Fn(&Record) -> Option<[u8; 32]>,
-) -> Result<FixedSizeBinaryArray> {
-    if records.iter().all(|r| f(r).is_none()) {
-        return Ok(FixedSizeBinaryArray::new_null(32, records.len()));
-    }
-    Ok(FixedSizeBinaryArray::try_from_sparse_iter_with_size(
-        records.iter().map(f),
-        32,
-    )?)
+/// Optional 32-byte hashes as variable-length binary: a null costs a 4-byte offset, where
+/// `FixedSizeBinary(32)` would store 32 zero bytes per row.
+fn hashes(records: &[Record], f: impl Fn(&Record) -> Option<[u8; 32]>) -> BinaryArray {
+    records.iter().map(|r| f(r).map(|h| h.to_vec())).collect()
 }
 
 /// Write one segment (deterministic bytes: dictionary in first-appearance order).
@@ -168,8 +201,8 @@ pub fn write_segment(store: &Store, records: &[Record]) -> Result<ManifestEntry>
                     .map(|r| r.location.row)
                     .collect::<UInt32Array>(),
             ),
-            Arc::new(hashes(records, |r| r.text_hash)?),
-            Arc::new(hashes(records, |r| r.source_hash)?),
+            Arc::new(hashes(records, |r| r.text_hash)),
+            Arc::new(hashes(records, |r| r.source_hash)),
             Arc::new(
                 records
                     .iter()
@@ -210,11 +243,17 @@ pub fn read_segment(store: &Store, id: ObjectId) -> Result<Vec<Record>> {
         let shards = batch.column(1).as_dictionary::<UInt32Type>();
         let shard_values = shards.values().as_fixed_size_binary();
         let rows = batch.column(2).as_primitive::<UInt32Type>();
-        let text_hash = batch.column(3).as_fixed_size_binary();
-        let source_hash = batch.column(4).as_fixed_size_binary();
+        let text_hash = batch.column(3).as_binary::<i32>();
+        let source_hash = batch.column(4).as_binary::<i32>();
         let text = batch.column(5).as_string::<i32>();
-        let hash_at = |a: &FixedSizeBinaryArray, i: usize| {
-            (!a.is_null(i)).then(|| a.value(i).try_into().expect("32 bytes"))
+        let hash_at = |a: &BinaryArray, i: usize| -> Result<Option<[u8; 32]>> {
+            if a.is_null(i) {
+                return Ok(None);
+            }
+            a.value(i)
+                .try_into()
+                .map(Some)
+                .map_err(|_| corrupt(format!("row {i}: hash is not 32 bytes")))
         };
         for i in 0..batch.num_rows() {
             let key = shards.keys().value(i) as usize;
@@ -225,8 +264,8 @@ pub fn read_segment(store: &Store, id: ObjectId) -> Result<Vec<Record>> {
                     shard: ObjectId::from_bytes(shard),
                     row: rows.value(i),
                 },
-                text_hash: hash_at(text_hash, i),
-                source_hash: hash_at(source_hash, i),
+                text_hash: hash_at(text_hash, i)?,
+                source_hash: hash_at(source_hash, i)?,
                 text: (!text.is_null(i)).then(|| text.value(i).to_owned()),
             });
         }

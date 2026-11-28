@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use anyhow::Result;
 use qvr_core::ingest::{Ids, NpyF32};
-use qvr_core::{AddOptions, CommitOptions, Store, add_npy, commit, shard};
+use qvr_core::{AddOptions, CommitOptions, Store, add, add_npy, commit, shard};
 use serde::Serialize;
 
 use crate::{data, raw};
@@ -27,6 +27,12 @@ pub struct AddResult {
     pub commit_s: f64,
     /// commit time / add time; the M1 target is < 0.05.
     pub commit_ratio: f64,
+    /// Re-embed 1% of rows (every 100th id, spread over the whole set), then commit.
+    pub incr_rows: usize,
+    pub incr_add_s: f64,
+    pub incr_commit_s: f64,
+    /// Bytes the incremental add + commit wrote, as a fraction of the first full commit's.
+    pub incr_bytes_ratio: f64,
 }
 
 pub fn run(dir: &Path, seed: u64, dims: usize, rows: usize, threads: usize) -> Result<AddResult> {
@@ -76,6 +82,25 @@ pub fn run(dir: &Path, seed: u64, dims: usize, rows: usize, threads: usize) -> R
     )?;
     let commit_s = start.elapsed().as_secs_f64();
 
+    let full_bytes = dir_bytes(&workdir.join(".qvr/objects"))?;
+    let incr_ids: Vec<&str> = (0..ids.len()).step_by(100).map(|i| ids.get(i)).collect();
+    let incr_vectors = data::vectors(seed + 1, incr_ids.len(), dims);
+    let start = Instant::now();
+    add(&store, &incr_ids, incr_vectors.into(), dims, &opts)?;
+    let incr_add_s = start.elapsed().as_secs_f64();
+    let start = Instant::now();
+    commit(
+        &store,
+        &CommitOptions {
+            message: "re-embed 1%".into(),
+            ..CommitOptions::default()
+        },
+    )?;
+    let incr_commit_s = start.elapsed().as_secs_f64();
+    let incr_bytes = dir_bytes(&workdir.join(".qvr/objects"))? - full_bytes;
+    let incr_rows = incr_ids.len();
+    drop(incr_ids);
+
     drop((npy, ids, store));
     fs::remove_dir_all(&workdir)?;
     fs::remove_file(&npy_path)?;
@@ -94,7 +119,25 @@ pub fn run(dir: &Path, seed: u64, dims: usize, rows: usize, threads: usize) -> R
         ratio: add_gbps / raw.write_gbps,
         commit_s,
         commit_ratio: commit_s / add_s,
+        incr_rows,
+        incr_add_s,
+        incr_commit_s,
+        incr_bytes_ratio: incr_bytes as f64 / full_bytes as f64,
     })
+}
+
+fn dir_bytes(dir: &Path) -> Result<u64> {
+    let mut total = 0;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let meta = entry.metadata()?;
+        total += if meta.is_dir() {
+            dir_bytes(&entry.path())?
+        } else {
+            meta.len()
+        };
+    }
+    Ok(total)
 }
 
 /// A v1 `.npy` header for a C-order `<f4` (rows, dims) array, padded to 64 bytes.

@@ -3,6 +3,8 @@
 //! The commit id is the blake3 of its canonical JSON: object keys sorted byte-wise, no
 //! whitespace, UTF-8. Canonicalisation is done here, not left to `serde_json`'s map order.
 
+use std::collections::HashSet;
+
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -10,7 +12,7 @@ use serde_json::Value;
 use crate::FORMAT_VERSION;
 use crate::error::{Error, Result};
 use crate::id::ObjectId;
-use crate::index::{Index, Space};
+use crate::index::{Index, Space, Staged};
 use crate::manifest::{self, ManifestEntry, Record};
 use crate::object::ObjectKind;
 use crate::refs::Head;
@@ -128,20 +130,13 @@ pub fn commit(store: &Store, opts: &CommitOptions) -> Result<ObjectId> {
         (None, None) => return Err(Error::NothingToCommit),
     };
 
-    let base = match (&parent, index.snapshot) {
-        (Some(p), false) => p.records(store)?,
-        _ => Vec::new(),
+    let snapshot = index.snapshot;
+    let staged = index.into_entries();
+    let (manifest, shards) = match &parent {
+        Some(p) if !snapshot && !p.manifest.is_empty() => incremental(store, p, staged)?,
+        _ => full(store, merge(Vec::new(), staged))?,
     };
-    let records = merge(base, &index);
-
-    let ranges = manifest::segment(&records);
-    let manifest: Vec<ManifestEntry> = ranges
-        .par_iter()
-        .map(|r| manifest::write_segment(store, &records[r.clone()]))
-        .collect::<Result<_>>()?;
-    let mut shards: Vec<ObjectId> = records.iter().map(|r| r.location.shard).collect();
-    shards.par_sort_unstable();
-    shards.dedup();
+    let count = manifest.iter().map(|m| m.count).sum::<u64>();
 
     let commit = Commit {
         format_version: FORMAT_VERSION,
@@ -152,31 +147,171 @@ pub fn commit(store: &Store, opts: &CommitOptions) -> Result<ObjectId> {
         chunker: opts.chunker.clone(),
         manifest,
         shards,
-        stats: Stats {
-            count: records.len() as u64,
-        },
+        stats: Stats { count },
     };
     let id = store.put(ObjectKind::Json, commit.to_canonical_json().as_bytes())?;
     store.write_ref(&branch, id)?;
     Index::default().save(store)?; // clears the index
-    tracing::info!(%id, records = records.len(), "committed");
+    tracing::info!(%id, records = count, "committed");
     Ok(id)
 }
 
-/// Apply the staged entries to the parent's records (both sorted by `chunk_id`).
-fn merge(base: Vec<Record>, index: &Index) -> Vec<Record> {
-    let staged = index.entries();
+/// Segment and write all `records`; returns the manifest and the sorted shard list.
+fn full(store: &Store, records: Vec<Record>) -> Result<(Vec<ManifestEntry>, Vec<ObjectId>)> {
+    let manifest = manifest::segment(&records)
+        .par_iter()
+        .map(|r| manifest::write_segment(store, &records[r.clone()]))
+        .collect::<Result<_>>()?;
+    Ok((manifest, sorted_shards(&records)))
+}
+
+/// Distinct shards of `records`, sorted (few shards, many rows: a set beats a full sort).
+fn sorted_shards(records: &[Record]) -> Vec<ObjectId> {
+    let set: HashSet<ObjectId> = records
+        .par_chunks(65_536)
+        .map(|c| c.iter().map(|r| r.location.shard).collect::<HashSet<_>>())
+        .reduce(HashSet::new, |mut a, b| {
+            a.extend(b);
+            a
+        });
+    let mut shards: Vec<ObjectId> = set.into_iter().collect();
+    shards.sort_unstable();
+    shards
+}
+
+/// Apply `staged` to the parent's manifest, decoding only the segments it touches.
+///
+/// Parent segments with no staged ids are reused as-is. A touched segment is merged and
+/// re-segmented; if the new boundaries don't line up with the end of the original segment,
+/// the following segments are pulled in until they do. Once aligned, the rest of the stream
+/// segments exactly as before, so the result equals a full re-segmentation.
+fn incremental(
+    store: &Store,
+    parent: &Commit,
+    staged: Vec<Staged>,
+) -> Result<(Vec<ManifestEntry>, Vec<ObjectId>)> {
+    enum Slot {
+        Reused(ManifestEntry),
+        New(usize), // index into `fresh`
+    }
+    let segs = &parent.manifest;
+
+    // Split the staged entries by the parent segment whose key range holds them.
+    let mut staged = staged.into_iter().peekable();
+    let mut per_seg: Vec<Vec<Staged>> = segs
+        .iter()
+        .enumerate()
+        .map(|(j, _)| {
+            let upper = segs.get(j + 1).map(|s| s.first.as_str());
+            let mut mine = Vec::new();
+            while let Some(s) = staged.next_if(|s| upper.is_none_or(|u| s.chunk_id.as_str() < u)) {
+                mine.push(s);
+            }
+            mine
+        })
+        .collect();
+
+    // Decode the touched segments in parallel up front; spill-over ones are read on demand.
+    let mut decoded: Vec<Option<Vec<Record>>> = segs
+        .par_iter()
+        .zip(per_seg.par_iter())
+        .map(|(seg, mine)| {
+            (!mine.is_empty())
+                .then(|| manifest::read_segment(store, seg.id))
+                .transpose()
+        })
+        .collect::<Result<_>>()?;
+
+    let mut slots: Vec<Slot> = Vec::with_capacity(segs.len() + 1);
+    let mut fresh: Vec<Vec<Record>> = Vec::new(); // new segments, written in parallel below
+    let mut reused: Vec<ObjectId> = Vec::new();
+    let mut rewritten_old: HashSet<ObjectId> = HashSet::new(); // shards of decoded segments
+    let mut pending: Vec<Record> = Vec::new();
+    for (j, seg) in segs.iter().enumerate() {
+        let mine = std::mem::take(&mut per_seg[j]);
+        if mine.is_empty() && pending.is_empty() {
+            slots.push(Slot::Reused(seg.clone()));
+            reused.push(seg.id);
+            continue;
+        }
+        let old = match decoded[j].take() {
+            Some(old) => old,
+            None => manifest::read_segment(store, seg.id)?,
+        };
+        rewritten_old.extend(old.iter().map(|r| r.location.shard));
+        pending.extend(merge(old, mine));
+        let (closed, tail) = manifest::segment_open(&pending);
+        let open = pending.split_off(tail);
+        let mut closed_part = std::mem::replace(&mut pending, open);
+        // `closed` ranges tile 0..tail; cut them off from the back.
+        let mut chunks: Vec<Vec<Record>> = closed
+            .iter()
+            .rev()
+            .map(|r| closed_part.split_off(r.start))
+            .collect();
+        chunks.reverse();
+        for chunk in chunks {
+            slots.push(Slot::New(fresh.len()));
+            fresh.push(chunk);
+        }
+    }
+    if !pending.is_empty() {
+        slots.push(Slot::New(fresh.len()));
+        fresh.push(pending);
+    }
+
+    let written: HashSet<ObjectId> = fresh
+        .iter()
+        .flat_map(|recs| recs.iter().map(|r| r.location.shard))
+        .collect();
+    let entries: Vec<ManifestEntry> = fresh
+        .par_iter()
+        .map(|recs| manifest::write_segment(store, recs))
+        .collect::<Result<_>>()?;
+    let out: Vec<ManifestEntry> = slots
+        .into_iter()
+        .map(|slot| match slot {
+            Slot::Reused(entry) => entry,
+            Slot::New(i) => entries[i].clone(),
+        })
+        .collect();
+
+    // A parent shard can only drop out if a rewritten segment referenced it; keep it if a
+    // reused segment still does.
+    let candidates: HashSet<ObjectId> = rewritten_old.difference(&written).copied().collect();
+    let mut still_used: HashSet<ObjectId> = HashSet::new();
+    if !candidates.is_empty() {
+        for id in reused {
+            let shards = manifest::segment_shards(store, id)?;
+            still_used.extend(shards.intersection(&candidates).copied());
+            if still_used.len() == candidates.len() {
+                break;
+            }
+        }
+    }
+    let mut shards: Vec<ObjectId> = parent
+        .shards
+        .iter()
+        .copied()
+        .filter(|s| !candidates.contains(s) || still_used.contains(s))
+        .chain(written)
+        .collect();
+    shards.sort_unstable();
+    shards.dedup();
+    Ok((out, shards))
+}
+
+/// Apply staged entries to records (both sorted by `chunk_id`), moving strings, not cloning.
+fn merge(base: Vec<Record>, staged: Vec<Staged>) -> Vec<Record> {
     let mut out = Vec::with_capacity(base.len() + staged.len());
     let mut base = base.into_iter().peekable();
     for s in staged {
-        while base.peek().is_some_and(|b| b.chunk_id < s.chunk_id) {
-            out.push(base.next().expect("peeked"));
+        while let Some(b) = base.next_if(|b| b.chunk_id < s.chunk_id) {
+            out.push(b);
         }
-        if base.peek().is_some_and(|b| b.chunk_id == s.chunk_id) {
-            base.next(); // replaced or deleted
-        }
+        base.next_if(|b| b.chunk_id == s.chunk_id); // replaced or deleted
         if let Some(location) = s.location {
-            out.push(Record::new(s.chunk_id.clone(), location));
+            out.push(Record::new(s.chunk_id, location));
         }
     }
     out.extend(base);

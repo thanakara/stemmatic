@@ -12,6 +12,8 @@ use crate::id::ObjectId;
 use crate::store::Store;
 
 const WRITE_BUF: usize = 1 << 20;
+/// Writes at least this big are hashed concurrently with the file write.
+const PARALLEL_HASH_MIN: usize = 8 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObjectKind {
@@ -90,6 +92,18 @@ impl<'s> ObjectWriter<'s> {
 impl Write for ObjectWriter<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let file = self.file.as_mut().expect("write after finish");
+        if buf.len() >= PARALLEL_HASH_MIN {
+            // Big writes (shard bodies): hash on a helper thread while the bytes hit the disk.
+            let hasher = &mut self.hasher;
+            return std::thread::scope(|s| {
+                let hashing = s.spawn(|| {
+                    hasher.update(buf);
+                });
+                let written = file.write_all(buf);
+                hashing.join().expect("hasher thread panicked");
+                written.map(|()| buf.len())
+            });
+        }
         let n = file.write(buf)?;
         self.hasher.update(&buf[..n]);
         Ok(n)

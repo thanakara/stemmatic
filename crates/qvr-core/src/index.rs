@@ -99,6 +99,11 @@ impl Index {
         &self.entries
     }
 
+    /// Take the staged entries (sorted, unique), consuming the index.
+    pub(crate) fn into_entries(self) -> Vec<Staged> {
+        self.entries
+    }
+
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty() && !self.snapshot
     }
