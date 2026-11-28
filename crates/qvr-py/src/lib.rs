@@ -54,9 +54,10 @@ fn to_py(e: Error) -> PyErr {
         Error::NotARepo(_) => NotARepoError::new_err(msg),
         Error::Locked(_) => LockedError::new_err(msg),
         Error::Corrupt { .. } => CorruptError::new_err(msg),
-        Error::UnknownRemote(_) | Error::Remote { .. } | Error::NonFastForward { .. } => {
-            RemoteError::new_err(msg)
-        }
+        Error::UnknownRemote(_)
+        | Error::Remote { .. }
+        | Error::NonFastForward { .. }
+        | Error::Diverged { .. } => RemoteError::new_err(msg),
         Error::UnknownRevision(_)
         | Error::AmbiguousRevision { .. }
         | Error::UnbornBranch(_)

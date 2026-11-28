@@ -32,7 +32,10 @@ pub use manifest::{ManifestEntry, Record};
 pub use object::{ObjectKind, ObjectWriter};
 pub use read::{Vectors, export, vectors};
 pub use refs::Head;
-pub use remote::{LocalRemote, NoProgress, ObjectRef, Progress, Remote, reachable};
+pub use remote::{
+    FetchReport, LocalRemote, NoProgress, ObjectRef, Progress, PullReport, PushReport, Remote,
+    fetch, is_ancestor, pull, push, reachable,
+};
 pub use rev::{log, resolve};
 pub use shard::Shard;
 pub use store::{DIR, Store};

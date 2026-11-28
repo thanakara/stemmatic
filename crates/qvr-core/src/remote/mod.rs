@@ -5,6 +5,7 @@
 //! (Design §2.2): `objects/<h[0:2]>/<h[2:]>.<ext>`, `refs/heads/<branch>`, `HEAD`.
 
 mod local;
+mod sync;
 
 use std::collections::{HashSet, VecDeque};
 use std::fs::{self, File};
@@ -12,6 +13,7 @@ use std::io;
 use std::path::Path;
 
 pub use local::LocalRemote;
+pub use sync::{FetchReport, PullReport, PushReport, fetch, is_ancestor, pull, push};
 
 use crate::commit::Commit;
 use crate::error::{Error, IoContext, Result};

@@ -1,0 +1,227 @@
+//! push / fetch / pull, written once against [`Remote`].
+//!
+//! Push is two phases (Design §6): one upload of every missing object (data before commits),
+//! then the ref update on its own. The remote ref is read first and a non-fast-forward is
+//! refused unless forced. Fetch lists the remote once, downloads the commits it lacks, walks
+//! them locally, then downloads the missing data, so its cost doesn't grow with history depth.
+
+use std::collections::{HashSet, VecDeque};
+use std::fs;
+
+use super::{NoProgress, ObjectRef, Progress, Remote, reachable};
+use crate::commit::Commit;
+use crate::error::{Error, IoContext, Result};
+use crate::id::ObjectId;
+use crate::object::ObjectKind;
+use crate::refs::Head;
+use crate::store::Store;
+
+/// What a push did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushReport {
+    pub branch: String,
+    /// The remote branch before the push (`None` if it didn't exist).
+    pub old: Option<ObjectId>,
+    pub new: ObjectId,
+    /// Objects uploaded and their total size.
+    pub objects: usize,
+    pub bytes: u64,
+}
+
+impl PushReport {
+    pub fn up_to_date(&self) -> bool {
+        self.old == Some(self.new)
+    }
+}
+
+/// What a fetch did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FetchReport {
+    /// Remote branches whose tracking ref moved: `(branch, old, new)`.
+    pub updated: Vec<(String, Option<ObjectId>, ObjectId)>,
+    pub objects: usize,
+    pub bytes: u64,
+}
+
+/// What a pull did to the local branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullReport {
+    pub branch: String,
+    pub old: Option<ObjectId>,
+    pub new: ObjectId,
+    pub fetch: FetchReport,
+}
+
+impl PullReport {
+    pub fn up_to_date(&self) -> bool {
+        self.old == Some(self.new)
+    }
+}
+
+/// Push local `branch` to `remote` (named `name`, for the tracking ref).
+#[tracing::instrument(level = "debug", skip(store, remote, progress))]
+pub fn push(
+    store: &Store,
+    name: &str,
+    remote: &dyn Remote,
+    branch: &str,
+    force: bool,
+    progress: &dyn Progress,
+) -> Result<PushReport> {
+    let new = store
+        .read_ref(branch)?
+        .ok_or_else(|| Error::UnbornBranch(branch.to_owned()))?;
+    let old = remote.read_ref(branch)?;
+    let mut report = PushReport {
+        branch: branch.to_owned(),
+        old,
+        new,
+        objects: 0,
+        bytes: 0,
+    };
+    if old == Some(new) {
+        store.write_remote_ref(name, branch, new)?;
+        return Ok(report);
+    }
+    if let Some(old) = old
+        && !force
+        && !is_ancestor(store, old, new)?
+    {
+        return Err(Error::NonFastForward {
+            remote: name.to_owned(),
+            branch: branch.to_owned(),
+        });
+    }
+
+    let have = remote.list_objects()?;
+    let missing = reachable(
+        store,
+        &[new],
+        |id| have.contains(&(id, ObjectKind::Json)),
+        |obj| !have.contains(&obj),
+    )?;
+    if !missing.is_empty() {
+        report.objects = missing.len();
+        report.bytes = local_size(store, &missing)?;
+        remote.put_objects(store, &missing, progress)?;
+    }
+    remote.put_ref(branch, new, old.is_none())?;
+    store.write_remote_ref(name, branch, new)?;
+    Ok(report)
+}
+
+/// Download everything reachable from the remote's branches and update `refs/remotes/<name>/*`.
+#[tracing::instrument(level = "debug", skip(store, remote, progress))]
+pub fn fetch(
+    store: &Store,
+    name: &str,
+    remote: &dyn Remote,
+    progress: &dyn Progress,
+) -> Result<FetchReport> {
+    let refs = remote.list_refs()?;
+    let mut report = FetchReport::default();
+    if refs.is_empty() {
+        return Ok(report);
+    }
+    let available = remote.list_objects()?;
+
+    // Commits are small: take every one we lack, then walk the history locally.
+    let commits: Vec<ObjectRef> = available
+        .iter()
+        .copied()
+        .filter(|&(id, kind)| kind == ObjectKind::Json && !store.has(id, kind))
+        .collect();
+    remote.get_objects(store, &commits, &NoProgress)?;
+
+    let tips: Vec<ObjectId> = refs.iter().map(|&(_, id)| id).collect();
+    let data = reachable(store, &tips, |_| false, |(id, kind)| !store.has(id, kind))?;
+    if let Some(&(id, kind)) = data.iter().find(|obj| !available.contains(obj)) {
+        return Err(Error::Remote {
+            remote: name.to_owned(),
+            message: format!("object {} ({}) is missing on the remote", id, kind.ext()),
+        });
+    }
+    remote.get_objects(store, &data, progress)?;
+    report.objects = commits.len() + data.len();
+    report.bytes = local_size(store, &commits)? + local_size(store, &data)?;
+
+    for (branch, id) in refs {
+        let old = store.read_remote_ref(name, &branch)?;
+        if old != Some(id) {
+            store.write_remote_ref(name, &branch, id)?;
+            report.updated.push((branch, old, id));
+        }
+    }
+    Ok(report)
+}
+
+/// Fetch, then fast-forward the current branch to `<name>/<branch>` (default: the same name).
+/// Diverged history is refused (merge comes later); the index is left alone.
+#[tracing::instrument(level = "debug", skip(store, remote, progress))]
+pub fn pull(
+    store: &Store,
+    name: &str,
+    remote: &dyn Remote,
+    branch: Option<&str>,
+    progress: &dyn Progress,
+) -> Result<PullReport> {
+    let Head::Branch(local) = store.head()? else {
+        return Err(Error::DetachedHead);
+    };
+    let fetch = fetch(store, name, remote, progress)?;
+    let theirs_name = branch.unwrap_or(&local).to_owned();
+    let theirs = store
+        .read_remote_ref(name, &theirs_name)?
+        .ok_or_else(|| Error::Remote {
+            remote: name.to_owned(),
+            message: format!("no branch {theirs_name:?} on the remote"),
+        })?;
+
+    let _lock = store.lock()?;
+    let old = store.read_ref(&local)?;
+    let new = match old {
+        Some(ours) if ours == theirs || is_ancestor(store, theirs, ours)? => ours,
+        Some(ours) if !is_ancestor(store, ours, theirs)? => {
+            return Err(Error::Diverged {
+                branch: local,
+                upstream: format!("{name}/{theirs_name}"),
+            });
+        }
+        _ => {
+            store.write_ref(&local, theirs)?;
+            theirs
+        }
+    };
+    Ok(PullReport {
+        branch: local,
+        old,
+        new,
+        fetch,
+    })
+}
+
+/// Whether `ancestor` is `descendant` or one of its (transitive) parents, using local commits
+/// only: a commit we don't have can't be proven to be an ancestor.
+pub fn is_ancestor(store: &Store, ancestor: ObjectId, descendant: ObjectId) -> Result<bool> {
+    if !store.has(ancestor, ObjectKind::Json) {
+        return Ok(false);
+    }
+    let mut seen = HashSet::new();
+    let mut queue = VecDeque::from([descendant]);
+    while let Some(id) = queue.pop_front() {
+        if id == ancestor {
+            return Ok(true);
+        }
+        if seen.insert(id) && store.has(id, ObjectKind::Json) {
+            queue.extend(Commit::read(store, id)?.parents);
+        }
+    }
+    Ok(false)
+}
+
+fn local_size(store: &Store, objects: &[ObjectRef]) -> Result<u64> {
+    objects.iter().try_fold(0, |sum, &(id, kind)| {
+        let path = store.object_path(id, kind);
+        Ok(sum + fs::metadata(&path).at(&path)?.len())
+    })
+}

@@ -37,6 +37,9 @@ pub enum Error {
     )]
     NonFastForward { remote: String, branch: String },
 
+    #[error("{branch} and {upstream} have diverged; only fast-forward pulls are supported")]
+    Diverged { branch: String, upstream: String },
+
     #[error("invalid HEAD: {0:?}")]
     InvalidHead(String),
     #[error("repository is locked by another qvr process ({})", .0.display())]
