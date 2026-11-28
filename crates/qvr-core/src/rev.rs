@@ -52,6 +52,12 @@ fn resolve_base(store: &Store, base: &str) -> Result<ObjectId> {
         Ok(None) | Err(Error::InvalidBranchName(_)) => {}
         Err(e) => return Err(e),
     }
+    if let Some((remote, branch)) = base.split_once('/')
+        && store.remotes()?.contains_key(remote)
+        && let Some(id) = store.read_remote_ref(remote, branch)?
+    {
+        return Ok(id);
+    }
     if is_hex {
         resolve_prefix(store, &base.to_ascii_lowercase())
     } else {

@@ -54,12 +54,39 @@ impl Store {
         }
     }
 
+    /// Last known commit of `branch` on `remote` (updated by fetch and push).
+    pub fn read_remote_ref(&self, remote: &str, branch: &str) -> Result<Option<ObjectId>> {
+        validate_remote(remote)?;
+        validate_branch(branch)?;
+        let path = self.root().join("refs/remotes").join(remote).join(branch);
+        match fs::read_to_string(&path) {
+            Ok(text) => text.trim_end().parse().map(Some),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e).at(&path),
+        }
+    }
+
+    pub fn write_remote_ref(&self, remote: &str, branch: &str, id: ObjectId) -> Result<()> {
+        validate_remote(remote)?;
+        validate_branch(branch)?;
+        let path = self.root().join("refs/remotes").join(remote).join(branch);
+        self.write_atomic(&path, format!("{id}\n").as_bytes())
+    }
+
     /// Point `branch` at `id`, atomically.
     pub fn write_ref(&self, branch: &str, id: ObjectId) -> Result<()> {
         validate_branch(branch)?;
         let path = self.root().join("refs/heads").join(branch);
         self.write_atomic(&path, format!("{id}\n").as_bytes())
     }
+}
+
+/// A remote name is a single branch-name component (no `/`).
+pub(crate) fn validate_remote(name: &str) -> Result<()> {
+    if name.contains('/') || validate_branch(name).is_err() {
+        return Err(Error::InvalidInput(format!("invalid remote name {name:?}")));
+    }
+    Ok(())
 }
 
 /// A conservative subset of git's rules: `/`-separated components of `[A-Za-z0-9._-]`,

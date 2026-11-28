@@ -84,6 +84,19 @@ enum Command {
         #[arg(long)]
         ids: Option<PathBuf>,
     },
+    /// Manage remotes (with no subcommand: list them as `name<TAB>url`).
+    Remote {
+        #[command(subcommand)]
+        action: Option<RemoteAction>,
+    },
+}
+
+#[derive(Subcommand)]
+enum RemoteAction {
+    /// Add a remote: hf://buckets/<user>/<bucket>[/<prefix>] or a local directory.
+    Add { name: String, url: String },
+    /// Remove a remote and its tracking refs.
+    Remove { name: String },
 }
 
 /// Parse `args` (including the program name) and run; returns the exit code.
@@ -151,6 +164,18 @@ fn parse_model(spec: &str) -> Model {
 
 fn execute(command: Command) -> qvr_core::Result<()> {
     match command {
+        Command::Remote { action } => {
+            let store = open()?;
+            match action {
+                Some(RemoteAction::Add { name, url }) => store.add_remote(&name, &url)?,
+                Some(RemoteAction::Remove { name }) => store.remove_remote(&name)?,
+                None => {
+                    for (name, url) in store.remotes()? {
+                        println!("{name}\t{url}");
+                    }
+                }
+            }
+        }
         Command::Init { dir } => {
             let dir = dir.unwrap_or_else(|| ".".into());
             let store = Store::init(&dir)?;

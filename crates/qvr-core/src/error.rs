@@ -22,6 +22,12 @@ pub enum Error {
     InvalidObjectId(String),
     #[error("invalid branch name {0:?}")]
     InvalidBranchName(String),
+
+    #[error("unknown remote {0:?}")]
+    UnknownRemote(String),
+
+    #[error("remote {0:?} already exists")]
+    RemoteExists(String),
     #[error("invalid HEAD: {0:?}")]
     InvalidHead(String),
     #[error("repository is locked by another qvr process ({})", .0.display())]

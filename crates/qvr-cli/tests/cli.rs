@@ -154,3 +154,20 @@ fn run_is_callable_without_exiting() {
     assert_eq!(qvr_cli::run(["qvr", "--version"]), 0);
     assert_eq!(qvr_cli::run(["qvr", "no-such-command"]), 2);
 }
+
+#[test]
+fn remote_add_list_remove() {
+    let dir = workspace();
+    let d = dir.path();
+    assert_eq!(ok(d, &["remote"]), "");
+    ok(d, &["remote", "add", "origin", "hf://buckets/me/b"]);
+    ok(d, &["remote", "add", "backup", "D:/qvr-backup"]);
+    assert_eq!(
+        ok(d, &["remote"]),
+        "backup\tD:/qvr-backup\norigin\thf://buckets/me/b\n"
+    );
+    assert!(fails(d, &["remote", "add", "origin", "x"], 1).contains("already exists"));
+    ok(d, &["remote", "remove", "backup"]);
+    assert!(fails(d, &["remote", "remove", "backup"], 1).contains("unknown remote"));
+    assert_eq!(ok(d, &["remote"]), "origin\thf://buckets/me/b\n");
+}

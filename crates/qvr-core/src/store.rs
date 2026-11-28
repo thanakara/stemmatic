@@ -1,5 +1,6 @@
 //! The local `.qvr/` store: layout, config, discovery, atomic small-file writes.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,14 @@ const DEFAULT_BRANCH: &str = "main";
 #[derive(Debug, Serialize, Deserialize)]
 struct Config {
     format_version: u32,
+    /// Named remotes; omitted from the file when empty, so v1 stores stay byte-identical.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    remotes: BTreeMap<String, RemoteConfig>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct RemoteConfig {
+    url: String,
 }
 
 #[derive(Debug)]
@@ -39,11 +48,10 @@ impl Store {
             fs::create_dir_all(&path).at(&path)?;
         }
         let store = Self { root };
-        let config = toml::to_string(&Config {
+        store.write_config(&Config {
             format_version: FORMAT_VERSION,
-        })
-        .expect("config serializes");
-        store.write_atomic(&store.root.join("config.toml"), config.as_bytes())?;
+            remotes: BTreeMap::new(),
+        })?;
         store.write_atomic(
             &store.root.join("HEAD"),
             format!("ref: refs/heads/{DEFAULT_BRANCH}\n").as_bytes(),
@@ -58,19 +66,74 @@ impl Store {
         if !root.is_dir() {
             return Err(Error::NotARepo(workdir.to_path_buf()));
         }
-        let path = root.join("config.toml");
-        let text = fs::read_to_string(&path).at(&path)?;
-        let config: Config = toml::from_str(&text).map_err(|e| Error::Config {
-            path: path.clone(),
-            message: e.message().to_owned(),
-        })?;
+        let store = Self { root };
+        let config = store.read_config()?;
         if config.format_version != FORMAT_VERSION {
             return Err(Error::UnsupportedFormat {
                 found: config.format_version,
                 supported: FORMAT_VERSION,
             });
         }
-        Ok(Self { root })
+        Ok(store)
+    }
+
+    fn read_config(&self) -> Result<Config> {
+        let path = self.root.join("config.toml");
+        let text = fs::read_to_string(&path).at(&path)?;
+        toml::from_str(&text).map_err(|e| Error::Config {
+            path,
+            message: e.message().to_owned(),
+        })
+    }
+
+    fn write_config(&self, config: &Config) -> Result<()> {
+        let text = toml::to_string(config).expect("config serializes");
+        self.write_atomic(&self.root.join("config.toml"), text.as_bytes())
+    }
+
+    /// Configured remotes as `name -> url`, sorted by name.
+    pub fn remotes(&self) -> Result<BTreeMap<String, String>> {
+        let remotes = self.read_config()?.remotes;
+        Ok(remotes.into_iter().map(|(name, r)| (name, r.url)).collect())
+    }
+
+    /// URL of the remote `name`.
+    pub fn remote_url(&self, name: &str) -> Result<String> {
+        self.remotes()?
+            .remove(name)
+            .ok_or_else(|| Error::UnknownRemote(name.to_owned()))
+    }
+
+    pub fn add_remote(&self, name: &str, url: &str) -> Result<()> {
+        crate::refs::validate_remote(name)?;
+        if url.trim().is_empty() {
+            return Err(Error::InvalidInput("remote url is empty".into()));
+        }
+        let mut config = self.read_config()?;
+        if config.remotes.contains_key(name) {
+            return Err(Error::RemoteExists(name.to_owned()));
+        }
+        config.remotes.insert(
+            name.to_owned(),
+            RemoteConfig {
+                url: url.to_owned(),
+            },
+        );
+        self.write_config(&config)
+    }
+
+    /// Remove the remote `name` and its tracking refs.
+    pub fn remove_remote(&self, name: &str) -> Result<()> {
+        let mut config = self.read_config()?;
+        if config.remotes.remove(name).is_none() {
+            return Err(Error::UnknownRemote(name.to_owned()));
+        }
+        self.write_config(&config)?;
+        let dir = self.root.join("refs/remotes").join(name);
+        match fs::remove_dir_all(&dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).at(&dir),
+            _ => Ok(()),
+        }
     }
 
     /// Open the nearest store at or above `start`, like git does.
