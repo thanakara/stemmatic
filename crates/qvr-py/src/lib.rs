@@ -1,0 +1,275 @@
+//! Python bindings: the `qvr._qvr` extension module. The typed public API lives in
+//! `python/qvr/`; this layer stays thin.
+
+use std::panic::AssertUnwindSafe;
+use std::path::PathBuf;
+use std::ptr::NonNull;
+use std::sync::Arc;
+
+use arrow_buffer::{Buffer, ScalarBuffer};
+use numpy::{PyArray1, PyArray2, PyArrayMethods, PyUntypedArrayMethods};
+use pyo3::create_exception;
+use pyo3::exceptions::PyException;
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+use qvr_core::{AddOptions, Chunker, Commit, CommitOptions, Error, Model, Store};
+
+create_exception!(_qvr, QvrError, PyException, "Base class for qvr errors.");
+create_exception!(_qvr, NotARepoError, QvrError, "No .qvr/ repository found.");
+create_exception!(
+    _qvr,
+    InvalidInputError,
+    QvrError,
+    "Bad ids, vectors, files or space."
+);
+create_exception!(
+    _qvr,
+    RevisionError,
+    QvrError,
+    "Unknown, ambiguous or unborn revision."
+);
+create_exception!(
+    _qvr,
+    LockedError,
+    QvrError,
+    "Another qvr process holds the lock."
+);
+create_exception!(
+    _qvr,
+    CorruptError,
+    QvrError,
+    "A stored object failed validation."
+);
+
+fn to_py(e: Error) -> PyErr {
+    let msg = e.to_string();
+    match e {
+        Error::NotARepo(_) => NotARepoError::new_err(msg),
+        Error::Locked(_) => LockedError::new_err(msg),
+        Error::Corrupt { .. } => CorruptError::new_err(msg),
+        Error::UnknownRevision(_)
+        | Error::AmbiguousRevision { .. }
+        | Error::UnbornBranch(_)
+        | Error::RevisionOutOfRange { .. } => RevisionError::new_err(msg),
+        Error::InvalidInput(_)
+        | Error::BadFile { .. }
+        | Error::DuplicateId(_)
+        | Error::SpaceMismatch { .. }
+        | Error::InvalidBranchName(_) => InvalidInputError::new_err(msg),
+        _ => QvrError::new_err(msg),
+    }
+}
+
+/// Wrap a numpy array's memory as an Arrow buffer without copying. The buffer holds a
+/// reference to the array, so it stays alive (and unmoved) for as long as Arrow uses it.
+fn numpy_values(array: &Bound<'_, PyArray2<f32>>) -> PyResult<ScalarBuffer<f32>> {
+    if !array.is_c_contiguous() || !array.is_aligned() {
+        return Err(InvalidInputError::new_err(
+            "vectors must be a C-contiguous, aligned float32 array (np.ascontiguousarray)",
+        ));
+    }
+    let len = array.len();
+    if len == 0 {
+        return Err(InvalidInputError::new_err("vectors is empty"));
+    }
+    let ptr = NonNull::new(array.data().cast::<u8>())
+        .ok_or_else(|| InvalidInputError::new_err("vectors has no data"))?;
+    let owner = Arc::new(AssertUnwindSafe(array.clone().unbind()));
+    // SAFETY: `ptr` points to `len` f32s owned by the numpy array, which `owner` keeps alive
+    // for the buffer's lifetime. The caller must not mutate the array while `add` runs
+    // (documented on `Repo.add`); qvr only reads it.
+    let buffer = unsafe { Buffer::from_custom_allocation(ptr, len * 4, owner) };
+    Ok(ScalarBuffer::new(buffer, 0, len))
+}
+
+fn commit_dict<'py>(
+    py: Python<'py>,
+    id: qvr_core::ObjectId,
+    c: &Commit,
+) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    let s = &c.space.space;
+    d.set_item("id", id.to_hex())?;
+    d.set_item(
+        "parents",
+        c.parents.iter().map(|p| p.to_hex()).collect::<Vec<_>>(),
+    )?;
+    d.set_item("message", &c.message)?;
+    d.set_item("created_at", &c.created_at)?;
+    d.set_item("rows", c.stats.count)?;
+    d.set_item("dims", s.dims)?;
+    d.set_item("dtype", &s.dtype)?;
+    d.set_item("normalized", s.normalized)?;
+    d.set_item("model", s.model.as_ref().map(|m| m.name.clone()))?;
+    d.set_item(
+        "model_revision",
+        s.model.as_ref().and_then(|m| m.revision.clone()),
+    )?;
+    d.set_item("segments", c.manifest.len())?;
+    d.set_item("shards", c.shards.len())?;
+    Ok(d)
+}
+
+#[pyclass(module = "qvr._qvr", name = "Repo", frozen)]
+struct Repo {
+    store: Store,
+}
+
+#[pymethods]
+impl Repo {
+    #[staticmethod]
+    fn init(path: PathBuf) -> PyResult<Self> {
+        Store::init(&path)
+            .map(|store| Self { store })
+            .map_err(to_py)
+    }
+
+    /// Open the repository at or above `path`.
+    #[staticmethod]
+    fn open(path: PathBuf) -> PyResult<Self> {
+        Store::discover(&path)
+            .map(|store| Self { store })
+            .map_err(to_py)
+    }
+
+    #[getter]
+    fn root(&self) -> PathBuf {
+        self.store.root().to_path_buf()
+    }
+
+    /// Stage `ids` with `vectors` (float32, C-contiguous, rows x dims). Returns
+    /// (rows, shards). The array is read in place without copying; don't mutate it meanwhile.
+    #[pyo3(signature = (ids, vectors, *, model=None, model_revision=None, normalized=false, snapshot=false, threads=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn add(
+        &self,
+        py: Python<'_>,
+        ids: Vec<String>,
+        vectors: Bound<'_, PyArray2<f32>>,
+        model: Option<String>,
+        model_revision: Option<String>,
+        normalized: bool,
+        snapshot: bool,
+        threads: Option<usize>,
+    ) -> PyResult<(usize, usize)> {
+        let dims = vectors.shape()[1];
+        let values = numpy_values(&vectors)?;
+        let mut opts = AddOptions {
+            model: model.map(|name| Model {
+                name,
+                revision: model_revision,
+            }),
+            normalized,
+            snapshot,
+            ..AddOptions::default()
+        };
+        if let Some(t) = threads {
+            opts.threads = t;
+        }
+        let store = &self.store;
+        let report = py
+            .detach(|| qvr_core::add(store, &ids, values, dims, &opts))
+            .map_err(to_py)?;
+        Ok((report.rows, report.shards.len()))
+    }
+
+    fn rm(&self, py: Python<'_>, ids: Vec<String>) -> PyResult<usize> {
+        let store = &self.store;
+        py.detach(|| qvr_core::rm(store, &ids)).map_err(to_py)
+    }
+
+    /// Commit the staged changes; returns the commit id (hex).
+    #[pyo3(signature = (message, *, chunker_fp=None))]
+    fn commit(
+        &self,
+        py: Python<'_>,
+        message: String,
+        chunker_fp: Option<String>,
+    ) -> PyResult<String> {
+        let opts = CommitOptions {
+            message,
+            chunker: chunker_fp.map(|fingerprint| Chunker {
+                fingerprint,
+                config: Default::default(),
+            }),
+            created_at: None,
+        };
+        let store = &self.store;
+        py.detach(|| qvr_core::commit(store, &opts))
+            .map(|id| id.to_hex())
+            .map_err(to_py)
+    }
+
+    fn resolve(&self, revision: &str) -> PyResult<String> {
+        qvr_core::resolve(&self.store, revision)
+            .map(|id| id.to_hex())
+            .map_err(to_py)
+    }
+
+    /// History from `revision`, newest first, as dicts.
+    #[pyo3(signature = (revision="HEAD", max_count=None))]
+    fn log<'py>(
+        &self,
+        py: Python<'py>,
+        revision: &str,
+        max_count: Option<usize>,
+    ) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        let start = qvr_core::resolve(&self.store, revision).map_err(to_py)?;
+        qvr_core::log(&self.store, start)
+            .take(max_count.unwrap_or(usize::MAX))
+            .map(|entry| {
+                let (id, c) = entry.map_err(to_py)?;
+                commit_dict(py, id, &c)
+            })
+            .collect()
+    }
+
+    /// (ids, vectors) of `revision`, in chunk_id order; the array owns Rust's buffer (no copy).
+    #[pyo3(signature = (revision="HEAD"))]
+    fn vectors<'py>(
+        &self,
+        py: Python<'py>,
+        revision: &str,
+    ) -> PyResult<(Vec<String>, Bound<'py, PyArray2<f32>>)> {
+        let id = qvr_core::resolve(&self.store, revision).map_err(to_py)?;
+        let store = &self.store;
+        let v = py.detach(|| qvr_core::vectors(store, id)).map_err(to_py)?;
+        let rows = v.ids.len();
+        let array = PyArray1::from_vec(py, v.values).reshape([rows, v.dims])?;
+        Ok((v.ids, array))
+    }
+
+    /// Write `revision` to `output` (.npy) and `ids` (text); returns the row count.
+    fn export(
+        &self,
+        py: Python<'_>,
+        revision: &str,
+        output: PathBuf,
+        ids: PathBuf,
+    ) -> PyResult<usize> {
+        let id = qvr_core::resolve(&self.store, revision).map_err(to_py)?;
+        let store = &self.store;
+        py.detach(|| qvr_core::export(store, id, &output, &ids))
+            .map_err(to_py)
+    }
+}
+
+/// The `qvr` console script: run the CLI with `argv` and return its exit code.
+#[pyfunction]
+fn run_cli(argv: Vec<String>) -> i32 {
+    qvr_cli::run(argv)
+}
+
+#[pymodule]
+fn _qvr(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = m.py();
+    m.add_class::<Repo>()?;
+    m.add_function(wrap_pyfunction!(run_cli, m)?)?;
+    m.add("QvrError", py.get_type::<QvrError>())?;
+    m.add("NotARepoError", py.get_type::<NotARepoError>())?;
+    m.add("InvalidInputError", py.get_type::<InvalidInputError>())?;
+    m.add("RevisionError", py.get_type::<RevisionError>())?;
+    m.add("LockedError", py.get_type::<LockedError>())?;
+    m.add("CorruptError", py.get_type::<CorruptError>())?;
+    Ok(())
+}

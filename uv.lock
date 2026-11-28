@@ -285,21 +285,23 @@ wheels = [
 [[package]]
 name = "qvr"
 version = "0.0.0"
-source = { virtual = "." }
+source = { editable = "." }
+dependencies = [
+    { name = "numpy" },
+]
 
 [package.dev-dependencies]
 dev = [
-    { name = "numpy" },
     { name = "pre-commit" },
     { name = "pytest" },
     { name = "ruff" },
 ]
 
 [package.metadata]
+requires-dist = [{ name = "numpy", specifier = ">=2" }]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "numpy", specifier = ">=2.5.5" },
     { name = "pre-commit" },
     { name = "pytest" },
     { name = "ruff" },

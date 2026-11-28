@@ -1,0 +1,106 @@
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import qvr
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> qvr.Repo:
+    return qvr.Repo.init(tmp_path)
+
+
+def embeddings(n: int, dims: int = 16, seed: int = 0) -> np.ndarray:
+    x = np.random.default_rng(seed).standard_normal((n, dims), dtype=np.float32)
+    return x / np.linalg.norm(x, axis=1, keepdims=True)
+
+
+def ids(n: int, start: int = 0) -> list[str]:
+    return [f"doc{i:04d}" for i in range(start, start + n)]
+
+
+def test_round_trip_sorted_by_id(repo: qvr.Repo) -> None:
+    x = embeddings(100)
+    names = ids(100)[::-1]  # unsorted input
+    assert repo.add(names, x, model="BAAI/bge-m3", normalized=True) == 100
+    commit_id = repo.commit("first")
+
+    out_ids, out = repo.vectors()
+    assert out_ids == sorted(names)
+    assert out.dtype == np.float32
+    assert out.shape == (100, 16)
+    order = [names.index(i) for i in out_ids]
+    np.testing.assert_array_equal(out, x[order])
+    assert repo.resolve("HEAD") == commit_id
+
+
+def test_other_dtypes_and_strided_views_are_converted(repo: qvr.Repo) -> None:
+    x64 = embeddings(10, 32).astype(np.float64)
+    view = x64[:, ::2]  # float64, non-contiguous, 16 dims
+    repo.add(ids(10), view)
+    repo.commit("converted")
+    _, out = repo.vectors()
+    np.testing.assert_allclose(out, view.astype(np.float32))
+
+
+def test_history_time_travel_and_log(repo: qvr.Repo) -> None:
+    x = embeddings(20)
+    repo.add(ids(20), x)
+    first = repo.commit("one")
+    repo.add(["doc0003"], np.full((1, 16), 9.0, dtype=np.float32))
+    repo.rm(["doc0004"])
+    second = repo.commit("two")
+
+    log = repo.log()
+    assert [c.id for c in log] == [second, first]
+    assert log[0].parents == [first]
+    assert log[0].rows == 19
+    assert log[0].dims == 16
+    assert log[1].message == "one"
+    assert log[1].short_id == first[:12]
+    assert len(repo.log(max_count=1)) == 1
+
+    now_ids, now = repo.vectors()
+    assert "doc0004" not in now_ids
+    assert (now[now_ids.index("doc0003")] == 9.0).all()
+    old_ids, old = repo.vectors("HEAD~1")
+    assert old_ids == ids(20)
+    np.testing.assert_array_equal(old, x)
+
+
+def test_export_is_readable_by_numpy(repo: qvr.Repo, tmp_path: Path) -> None:
+    x = embeddings(50)
+    repo.add(ids(50), x)
+    repo.commit("x")
+    assert repo.export(tmp_path / "out.npy") == 50
+    np.testing.assert_array_equal(np.load(tmp_path / "out.npy"), x)
+    assert (tmp_path / "out.ids.txt").read_text().split() == ids(50)
+
+
+def test_open_discovers_from_subdirectories(repo: qvr.Repo, tmp_path: Path) -> None:
+    sub = tmp_path / "a" / "b"
+    sub.mkdir(parents=True)
+    assert qvr.Repo.open(sub).root == repo.root
+
+
+def test_errors_map_to_exception_classes(
+    repo: qvr.Repo, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    # A separate temp dir: anything under tmp_path would discover `repo` upward.
+    with pytest.raises(qvr.NotARepoError):
+        qvr.Repo.open(tmp_path_factory.mktemp("elsewhere"))
+    with pytest.raises(qvr.RevisionError, match="no commits yet"):
+        repo.vectors()
+    with pytest.raises(qvr.QvrError, match="nothing to commit"):
+        repo.commit("empty")
+    with pytest.raises(qvr.InvalidInputError, match="duplicate"):
+        repo.add(["a", "a"], embeddings(2))
+    with pytest.raises(qvr.InvalidInputError, match="2-D"):
+        repo.add(["a"], np.zeros(16, dtype=np.float32))
+    with pytest.raises(qvr.InvalidInputError, match="line breaks"):
+        repo.add(["a\nb"], embeddings(1))
+    repo.add(ids(2), embeddings(2, 16))
+    with pytest.raises(qvr.InvalidInputError, match="space mismatch"):
+        repo.add(ids(1, 5), embeddings(1, 32))
+    assert issubclass(qvr.RevisionError, qvr.QvrError)

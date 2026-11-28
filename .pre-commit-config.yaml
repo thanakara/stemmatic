@@ -53,3 +53,10 @@ repos:
         types: [rust]
         pass_filenames: false
         stages: [pre-push]
+      - id: pytest
+        name: pytest
+        entry: uv run pytest -q
+        language: system
+        types_or: [python, rust]
+        pass_filenames: false
+        stages: [pre-push]
