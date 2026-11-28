@@ -89,6 +89,28 @@ enum Command {
         #[command(subcommand)]
         action: Option<RemoteAction>,
     },
+    /// Upload a branch's missing objects, then move the remote branch (fast-forward only).
+    Push {
+        #[arg(default_value = "origin")]
+        remote: String,
+        /// Branch to push (default: the current branch).
+        branch: Option<String>,
+        /// Overwrite the remote branch even if it isn't an ancestor of the local one.
+        #[arg(short, long)]
+        force: bool,
+    },
+    /// Download everything on the remote's branches and update `<remote>/<branch>`.
+    Fetch {
+        #[arg(default_value = "origin")]
+        remote: String,
+    },
+    /// Fetch, then fast-forward the current branch to `<remote>/<branch>`.
+    Pull {
+        #[arg(default_value = "origin")]
+        remote: String,
+        /// Remote branch to pull (default: the current branch's name).
+        branch: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -162,8 +184,125 @@ fn parse_model(spec: &str) -> Model {
     }
 }
 
+/// A transfer progress bar on stderr; indicatif draws nothing when stderr isn't a terminal.
+struct Bar(indicatif::ProgressBar);
+
+impl Bar {
+    fn new() -> Self {
+        let bar = indicatif::ProgressBar::hidden();
+        bar.set_style(
+            indicatif::ProgressStyle::with_template(
+                "{msg} [{bar:30}] {bytes}/{total_bytes} {bytes_per_sec} eta {eta}",
+            )
+            .expect("valid template")
+            .progress_chars("=> "),
+        );
+        Self(bar)
+    }
+}
+
+impl qvr_core::Progress for Bar {
+    fn start(&self, files: usize, bytes: u64) {
+        self.0
+            .set_draw_target(indicatif::ProgressDrawTarget::stderr());
+        self.0.reset();
+        self.0.set_length(bytes);
+        self.0.set_message(format!("{files} objects"));
+    }
+    fn advance(&self, bytes: u64) {
+        self.0.inc(bytes);
+    }
+    fn finish(&self) {
+        self.0.finish_and_clear();
+    }
+}
+
+fn connect(store: &Store, name: &str) -> qvr_core::Result<Box<dyn qvr_core::Remote>> {
+    qvr_hf::connect(&store.remote_url(name)?)
+}
+
+fn current_branch(store: &Store) -> qvr_core::Result<String> {
+    match store.head()? {
+        Head::Branch(branch) => Ok(branch),
+        Head::Detached(_) => Err(Error::DetachedHead),
+    }
+}
+
+/// `old..new`, or `new branch at new`.
+fn moved(old: Option<qvr_core::ObjectId>, new: qvr_core::ObjectId) -> String {
+    match old {
+        Some(old) => format!("{}..{}", old.short(), new.short()),
+        None => format!("new branch at {}", new.short()),
+    }
+}
+
+fn size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
 fn execute(command: Command) -> qvr_core::Result<()> {
     match command {
+        Command::Push {
+            remote,
+            branch,
+            force,
+        } => {
+            let store = open()?;
+            let branch = branch.map_or_else(|| current_branch(&store), Ok)?;
+            let target = connect(&store, &remote)?;
+            let r = qvr_core::push(&store, &remote, &*target, &branch, force, &Bar::new())?;
+            if r.up_to_date() {
+                println!("{remote}/{branch}: up to date");
+            } else {
+                let forced = if force { " (forced)" } else { "" };
+                println!(
+                    "{remote}/{branch}: {}{forced} ({} objects, {})",
+                    moved(r.old, r.new),
+                    r.objects,
+                    size(r.bytes)
+                );
+            }
+        }
+        Command::Fetch { remote } => {
+            let store = open()?;
+            let source = connect(&store, &remote)?;
+            let r = qvr_core::fetch(&store, &remote, &*source, &Bar::new())?;
+            for (branch, old, new) in &r.updated {
+                println!("{remote}/{branch}: {}", moved(*old, *new));
+            }
+            if r.updated.is_empty() {
+                println!("{remote}: up to date");
+            } else {
+                println!("fetched {} objects ({})", r.objects, size(r.bytes));
+            }
+        }
+        Command::Pull { remote, branch } => {
+            let store = open()?;
+            let source = connect(&store, &remote)?;
+            let r = qvr_core::pull(&store, &remote, &*source, branch.as_deref(), &Bar::new())?;
+            if r.up_to_date() {
+                println!("{}: up to date", r.branch);
+            } else {
+                println!(
+                    "{}: {} (fast-forward; fetched {} objects, {})",
+                    r.branch,
+                    moved(r.old, r.new),
+                    r.fetch.objects,
+                    size(r.fetch.bytes)
+                );
+            }
+        }
         Command::Remote { action } => {
             let store = open()?;
             match action {

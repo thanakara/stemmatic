@@ -18,7 +18,9 @@ workspace = true
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
+indicatif = "0.18"
 qvr-core = { path = "../qvr-core" }
+qvr-hf = { path = "../qvr-hf" }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "ansi"] }
 
 [dev-dependencies]

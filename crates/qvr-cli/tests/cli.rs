@@ -171,3 +171,55 @@ fn remote_add_list_remove() {
     assert!(fails(d, &["remote", "remove", "backup"], 1).contains("unknown remote"));
     assert_eq!(ok(d, &["remote"]), "origin\thf://buckets/me/b\n");
 }
+
+#[test]
+fn push_pull_fetch_through_a_directory_remote() {
+    let (a, b) = (workspace(), workspace());
+    let remote = tempfile::tempdir().unwrap();
+    let url = remote.path().join("origin").display().to_string();
+    for w in [a.path(), b.path()] {
+        ok(w, &["remote", "add", "origin", &url]);
+    }
+    ok(a.path(), &["add", "vectors.npy"]);
+    ok(a.path(), &["commit", "-m", "first"]);
+    let tip = ok(a.path(), &["log", "--oneline"]);
+    let short = &tip[..12];
+
+    let out = ok(a.path(), &["push"]);
+    assert!(
+        out.starts_with(&format!("origin/main: new branch at {short} (")),
+        "{out}"
+    );
+    assert_eq!(ok(a.path(), &["push"]), "origin/main: up to date\n");
+
+    let out = ok(b.path(), &["pull"]);
+    assert!(
+        out.starts_with(&format!(
+            "main: new branch at {short} (fast-forward; fetched "
+        )),
+        "{out}"
+    );
+    assert_eq!(ok(b.path(), &["log", "--oneline"]), tip);
+    assert_eq!(ok(b.path(), &["log", "--oneline", "origin/main"]), tip);
+    ok(b.path(), &["export", "-o", "out.npy"]);
+    ok(a.path(), &["export", "-o", "out.npy"]);
+    assert_eq!(
+        floats(&b.path().join("out.npy")),
+        floats(&a.path().join("out.npy"))
+    );
+    assert_eq!(ok(b.path(), &["fetch"]), "origin: up to date\n");
+
+    // b moves on; a's next push is not a fast-forward until forced.
+    ok(b.path(), &["rm", "a"]);
+    ok(b.path(), &["commit", "-m", "drop a"]);
+    ok(b.path(), &["push"]);
+    ok(a.path(), &["rm", "b"]);
+    ok(a.path(), &["commit", "-m", "drop b"]);
+    let err = fails(a.path(), &["push"], 1);
+    assert!(err.contains("fetch first, or --force"), "{err}");
+    assert!(ok(a.path(), &["push", "--force"]).contains("(forced)"));
+    let err = fails(b.path(), &["pull"], 1);
+    assert!(err.contains("have diverged"), "{err}");
+    let err = fails(a.path(), &["push", "nope"], 1);
+    assert!(err.contains("unknown remote"), "{err}");
+}
