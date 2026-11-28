@@ -1,0 +1,13 @@
+# Throwaway R1 spike: probe the hf-hub bucket API against a real bucket (M2 plan).
+[package]
+name = "hf_bucket_spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+hf-hub = { version = "1", features = ["blocking"] }
+futures = "0.3"
+tokio = { version = "1", features = ["rt-multi-thread"] }
