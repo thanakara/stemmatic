@@ -1,0 +1,21 @@
+[package]
+name = "qvr-hf"
+description = "qvr: Hugging Face Storage Bucket remote"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+futures = "0.3"
+hf-hub = "1"
+qvr-core = { path = "../qvr-core" }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+tracing = "0.1.44"
+
+[dev-dependencies]
+arrow-buffer = "60.2.0"
+tempfile = "3.27.0"

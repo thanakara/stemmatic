@@ -162,7 +162,7 @@ impl Store {
     }
 
     /// A fresh path in `.qvr/tmp/`, unique within this process.
-    pub(crate) fn tmp_path(&self) -> PathBuf {
+    pub fn tmp_path(&self) -> PathBuf {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         self.root

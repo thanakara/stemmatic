@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help sync dev hooks fmt lint test check install bench-raw bench-numpy bench
+.PHONY: help sync dev hooks fmt lint test check remote-e2e install bench-raw bench-numpy bench
 
 help:  ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-8s %s\n", $$1, $$2}'
@@ -24,6 +24,9 @@ test:  ## Run Rust + Python tests
 	uv run pytest -q
 
 check: lint test  ## lint + test
+
+remote-e2e:  ## Push/pull against a real bucket (needs QVR_TEST_BUCKET=<owner>/<bucket> + token)
+	cargo test --release -p qvr-hf --test bucket -- --ignored --nocapture
 
 install:  ## Install the qvr CLI into ~/.cargo/bin
 	cargo install --path crates/qvr-cli --locked
