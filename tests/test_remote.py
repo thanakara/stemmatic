@@ -1,0 +1,102 @@
+"""push / fetch / pull from Python, through a local-directory remote (no network)."""
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import qvr
+
+
+def embeddings(n: int, dims: int = 16, seed: int = 0) -> np.ndarray:
+    return np.random.default_rng(seed).random((n, dims), dtype=np.float32)
+
+
+def ids(n: int, start: int = 0) -> list[str]:
+    return [f"doc-{i:06}" for i in range(start, start + n)]
+
+
+@pytest.fixture
+def pair(tmp_path: Path) -> tuple[qvr.Repo, qvr.Repo]:
+    url = str(tmp_path / "origin")
+    a, b = qvr.Repo.init(tmp_path / "a"), qvr.Repo.init(tmp_path / "b")
+    for repo in (a, b):
+        repo.remote_add("origin", url)
+    return a, b
+
+
+class Recorder:
+    def __init__(self) -> None:
+        self.started: list[tuple[int, int]] = []
+        self.advanced = 0
+        self.finished = 0
+
+    def start(self, files: int, total: int) -> None:
+        self.started.append((files, total))
+
+    def advance(self, n: int) -> None:
+        self.advanced += n
+
+    def finish(self) -> None:
+        self.finished += 1
+
+
+def test_push_then_pull_round_trips(pair: tuple[qvr.Repo, qvr.Repo]) -> None:
+    a, b = pair
+    a.add(ids(100), embeddings(100))
+    tip = a.commit("first")
+
+    pushed = a.push(progress=False)
+    assert (pushed.branch, pushed.old, pushed.new) == ("main", None, tip)
+    assert pushed.objects > 0
+    assert pushed.bytes > 0
+    assert not pushed.up_to_date
+    assert a.push(progress=False).up_to_date
+
+    pulled = b.pull()  # with the tqdm bar
+    assert (pulled.branch, pulled.old, pulled.new) == ("main", None, tip)
+    assert pulled.fetch.updated == [("main", None, tip)]
+    assert b.resolve("origin/main") == tip
+    ids_a, vecs_a = a.vectors()
+    ids_b, vecs_b = b.vectors()
+    assert ids_a == ids_b
+    np.testing.assert_array_equal(vecs_a, vecs_b)
+    assert [c.id for c in b.log()] == [c.id for c in a.log()]
+
+    assert b.pull(progress=False).up_to_date
+    assert b.fetch(progress=False) == qvr.FetchResult(updated=[], objects=0, bytes=0)
+
+
+def test_progress_callbacks_see_every_byte(pair: tuple[qvr.Repo, qvr.Repo]) -> None:
+    a, _ = pair
+    a.add(ids(200), embeddings(200))
+    a.commit("first")
+    rec = Recorder()
+    d = a._inner.push("origin", None, False, rec)
+    assert rec.started == [(d["objects"], d["bytes"])]
+    assert rec.advanced == d["bytes"]
+    assert rec.finished == 1
+
+
+def test_non_fast_forward_and_diverged(pair: tuple[qvr.Repo, qvr.Repo]) -> None:
+    a, b = pair
+    a.add(ids(10), embeddings(10))
+    a.commit("first")
+    a.push(progress=False)
+    b.pull(progress=False)
+
+    b.add(ids(5, start=100), embeddings(5, seed=1))
+    b.commit("b")
+    b.push(progress=False)
+    a.add(ids(5, start=200), embeddings(5, seed=2))
+    ours = a.commit("a")
+
+    with pytest.raises(qvr.NonFastForwardError, match="fetch first"):
+        a.push(progress=False)
+    assert issubclass(qvr.NonFastForwardError, qvr.RemoteError)
+    assert a.push(force=True, progress=False).new == ours
+
+    with pytest.raises(qvr.RemoteError, match="diverged"):
+        b.pull(progress=False)
+    with pytest.raises(qvr.RemoteError, match="unknown remote"):
+        a.push("nope", progress=False)

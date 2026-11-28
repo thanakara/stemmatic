@@ -44,6 +44,75 @@ class CommitInfo:
         return self.id[:12]
 
 
+@dataclass(frozen=True)
+class PushResult:
+    branch: str
+    old: str | None
+    """The remote branch before the push (None if it was new)."""
+    new: str
+    objects: int
+    bytes: int
+
+    @property
+    def up_to_date(self) -> bool:
+        return self.old == self.new
+
+
+@dataclass(frozen=True)
+class FetchResult:
+    updated: list[tuple[str, str | None, str]]
+    """Remote branches whose tracking ref moved: (branch, old, new)."""
+    objects: int
+    bytes: int
+
+
+@dataclass(frozen=True)
+class PullResult:
+    branch: str
+    old: str | None
+    new: str
+    fetch: FetchResult
+
+    @property
+    def up_to_date(self) -> bool:
+        return self.old == self.new
+
+
+def _fetch_result(d: dict) -> FetchResult:
+    return FetchResult(
+        updated=[tuple(u) for u in d["updated"]], objects=d["objects"], bytes=d["bytes"]
+    )
+
+
+class _Tqdm:
+    """Transfer progress as a tqdm bar on stderr (one bar per transfer)."""
+
+    def __init__(self) -> None:
+        self._bar = None
+
+    def start(self, files: int, total: int) -> None:
+        from tqdm.auto import tqdm
+
+        self.finish()
+        self._bar = tqdm(
+            total=total,
+            unit="B",
+            unit_scale=True,
+            unit_divisor=1024,
+            desc=f"{files} objects",
+            leave=False,
+        )
+
+    def advance(self, n: int) -> None:
+        if self._bar is not None:
+            self._bar.update(n)
+
+    def finish(self) -> None:
+        if self._bar is not None:
+            self._bar.close()
+            self._bar = None
+
+
 class Repo:
     """A qvr repository (a `.qvr/` directory and the working directory around it)."""
 
@@ -161,6 +230,37 @@ class Repo:
     def remote_remove(self, name: str) -> None:
         """Remove a remote and its tracking refs."""
         self._inner.remote_remove(name)
+
+    def push(
+        self,
+        remote: str = "origin",
+        branch: str | None = None,
+        *,
+        force: bool = False,
+        progress: bool = True,
+    ) -> PushResult:
+        """Upload `branch`'s (default: the current one) missing objects, then move the remote
+        branch. Raises NonFastForwardError if the remote moved on, unless `force`."""
+        d = self._inner.push(remote, branch, force, _Tqdm() if progress else None)
+        result = PushResult(**d)
+        logger.info(
+            "pushed %s to %s: %d objects, %d bytes", result.branch, remote, d["objects"], d["bytes"]
+        )
+        return result
+
+    def fetch(self, remote: str = "origin", *, progress: bool = True) -> FetchResult:
+        """Download everything on `remote`'s branches and update `<remote>/<branch>`."""
+        return _fetch_result(self._inner.fetch(remote, _Tqdm() if progress else None))
+
+    def pull(
+        self, remote: str = "origin", branch: str | None = None, *, progress: bool = True
+    ) -> PullResult:
+        """Fetch, then fast-forward the current branch to `<remote>/<branch>` (default: the
+        same name). Raises RemoteError if the histories have diverged."""
+        d = self._inner.pull(remote, branch, _Tqdm() if progress else None)
+        return PullResult(
+            branch=d["branch"], old=d["old"], new=d["new"], fetch=_fetch_result(d["fetch"])
+        )
 
     def resolve(self, revision: str = "HEAD") -> str:
         """Commit id for `revision` (HEAD, HEAD~n, branch, remote/branch, hash prefix)."""

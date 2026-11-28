@@ -48,16 +48,107 @@ create_exception!(
     "Unknown remote or a failed remote operation."
 );
 
+create_exception!(
+    _qvr,
+    NonFastForwardError,
+    RemoteError,
+    "The remote branch isn't an ancestor of the local one (fetch first, or force)."
+);
+
+/// Forwards transfer progress to a Python object with `start(files, bytes)`,
+/// `advance(bytes)` and `finish()`. Advances are batched to at most ~10 calls a second, since
+/// each one has to take the GIL. Errors raised by the callbacks are ignored.
+struct PyProgress {
+    target: Py<PyAny>,
+    pending: std::sync::Mutex<(u64, std::time::Instant)>,
+}
+
+impl PyProgress {
+    fn new(target: Py<PyAny>) -> Self {
+        Self {
+            target,
+            pending: std::sync::Mutex::new((0, std::time::Instant::now())),
+        }
+    }
+
+    fn flush(&self) {
+        let bytes = std::mem::take(&mut self.pending.lock().unwrap().0);
+        if bytes > 0 {
+            Python::attach(|py| {
+                let _ = self.target.call_method1(py, "advance", (bytes,));
+            });
+        }
+    }
+}
+
+impl qvr_core::Progress for PyProgress {
+    fn start(&self, files: usize, bytes: u64) {
+        Python::attach(|py| {
+            let _ = self.target.call_method1(py, "start", (files, bytes));
+        });
+    }
+
+    fn advance(&self, bytes: u64) {
+        let due = {
+            let mut pending = self.pending.lock().unwrap();
+            pending.0 += bytes;
+            let due = pending.1.elapsed() >= std::time::Duration::from_millis(100);
+            if due {
+                pending.1 = std::time::Instant::now();
+            }
+            due
+        };
+        if due {
+            self.flush();
+        }
+    }
+
+    fn finish(&self) {
+        self.flush();
+        Python::attach(|py| {
+            let _ = self.target.call_method0(py, "finish");
+        });
+    }
+}
+
+fn connect(store: &Store, name: &str) -> PyResult<Box<dyn qvr_core::Remote>> {
+    qvr_hf::connect(&store.remote_url(name).map_err(to_py)?).map_err(to_py)
+}
+
+fn or_none(progress: &Option<PyProgress>) -> &dyn qvr_core::Progress {
+    match progress {
+        Some(p) => p,
+        None => &qvr_core::NoProgress,
+    }
+}
+
+fn hex(id: Option<qvr_core::ObjectId>) -> Option<String> {
+    id.map(|id| id.to_hex())
+}
+
+fn fetch_dict<'py>(py: Python<'py>, r: &qvr_core::FetchReport) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    let updated: Vec<(String, Option<String>, String)> = r
+        .updated
+        .iter()
+        .map(|(b, old, new)| (b.clone(), hex(*old), new.to_hex()))
+        .collect();
+    d.set_item("updated", updated)?;
+    d.set_item("objects", r.objects)?;
+    d.set_item("bytes", r.bytes)?;
+    Ok(d)
+}
+
 fn to_py(e: Error) -> PyErr {
     let msg = e.to_string();
     match e {
         Error::NotARepo(_) => NotARepoError::new_err(msg),
         Error::Locked(_) => LockedError::new_err(msg),
         Error::Corrupt { .. } => CorruptError::new_err(msg),
-        Error::UnknownRemote(_)
-        | Error::Remote { .. }
-        | Error::NonFastForward { .. }
-        | Error::Diverged { .. } => RemoteError::new_err(msg),
+        Error::NonFastForward { .. } => NonFastForwardError::new_err(msg),
+        Error::UnknownRemote(_) | Error::Remote { .. } | Error::Diverged { .. } => {
+            RemoteError::new_err(msg)
+        }
         Error::UnknownRevision(_)
         | Error::AmbiguousRevision { .. }
         | Error::UnbornBranch(_)
@@ -327,6 +418,86 @@ impl Repo {
         self.store.remove_remote(name).map_err(to_py)
     }
 
+    /// Push `branch` (default: the current one) to `remote`; returns a report dict.
+    #[pyo3(signature = (remote="origin", branch=None, force=false, progress=None))]
+    fn push<'py>(
+        &self,
+        py: Python<'py>,
+        remote: &str,
+        branch: Option<String>,
+        force: bool,
+        progress: Option<Py<PyAny>>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let store = &self.store;
+        let branch = match branch {
+            Some(b) => b,
+            None => match store.head().map_err(to_py)? {
+                qvr_core::Head::Branch(b) => b,
+                qvr_core::Head::Detached(_) => return Err(to_py(Error::DetachedHead)),
+            },
+        };
+        let target = connect(store, remote)?;
+        let progress = progress.map(PyProgress::new);
+        let r = py
+            .detach(|| qvr_core::push(store, remote, &*target, &branch, force, or_none(&progress)))
+            .map_err(to_py)?;
+        let d = PyDict::new(py);
+        d.set_item("branch", &r.branch)?;
+        d.set_item("old", hex(r.old))?;
+        d.set_item("new", r.new.to_hex())?;
+        d.set_item("objects", r.objects)?;
+        d.set_item("bytes", r.bytes)?;
+        Ok(d)
+    }
+
+    /// Fetch everything on `remote`'s branches; returns a report dict.
+    #[pyo3(signature = (remote="origin", progress=None))]
+    fn fetch<'py>(
+        &self,
+        py: Python<'py>,
+        remote: &str,
+        progress: Option<Py<PyAny>>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let store = &self.store;
+        let source = connect(store, remote)?;
+        let progress = progress.map(PyProgress::new);
+        let r = py
+            .detach(|| qvr_core::fetch(store, remote, &*source, or_none(&progress)))
+            .map_err(to_py)?;
+        fetch_dict(py, &r)
+    }
+
+    /// Fetch, then fast-forward the current branch; returns a report dict.
+    #[pyo3(signature = (remote="origin", branch=None, progress=None))]
+    fn pull<'py>(
+        &self,
+        py: Python<'py>,
+        remote: &str,
+        branch: Option<String>,
+        progress: Option<Py<PyAny>>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let store = &self.store;
+        let source = connect(store, remote)?;
+        let progress = progress.map(PyProgress::new);
+        let r = py
+            .detach(|| {
+                qvr_core::pull(
+                    store,
+                    remote,
+                    &*source,
+                    branch.as_deref(),
+                    or_none(&progress),
+                )
+            })
+            .map_err(to_py)?;
+        let d = PyDict::new(py);
+        d.set_item("branch", &r.branch)?;
+        d.set_item("old", hex(r.old))?;
+        d.set_item("new", r.new.to_hex())?;
+        d.set_item("fetch", fetch_dict(py, &r.fetch)?)?;
+        Ok(d)
+    }
+
     fn resolve(&self, revision: &str) -> PyResult<String> {
         qvr_core::resolve(&self.store, revision)
             .map(|id| id.to_hex())
@@ -399,5 +570,6 @@ fn _qvr(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("LockedError", py.get_type::<LockedError>())?;
     m.add("CorruptError", py.get_type::<CorruptError>())?;
     m.add("RemoteError", py.get_type::<RemoteError>())?;
+    m.add("NonFastForwardError", py.get_type::<NonFastForwardError>())?;
     Ok(())
 }

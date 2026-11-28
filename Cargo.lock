@@ -2229,6 +2229,7 @@ dependencies = [
  "pyo3",
  "qvr-cli",
  "qvr-core",
+ "qvr-hf",
 ]
 
 [[package]]
