@@ -3,6 +3,7 @@
 mod add;
 mod data;
 mod raw;
+mod remote;
 mod shard;
 
 use std::fs;
@@ -28,6 +29,26 @@ enum Command {
     Shard(ShardArgs),
     /// End-to-end `add` from .npy + ids.txt vs raw sharded writes (the M1 target).
     Add(AddArgs),
+    /// Push / pull throughput against a real HF bucket (network; run in release).
+    Remote(RemoteArgs),
+}
+
+#[derive(clap::Args)]
+struct RemoteArgs {
+    /// `<owner>/<bucket>`; everything goes under a throwaway `qvr-bench/<ts>` prefix.
+    #[arg(long)]
+    bucket: String,
+    #[arg(long, default_value_t = 1024)]
+    dims: usize,
+    #[arg(long, default_value_t = 1_000_000)]
+    rows: usize,
+    #[arg(long, default_value = "bench-data")]
+    dir: PathBuf,
+    #[arg(long, default_value_t = 42)]
+    seed: u64,
+    /// Keep the remote prefix and local stores instead of deleting them.
+    #[arg(long)]
+    keep: bool,
 }
 
 #[derive(clap::Args)]
@@ -105,6 +126,7 @@ fn main() -> Result<()> {
         Command::Raw(args) => run_raw(&args),
         Command::Shard(args) => run_shard(&args),
         Command::Add(args) => run_add(&args),
+        Command::Remote(args) => run_remote(&args),
     }
 }
 
@@ -147,6 +169,57 @@ fn run_add(args: &AddArgs) -> Result<()> {
         .dir
         .join("results")
         .join(format!("add-{created_unix}.json"));
+    fs::create_dir_all(out.parent().unwrap())?;
+    fs::write(&out, serde_json::to_string_pretty(&r)?)?;
+    println!("results: {}", out.display());
+    Ok(())
+}
+
+fn run_remote(args: &RemoteArgs) -> Result<()> {
+    fs::create_dir_all(&args.dir)?;
+    let r = remote::run(
+        &args.dir,
+        &args.bucket,
+        args.seed,
+        args.rows,
+        args.dims,
+        args.keep,
+    )?;
+    println!(
+        "{} x {} ({:.2} GB) via {}",
+        r.rows,
+        r.dims,
+        r.payload_bytes as f64 / 1e9,
+        r.url
+    );
+    println!(
+        "{:>16} {:>9} {:>8} {:>12} {:>9}",
+        "", "seconds", "objects", "MB", "Mbit/s"
+    );
+    for (name, s) in [
+        ("full push", &r.full_push),
+        ("unchanged push", &r.unchanged_push),
+        ("1% push", &r.incr_push),
+        ("fresh pull", &r.fresh_pull),
+    ] {
+        println!(
+            "{name:>16} {:>9.2} {:>8} {:>12.1} {:>9.1}",
+            s.seconds,
+            s.objects,
+            s.bytes as f64 / 1e6,
+            s.mbit_s
+        );
+    }
+    println!(
+        "1% push sent {:.2}% of the full push's bytes; pulled store verified: {}",
+        100.0 * r.incr_push.bytes as f64 / r.full_push.bytes as f64,
+        r.verified
+    );
+    let created_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let out = args
+        .dir
+        .join("results")
+        .join(format!("remote-{created_unix}.json"));
     fs::create_dir_all(out.parent().unwrap())?;
     fs::write(&out, serde_json::to_string_pretty(&r)?)?;
     println!("results: {}", out.display());

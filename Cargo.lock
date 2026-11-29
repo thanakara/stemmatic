@@ -2169,6 +2169,7 @@ dependencies = [
  "clap",
  "fs4",
  "qvr-core",
+ "qvr-hf",
  "serde",
  "serde_json",
 ]

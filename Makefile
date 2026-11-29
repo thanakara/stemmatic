@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help sync dev hooks fmt lint test check remote-e2e install bench-raw bench-numpy bench
+.PHONY: help sync dev hooks fmt lint test check remote-e2e install bench-raw bench-numpy bench bench-remote
 
 help:  ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-8s %s\n", $$1, $$2}'
@@ -38,3 +38,6 @@ bench-numpy:  ## numpy.save/load baseline (cases up to 8 GB in RAM)
 	uv run python crates/qvr-bench/numpy_baseline.py
 
 bench: bench-raw bench-numpy  ## All baselines
+
+bench-remote:  ## Push/pull throughput on a real bucket (QVR_TEST_BUCKET=<owner>/<bucket>; ~8 GB traffic at 1M rows)
+	cargo run --release -q -p qvr-bench -- remote --bucket $(QVR_TEST_BUCKET)
