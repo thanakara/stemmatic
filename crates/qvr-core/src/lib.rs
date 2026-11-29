@@ -18,6 +18,7 @@ pub mod read;
 mod refs;
 pub mod remote;
 pub mod rev;
+mod search;
 pub mod shard;
 mod show;
 mod store;
@@ -47,6 +48,7 @@ pub use remote::{
     fetch, is_ancestor, pull, push, reachable,
 };
 pub use rev::{log, resolve};
+pub use search::{CommitView, Hit, dot};
 pub use shard::Shard;
 pub use show::{ChangeKind, ChunkChange, chunk_history, record_vector};
 pub use store::{DIR, Store};
