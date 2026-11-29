@@ -40,6 +40,20 @@ pub enum Error {
     #[error("{branch} and {upstream} have diverged; only fast-forward pulls are supported")]
     Diverged { branch: String, upstream: String },
 
+    #[error("{branch} and {target} have diverged; only fast-forward merges are supported")]
+    NotFastForward { branch: String, target: String },
+
+    #[error("branch {0:?} already exists")]
+    BranchExists(String),
+    #[error("no branch {0:?}")]
+    UnknownBranch(String),
+    #[error("cannot delete the current branch {0:?}")]
+    CurrentBranch(String),
+    #[error("branch {0:?} is not merged into any other branch (use -D to delete it anyway)")]
+    BranchNotMerged(String),
+    #[error("staged changes would be lost; commit them first, or use --force to discard them")]
+    IndexNotEmpty,
+
     #[error("invalid HEAD: {0:?}")]
     InvalidHead(String),
     #[error("repository is locked by another qvr process ({})", .0.display())]

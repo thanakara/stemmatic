@@ -45,6 +45,26 @@ class CommitInfo:
 
 
 @dataclass(frozen=True)
+class CheckoutResult:
+    branch: str | None
+    """The branch HEAD is on (None when detached)."""
+    commit: str | None
+    """The commit HEAD points to (None on a branch with no commits)."""
+    discarded_index: bool
+
+
+@dataclass(frozen=True)
+class MergeResult:
+    branch: str
+    old: str | None
+    new: str
+
+    @property
+    def up_to_date(self) -> bool:
+        return self.old == self.new
+
+
+@dataclass(frozen=True)
 class PushResult:
     branch: str
     old: str | None
@@ -261,6 +281,40 @@ class Repo:
         return PullResult(
             branch=d["branch"], old=d["old"], new=d["new"], fetch=_fetch_result(d["fetch"])
         )
+
+    @property
+    def head(self) -> str | None:
+        """The current branch, or None when HEAD is detached."""
+        return self._inner.head
+
+    def branches(self) -> dict[str, str]:
+        """Every branch as `{name: commit id}`, sorted by name."""
+        return dict(self._inner.branches())
+
+    def branch(self, name: str, start: str = "HEAD") -> str:
+        """Create branch `name` at revision `start`; returns its commit id."""
+        return self._inner.branch(name, start)
+
+    def delete_branch(self, name: str, *, force: bool = False) -> str:
+        """Delete `name` (refused if its commits are on no other branch, unless `force`)."""
+        return self._inner.delete_branch(name, force)
+
+    def checkout(
+        self, target: str, *, create: bool = False, orphan: bool = False, force: bool = False
+    ) -> CheckoutResult:
+        """Point HEAD at branch `target`, or detach it at any other revision.
+
+        `create` makes branch `target` at the current commit first (staged changes carry
+        over); `orphan` starts a branch with no commits, e.g. for another model. Staged
+        changes are otherwise refused unless `force`, which discards them.
+        """
+        return CheckoutResult(**self._inner.checkout(target, create, orphan, force))
+
+    def merge(self, revision: str, *, ff_only: bool = True) -> MergeResult:
+        """Fast-forward the current branch to `revision` (the only kind of merge)."""
+        if not ff_only:
+            raise _qvr.InvalidInputError("only fast-forward merges are supported")
+        return MergeResult(**self._inner.merge_ff_only(revision))
 
     def resolve(self, revision: str = "HEAD") -> str:
         """Commit id for `revision` (HEAD, HEAD~n, branch, remote/branch, hash prefix)."""

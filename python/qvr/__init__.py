@@ -10,14 +10,24 @@ from qvr._qvr import (
     RemoteError,
     RevisionError,
 )
-from qvr._repo import CommitInfo, FetchResult, PullResult, PushResult, Repo
+from qvr._repo import (
+    CheckoutResult,
+    CommitInfo,
+    FetchResult,
+    MergeResult,
+    PullResult,
+    PushResult,
+    Repo,
+)
 
 __all__ = [
+    "CheckoutResult",
     "CommitInfo",
     "CorruptError",
     "FetchResult",
     "InvalidInputError",
     "LockedError",
+    "MergeResult",
     "NonFastForwardError",
     "NotARepoError",
     "PullResult",

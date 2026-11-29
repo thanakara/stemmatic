@@ -223,3 +223,32 @@ fn push_pull_fetch_through_a_directory_remote() {
     let err = fails(a.path(), &["push", "nope"], 1);
     assert!(err.contains("unknown remote"), "{err}");
 }
+
+#[test]
+fn branch_checkout_merge() {
+    let dir = workspace();
+    let d = dir.path();
+    ok(d, &["add", "vectors.npy"]);
+    ok(d, &["commit", "-m", "first"]);
+    assert!(ok(d, &["branch", "side"]).starts_with("Created branch side at "));
+    let list = ok(d, &["branch"]);
+    assert!(
+        list.contains("* main\t") && list.contains("  side\t"),
+        "{list}"
+    );
+
+    assert!(ok(d, &["checkout", "side"]).starts_with("Switched to branch side"));
+    ok(d, &["rm", "a"]);
+    ok(d, &["commit", "-m", "drop a"]);
+    ok(d, &["checkout", "main"]);
+    assert!(fails(d, &["merge", "side"], 1).contains("--ff-only"));
+    assert!(ok(d, &["merge", "--ff-only", "side"]).contains("(fast-forward)"));
+    assert!(ok(d, &["merge", "--ff-only", "side"]).contains("already up to date"));
+
+    assert!(ok(d, &["checkout", "HEAD~1"]).starts_with("HEAD is now detached at "));
+    assert!(ok(d, &["branch"]).contains("* (HEAD detached at "));
+    assert!(ok(d, &["checkout", "--orphan", "model/b"]).contains("(no commits yet)"));
+    assert!(ok(d, &["branch"]).contains("* model/b (no commits yet)"));
+    ok(d, &["checkout", "main"]);
+    assert!(ok(d, &["branch", "-d", "side"]).starts_with("Deleted branch side"));
+}

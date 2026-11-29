@@ -3,6 +3,7 @@
 //! Format v1 is specified in the project design (Design v1, §2).
 
 mod add;
+mod branch;
 pub mod commit;
 mod error;
 mod id;
@@ -22,6 +23,10 @@ pub mod table;
 pub use add::{
     AddOptions, AddReport, add, add_file, add_mapped, add_with_lineage, default_threads, rm,
     sibling_ids,
+};
+pub use branch::{
+    Checkout, Merge, branches, checkout, checkout_orphan, create_branch, current_branch,
+    delete_branch, merge_ff_only,
 };
 pub use commit::{Chunker, Commit, CommitOptions, commit};
 pub use error::{Error, Result};

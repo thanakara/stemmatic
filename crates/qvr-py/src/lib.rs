@@ -158,7 +158,12 @@ fn to_py(e: Error) -> PyErr {
         | Error::DuplicateId(_)
         | Error::SpaceMismatch { .. }
         | Error::InvalidBranchName(_)
-        | Error::RemoteExists(_) => InvalidInputError::new_err(msg),
+        | Error::RemoteExists(_)
+        | Error::BranchExists(_)
+        | Error::UnknownBranch(_)
+        | Error::CurrentBranch(_)
+        | Error::BranchNotMerged(_)
+        | Error::IndexNotEmpty => InvalidInputError::new_err(msg),
         _ => QvrError::new_err(msg),
     }
 }
@@ -495,6 +500,64 @@ impl Repo {
         d.set_item("old", hex(r.old))?;
         d.set_item("new", r.new.to_hex())?;
         d.set_item("fetch", fetch_dict(py, &r.fetch)?)?;
+        Ok(d)
+    }
+
+    /// The current branch, or None when HEAD is detached.
+    #[getter]
+    fn head(&self) -> PyResult<Option<String>> {
+        qvr_core::current_branch(&self.store).map_err(to_py)
+    }
+
+    /// Every branch as (name, commit id), sorted by name.
+    fn branches(&self) -> PyResult<Vec<(String, String)>> {
+        let list = qvr_core::branches(&self.store).map_err(to_py)?;
+        Ok(list.into_iter().map(|(b, id)| (b, id.to_hex())).collect())
+    }
+
+    fn branch(&self, name: &str, start: &str) -> PyResult<String> {
+        qvr_core::create_branch(&self.store, name, start)
+            .map(|id| id.to_hex())
+            .map_err(to_py)
+    }
+
+    fn delete_branch(&self, name: &str, force: bool) -> PyResult<String> {
+        qvr_core::delete_branch(&self.store, name, force)
+            .map(|id| id.to_hex())
+            .map_err(to_py)
+    }
+
+    fn checkout<'py>(
+        &self,
+        py: Python<'py>,
+        target: &str,
+        create: bool,
+        orphan: bool,
+        force: bool,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let co = if orphan {
+            qvr_core::checkout_orphan(&self.store, target, force)
+        } else {
+            qvr_core::checkout(&self.store, target, create, force)
+        }
+        .map_err(to_py)?;
+        let d = PyDict::new(py);
+        let branch = match &co.head {
+            qvr_core::Head::Branch(b) => Some(b.clone()),
+            qvr_core::Head::Detached(_) => None,
+        };
+        d.set_item("branch", branch)?;
+        d.set_item("commit", hex(co.commit))?;
+        d.set_item("discarded_index", co.discarded_index)?;
+        Ok(d)
+    }
+
+    fn merge_ff_only<'py>(&self, py: Python<'py>, revision: &str) -> PyResult<Bound<'py, PyDict>> {
+        let m = qvr_core::merge_ff_only(&self.store, revision).map_err(to_py)?;
+        let d = PyDict::new(py);
+        d.set_item("branch", m.branch)?;
+        d.set_item("old", hex(m.old))?;
+        d.set_item("new", m.new.to_hex())?;
         Ok(d)
     }
 

@@ -115,3 +115,31 @@ def test_remotes(repo: qvr.Repo) -> None:
     repo.remote_remove("origin")
     with pytest.raises(qvr.RemoteError):
         repo.remote_remove("origin")
+
+
+def test_branches_checkout_and_merge(repo: qvr.Repo) -> None:
+    repo.add(ids(10), embeddings(10), normalized=True)
+    first = repo.commit("first")
+    assert repo.head == "main"
+    assert repo.branch("side") == first
+    co = repo.checkout("side")
+    assert (co.branch, co.commit, co.discarded_index) == ("side", first, False)
+    repo.rm(ids(1))
+    second = repo.commit("drop one")
+
+    repo.checkout("main")
+    m = repo.merge("side")
+    assert (m.old, m.new, m.up_to_date) == (first, second, False)
+    assert repo.branches() == {"main": second, "side": second}
+    repo.delete_branch("side")
+
+    assert repo.checkout(first[:8]).branch is None
+    assert repo.head is None
+    co = repo.checkout("model/other", orphan=True)
+    assert (co.branch, co.commit) == ("model/other", None)
+    repo.add(ids(5), embeddings(5, dims=8), model="other")
+    with pytest.raises(qvr.InvalidInputError, match="staged changes"):
+        repo.checkout("main")
+    assert repo.checkout("main", force=True).discarded_index
+    with pytest.raises(qvr.InvalidInputError):
+        repo.merge("main", ff_only=False)

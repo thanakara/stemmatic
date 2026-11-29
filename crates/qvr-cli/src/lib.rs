@@ -84,6 +84,39 @@ enum Command {
         #[arg(long)]
         ids: Option<PathBuf>,
     },
+    /// List branches (current marked `*`), create NAME at START, or delete with -d / -D.
+    Branch {
+        name: Option<String>,
+        /// Revision the new branch starts at.
+        #[arg(default_value = "HEAD")]
+        start: String,
+        /// Delete NAME (refused if its commits are on no other branch).
+        #[arg(short = 'd', long, requires = "name")]
+        delete: bool,
+        /// Delete NAME even if unmerged.
+        #[arg(short = 'D', requires = "name", conflicts_with = "delete")]
+        force_delete: bool,
+    },
+    /// Point HEAD at a branch, or detach it at any other revision.
+    Checkout {
+        target: String,
+        /// Create branch TARGET at the current commit first (staged changes carry over).
+        #[arg(short = 'b', conflicts_with = "orphan")]
+        create: bool,
+        /// Start a new branch with no commits (e.g. for another embedding model).
+        #[arg(long)]
+        orphan: bool,
+        /// Discard staged changes instead of refusing.
+        #[arg(short, long)]
+        force: bool,
+    },
+    /// Fast-forward the current branch to REVISION.
+    Merge {
+        revision: String,
+        /// Required: only fast-forward merges are supported.
+        #[arg(long)]
+        ff_only: bool,
+    },
     /// Manage remotes (with no subcommand: list them as `name<TAB>url`).
     Remote {
         #[command(subcommand)]
@@ -301,6 +334,83 @@ fn execute(command: Command) -> qvr_core::Result<()> {
                     r.fetch.objects,
                     size(r.fetch.bytes)
                 );
+            }
+        }
+        Command::Branch {
+            name,
+            start,
+            delete,
+            force_delete,
+        } => {
+            let store = open()?;
+            match name {
+                Some(name) if delete || force_delete => {
+                    let id = qvr_core::delete_branch(&store, &name, force_delete)?;
+                    println!("Deleted branch {name} (was {})", id.short());
+                }
+                Some(name) => {
+                    let id = qvr_core::create_branch(&store, &name, &start)?;
+                    println!("Created branch {name} at {}", id.short());
+                }
+                None => {
+                    let current = qvr_core::current_branch(&store)?;
+                    if let Head::Detached(id) = store.head()? {
+                        println!("* (HEAD detached at {})", id.short());
+                    }
+                    let list = qvr_core::branches(&store)?;
+                    if let Some(b) = &current
+                        && !list.iter().any(|(n, _)| n == b)
+                    {
+                        println!("* {b} (no commits yet)");
+                    }
+                    for (b, id) in list {
+                        let mark = if current.as_deref() == Some(&b) {
+                            '*'
+                        } else {
+                            ' '
+                        };
+                        println!("{mark} {b}\t{}", id.short());
+                    }
+                }
+            }
+        }
+        Command::Checkout {
+            target,
+            create,
+            orphan,
+            force,
+        } => {
+            let store = open()?;
+            let co = if orphan {
+                qvr_core::checkout_orphan(&store, &target, force)?
+            } else {
+                qvr_core::checkout(&store, &target, create, force)?
+            };
+            if co.discarded_index {
+                println!("Discarded staged changes");
+            }
+            match (&co.head, co.commit) {
+                (Head::Branch(b), Some(id)) if create => {
+                    println!("Switched to a new branch {b} at {}", id.short());
+                }
+                (Head::Branch(b), Some(id)) => println!("Switched to branch {b} at {}", id.short()),
+                (Head::Branch(b), None) => {
+                    println!("Switched to a new branch {b} (no commits yet)")
+                }
+                (Head::Detached(id), _) => println!("HEAD is now detached at {}", id.short()),
+            }
+        }
+        Command::Merge { revision, ff_only } => {
+            if !ff_only {
+                return Err(Error::InvalidInput(
+                    "only fast-forward merges are supported; pass --ff-only".into(),
+                ));
+            }
+            let m = qvr_core::merge_ff_only(&open()?, &revision)?;
+            if m.up_to_date() {
+                println!("{}: already up to date", m.branch);
+            } else {
+                println!("{}: {} (fast-forward)", m.branch, moved(m.old, m.new));
             }
         }
         Command::Remote { action } => {
