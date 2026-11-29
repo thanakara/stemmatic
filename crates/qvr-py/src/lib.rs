@@ -252,17 +252,27 @@ fn add_options(
     opts
 }
 
-/// Per-row lineage from optional `texts` / hex `source_hashes` (each `rows` long).
+/// A 64-character hex hash as 32 bytes.
+fn parse_hash(hex: &str) -> PyResult<[u8; 32]> {
+    hex.parse::<qvr_core::ObjectId>()
+        .map(|id| *id.as_bytes())
+        .map_err(|_| InvalidInputError::new_err(format!("{hex:?} is not 64 hex characters")))
+}
+
+/// Per-row lineage from optional `texts` / hex `text_hashes` / hex `source_hashes` (each
+/// `rows` long).
 fn lineage(
     rows: usize,
     texts: Option<Vec<Option<String>>>,
+    text_hashes: Option<Vec<Option<String>>>,
     source_hashes: Option<Vec<Option<String>>>,
 ) -> PyResult<Vec<Lineage>> {
-    if texts.is_none() && source_hashes.is_none() {
+    if texts.is_none() && text_hashes.is_none() && source_hashes.is_none() {
         return Ok(Vec::new());
     }
     for (name, len) in [
         ("texts", texts.as_ref().map(Vec::len)),
+        ("text_hashes", text_hashes.as_ref().map(Vec::len)),
         ("source_hashes", source_hashes.as_ref().map(Vec::len)),
     ] {
         if len.is_some_and(|n| n != rows) {
@@ -273,25 +283,21 @@ fn lineage(
         }
     }
     let mut texts = texts.map(Vec::into_iter);
-    let mut hashes = source_hashes.map(Vec::into_iter);
+    let mut text_hashes = text_hashes.map(Vec::into_iter);
+    let mut source_hashes = source_hashes.map(Vec::into_iter);
+    let next_hash = |it: &mut Option<std::vec::IntoIter<Option<String>>>| {
+        it.as_mut()
+            .and_then(Iterator::next)
+            .flatten()
+            .map(|hex| parse_hash(&hex))
+            .transpose()
+    };
     (0..rows)
         .map(|_| {
-            let source_hash = hashes
-                .as_mut()
-                .and_then(Iterator::next)
-                .flatten()
-                .map(|hex| {
-                    hex.parse::<qvr_core::ObjectId>()
-                        .map(|id| *id.as_bytes())
-                        .map_err(|_| {
-                            InvalidInputError::new_err(format!("{hex:?} is not 64 hex characters"))
-                        })
-                })
-                .transpose()?;
             Ok(Lineage {
                 text: texts.as_mut().and_then(Iterator::next).flatten(),
-                source_hash,
-                text_hash: None,
+                text_hash: next_hash(&mut text_hashes)?,
+                source_hash: next_hash(&mut source_hashes)?,
             })
         })
         .collect()
@@ -354,7 +360,7 @@ impl Repo {
             threads,
             store_text,
         );
-        let lineage = lineage(ids.len(), texts, source_hashes)?;
+        let lineage = lineage(ids.len(), texts, None, source_hashes)?;
         let store = &self.store;
         let report = py
             .detach(|| qvr_core::add_with_lineage(store, &ids, values, dims, lineage, &opts))
@@ -568,6 +574,79 @@ impl Repo {
         d.set_item("branch", m.branch)?;
         d.set_item("old", hex(m.old))?;
         d.set_item("new", m.new.to_hex())?;
+        Ok(d)
+    }
+
+    fn status<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let s = qvr_core::status(&self.store).map_err(to_py)?;
+        let d = PyDict::new(py);
+        let branch = match &s.head {
+            qvr_core::Head::Branch(b) => Some(b.clone()),
+            qvr_core::Head::Detached(_) => None,
+        };
+        d.set_item("branch", branch)?;
+        d.set_item("commit", hex(s.commit))?;
+        d.set_item("new", s.staged.new)?;
+        d.set_item("updated", s.staged.updated)?;
+        d.set_item("deleted", s.staged.deleted)?;
+        d.set_item("snapshot", s.snapshot)?;
+        let upstreams: Vec<(String, String, usize, usize)> = s
+            .upstreams
+            .into_iter()
+            .map(|u| (u.remote, u.commit.to_hex(), u.ahead, u.behind))
+            .collect();
+        d.set_item("upstreams", upstreams)?;
+        Ok(d)
+    }
+
+    /// What to re-embed: compare chunks (ids + lineage, no vectors) with `revision`, or with
+    /// nothing when `revision` is None and the branch has no commits yet.
+    #[pyo3(signature = (ids, *, texts=None, text_hashes=None, source_hashes=None, model=None, model_revision=None, chunker_fp=None, revision=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn plan<'py>(
+        &self,
+        py: Python<'py>,
+        ids: Vec<String>,
+        texts: Option<Vec<Option<String>>>,
+        text_hashes: Option<Vec<Option<String>>>,
+        source_hashes: Option<Vec<Option<String>>>,
+        model: Option<String>,
+        model_revision: Option<String>,
+        chunker_fp: Option<String>,
+        revision: Option<String>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let store = &self.store;
+        let at = match revision {
+            Some(rev) => Some(qvr_core::resolve(store, &rev).map_err(to_py)?),
+            None => match qvr_core::resolve(store, "HEAD") {
+                Ok(id) => Some(id),
+                Err(Error::UnbornBranch(_)) => None,
+                Err(e) => return Err(to_py(e)),
+            },
+        };
+        let lineage = lineage(ids.len(), texts, text_hashes, source_hashes)?;
+        let opts = qvr_core::PlanOptions {
+            model: model.map(|name| Model {
+                name,
+                revision: model_revision,
+            }),
+            chunker_fp,
+        };
+        let p = py
+            .detach(|| qvr_core::plan(store, at, ids, lineage, &opts))
+            .map_err(to_py)?;
+        let d = PyDict::new(py);
+        d.set_item("commit", hex(p.commit))?;
+        d.set_item("new", p.new)?;
+        d.set_item("stale", p.stale)?;
+        d.set_item("deleted", p.deleted)?;
+        d.set_item("unchanged", p.unchanged)?;
+        let reason = match p.all_stale {
+            Some(qvr_core::StaleAll::Model { .. }) => Some("model"),
+            Some(qvr_core::StaleAll::Chunker { .. }) => Some("chunker"),
+            None => None,
+        };
+        d.set_item("all_stale", reason)?;
         Ok(d)
     }
 

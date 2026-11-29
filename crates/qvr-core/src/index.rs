@@ -68,6 +68,16 @@ pub struct Lineage {
     pub text: Option<String>,
 }
 
+impl Lineage {
+    /// Set `text_hash = blake3(text)` when there is text but no hash. `add` and `plan` both
+    /// use this, so their hashes always agree.
+    pub fn fill_text_hash(&mut self) {
+        if let (None, Some(text)) = (self.text_hash, &self.text) {
+            self.text_hash = Some(*blake3::hash(text.as_bytes()).as_bytes());
+        }
+    }
+}
+
 /// A staged change: a new location (+ lineage) for `chunk_id`, or `None` to delete it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Staged {

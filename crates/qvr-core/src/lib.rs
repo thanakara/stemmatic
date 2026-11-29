@@ -13,6 +13,7 @@ pub mod ingest;
 mod lock;
 pub mod manifest;
 mod object;
+mod plan;
 pub mod read;
 mod refs;
 pub mod remote;
@@ -38,6 +39,7 @@ pub use index::{Index, Lineage, Location, Model, Space, Staged};
 pub use lock::WriteLock;
 pub use manifest::{ManifestEntry, Record};
 pub use object::{ObjectKind, ObjectWriter};
+pub use plan::{Plan, PlanOptions, StagedCounts, StaleAll, Status, Upstream, plan, status};
 pub use read::{Vectors, export, vectors};
 pub use refs::Head;
 pub use remote::{

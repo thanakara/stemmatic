@@ -320,3 +320,65 @@ fn show_commit_and_chunk_lineage() {
     assert!(fails(d, &["show", "nope"], 1).contains("neither a revision nor a chunk id"));
     assert!(fails(d, &["show", "a", "--chunk"], 1).contains("no chunk \"a\" in HEAD"));
 }
+
+/// An Arrow IPC table of `(id, text)` rows, with no vectors: the input `plan` takes.
+fn chunk_table(path: &Path, rows: &[(&str, &str)]) {
+    use std::sync::Arc;
+    let schema = Arc::new(arrow_schema::Schema::new(vec![
+        arrow_schema::Field::new("id", arrow_schema::DataType::Utf8, false),
+        arrow_schema::Field::new("text", arrow_schema::DataType::Utf8, false),
+    ]));
+    let ids = arrow_array::StringArray::from_iter_values(rows.iter().map(|r| r.0));
+    let texts = arrow_array::StringArray::from_iter_values(rows.iter().map(|r| r.1));
+    let batch =
+        arrow_array::RecordBatch::try_new(schema.clone(), vec![Arc::new(ids), Arc::new(texts)])
+            .unwrap();
+    let mut w =
+        arrow_ipc::writer::FileWriter::try_new(fs::File::create(path).unwrap(), &schema).unwrap();
+    w.write(&batch).unwrap();
+    w.finish().unwrap();
+}
+
+#[test]
+fn status_and_plan() {
+    let dir = workspace();
+    let d = dir.path();
+    assert!(ok(d, &["status"]).contains("On branch main (no commits yet)\nNothing staged"));
+    chunk_table(
+        &d.join("chunks.arrow"),
+        &[("a", "A"), ("b", "B"), ("c", "C")],
+    );
+    let p = ok(d, &["plan", "chunks.arrow"]);
+    assert!(
+        p.contains("against nothing committed: 3 new, 0 stale, 0 deleted"),
+        "{p}"
+    );
+
+    // Commit the vectors for a, b, c (from a .npy, so with no lineage).
+    ok(d, &["add", "vectors.npy", "--model", "m"]);
+    let s = ok(d, &["status"]);
+    assert!(s.contains("Staged: 3 new, 0 updated, 0 deleted") && s.contains("space: m, 4 x f32"));
+    ok(d, &["commit", "-m", "first", "--chunker-fp", "fp-1"]);
+    assert!(ok(d, &["status"]).contains("Nothing staged"));
+
+    // The .npy carries no text hashes, so every kept chunk can't be verified: stale.
+    let p = ok(d, &["plan", "chunks.arrow"]);
+    assert!(p.contains("0 new, 3 stale, 0 deleted, 0 unchanged"), "{p}");
+
+    chunk_table(&d.join("edit.arrow"), &[("a", "A"), ("d", "D")]);
+    let p = ok(d, &["plan", "edit.arrow", "--model", "other", "-o", "plan"]);
+    assert!(p.contains("1 new, 1 stale, 2 deleted"), "{p}");
+    assert!(p.contains("every chunk is stale: model m -> other"), "{p}");
+    assert_eq!(fs::read_to_string(d.join("plan/new.txt")).unwrap(), "d\n");
+    assert_eq!(fs::read_to_string(d.join("plan/stale.txt")).unwrap(), "a\n");
+    assert_eq!(
+        fs::read_to_string(d.join("plan/deleted.txt")).unwrap(),
+        "b\nc\n"
+    );
+
+    // The lists feed straight back into rm.
+    ok(d, &["rm", "--from", "plan/deleted.txt"]);
+    assert!(ok(d, &["status"]).contains("Staged: 0 new, 0 updated, 2 deleted"));
+    let p = fails(d, &["plan", "vectors.npy"], 1);
+    assert!(p.contains("expected .parquet, .arrow"), "{p}");
+}

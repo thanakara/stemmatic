@@ -32,6 +32,16 @@ pub struct Table {
 
 impl Table {
     pub fn read(path: &Path) -> Result<Self> {
+        Self::read_impl(path, true)
+    }
+
+    /// Ids and lineage only, for `plan`: there is no vector column to read, and any present is
+    /// ignored. `dims` is 0 and `vectors` empty.
+    pub fn read_chunks(path: &Path) -> Result<Self> {
+        Self::read_impl(path, false)
+    }
+
+    fn read_impl(path: &Path, with_vectors: bool) -> Result<Self> {
         let bad = |message: String| Error::BadFile {
             path: path.to_path_buf(),
             message,
@@ -49,16 +59,20 @@ impl Table {
                 .collect::<std::result::Result<_, _>>()?,
             _ => return Err(bad("expected .parquet, .arrow, .feather or .ipc".into())),
         };
-        Self::from_batches(&batches).map_err(bad)
+        Self::from_batches(&batches, with_vectors).map_err(bad)
     }
 
-    fn from_batches(batches: &[RecordBatch]) -> Msg<Self> {
+    fn from_batches(batches: &[RecordBatch], with_vectors: bool) -> Msg<Self> {
         let first = batches.first().ok_or("the table has no rows")?;
         let schema = first.schema();
         let find = |names: &[&str]| names.iter().find_map(|n| schema.index_of(n).ok());
         let id_col = find(&["id", "chunk_id"]).ok_or("missing an `id` (or `chunk_id`) column")?;
-        let vec_col = find(&["vector", "embedding", "embeddings"])
-            .ok_or("missing a `vector` (or `embedding`) column")?;
+        let vec_col = with_vectors
+            .then(|| {
+                find(&["vector", "embedding", "embeddings"])
+                    .ok_or("missing a `vector` (or `embedding`) column")
+            })
+            .transpose()?;
         let text_col = find(&["text"]);
         let text_hash_col = find(&["text_hash"]);
         let source_hash_col = find(&["source_hash"]);
@@ -70,13 +84,15 @@ impl Table {
             for id in strings(col(id_col), "id")? {
                 ids.push(id.ok_or("`id` has nulls")?);
             }
-            let d = append_vectors(col(vec_col), &mut values)?;
-            if dims != 0 && d != dims {
-                return Err(format!(
-                    "vector width changes between batches ({dims} vs {d})"
-                ));
+            if let Some(vec_col) = vec_col {
+                let d = append_vectors(col(vec_col), &mut values)?;
+                if dims != 0 && d != dims {
+                    return Err(format!(
+                        "vector width changes between batches ({dims} vs {d})"
+                    ));
+                }
+                dims = d;
             }
-            dims = d;
             if has_lineage {
                 let texts = text_col.map(|i| strings(col(i), "text")).transpose()?;
                 let th = text_hash_col

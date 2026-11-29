@@ -20,7 +20,7 @@ def _hex(h: bytes | str | None) -> str | None:
     if h is None or isinstance(h, str):
         return h
     if len(h) != 32:
-        raise _qvr.InvalidInputError(f"source hash must be 32 bytes, got {len(h)}")
+        raise _qvr.InvalidInputError(f"a hash must be 32 bytes, got {len(h)}")
     return h.hex()
 
 
@@ -45,6 +45,47 @@ class CommitInfo:
     @property
     def short_id(self) -> str:
         return self.id[:12]
+
+
+@dataclass(frozen=True)
+class Upstream:
+    remote: str
+    commit: str
+    """The remote-tracking ref `<remote>/<branch>`."""
+    ahead: int
+    behind: int
+
+
+@dataclass(frozen=True)
+class Status:
+    branch: str | None
+    """The current branch (None when HEAD is detached)."""
+    commit: str | None
+    """The commit HEAD points to (None on a branch with no commits)."""
+    new: int
+    updated: int
+    deleted: int
+    """What committing the staged changes would do, relative to HEAD."""
+    snapshot: bool
+    upstreams: list[Upstream]
+
+    @property
+    def clean(self) -> bool:
+        """Nothing is staged."""
+        return not (self.new or self.updated or self.deleted or self.snapshot)
+
+
+@dataclass(frozen=True)
+class Plan:
+    commit: str | None
+    """The commit compared with (None: nothing committed, everything is new)."""
+    new: list[str]
+    stale: list[str]
+    """In both, but the text or source changed (or is known on one side only): re-embed."""
+    deleted: list[str]
+    unchanged: int
+    all_stale: str | None
+    """Set to "model" or "chunker" when that change makes every chunk stale."""
 
 
 @dataclass(frozen=True)
@@ -359,6 +400,50 @@ class Repo:
         if not ff_only:
             raise _qvr.InvalidInputError("only fast-forward merges are supported")
         return MergeResult(**self._inner.merge_ff_only(revision))
+
+    def status(self) -> Status:
+        """The current branch, staged changes, and how it compares with each remote."""
+        d = self._inner.status()
+        d["upstreams"] = [Upstream(*u) for u in d["upstreams"]]
+        return Status(**d)
+
+    def plan(
+        self,
+        ids: Sequence[str],
+        *,
+        texts: Sequence[str | None] | None = None,
+        text_hashes: Sequence[bytes | str | None] | None = None,
+        source_hashes: Sequence[bytes | str | None] | None = None,
+        model: str | None = None,
+        model_revision: str | None = None,
+        chunker_fp: str | None = None,
+        revision: str | None = None,
+    ) -> Plan:
+        """What to re-embed: compare your current chunks with `revision` (default HEAD).
+
+        Pass one entry per id: `texts` (hashed exactly as `add` does) or precomputed
+        `text_hashes`, and optionally `source_hashes`. No vectors are needed. A different
+        `model` or `chunker_fp` than the commit recorded makes every chunk stale.
+        """
+        d = self._inner.plan(
+            list(ids),
+            texts=None if texts is None else list(texts),
+            text_hashes=None if text_hashes is None else [_hex(h) for h in text_hashes],
+            source_hashes=None if source_hashes is None else [_hex(h) for h in source_hashes],
+            model=model,
+            model_revision=model_revision,
+            chunker_fp=chunker_fp,
+            revision=revision,
+        )
+        plan = Plan(**d)
+        logger.info(
+            "plan: %d new, %d stale, %d deleted, %d unchanged",
+            len(plan.new),
+            len(plan.stale),
+            len(plan.deleted),
+            plan.unchanged,
+        )
+        return plan
 
     def show(self, revision: str = "HEAD") -> CommitInfo:
         """The commit `revision` resolves to."""

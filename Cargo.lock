@@ -2178,6 +2178,9 @@ dependencies = [
 name = "qvr-cli"
 version = "0.0.0"
 dependencies = [
+ "arrow-array",
+ "arrow-ipc",
+ "arrow-schema",
  "assert_cmd",
  "clap",
  "indicatif",

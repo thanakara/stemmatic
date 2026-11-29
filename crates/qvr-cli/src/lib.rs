@@ -64,6 +64,25 @@ enum Command {
         #[arg(long)]
         chunker_fp: Option<String>,
     },
+    /// Show the current branch, staged changes and how it compares with each remote.
+    Status,
+    /// Compare a chunk table (id + text or text_hash, optional source_hash; no vectors) with a
+    /// commit, and list which chunks are new, stale (need re-embedding) or deleted.
+    Plan {
+        chunks: PathBuf,
+        /// Revision to compare with (default: HEAD; nothing committed means all new).
+        #[arg(long)]
+        at: Option<String>,
+        /// Model the chunks will be embedded with, as NAME or NAME@REVISION.
+        #[arg(long)]
+        model: Option<String>,
+        /// Fingerprint of the chunker that produced the table.
+        #[arg(long)]
+        chunker_fp: Option<String>,
+        /// Write new.txt, stale.txt and deleted.txt (one id per line) to this directory.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
     /// Show history (newest first).
     Log {
         #[arg(default_value = "HEAD")]
@@ -559,6 +578,103 @@ fn execute(command: Command) -> qvr_core::Result<()> {
                 print_commit(&id.to_hex(), &id.short(), &c, oneline);
             }
         }
+        Command::Status => {
+            let store = open()?;
+            let s = qvr_core::status(&store)?;
+            match (&s.head, s.commit) {
+                (Head::Branch(b), Some(id)) => println!("On branch {b} at {}", id.short()),
+                (Head::Branch(b), None) => println!("On branch {b} (no commits yet)"),
+                (Head::Detached(id), _) => println!("HEAD detached at {}", id.short()),
+            }
+            if let Head::Branch(b) = &s.head {
+                for up in &s.upstreams {
+                    let state = match (up.ahead, up.behind) {
+                        (0, 0) => "up to date".to_owned(),
+                        (a, 0) => format!("{a} ahead"),
+                        (0, b) => format!("{b} behind"),
+                        (a, b) => format!("{a} ahead, {b} behind (diverged)"),
+                    };
+                    println!("{}/{b}: {state}", up.remote);
+                }
+            }
+            let st = &s.staged;
+            if st.is_empty() && !s.snapshot {
+                println!("Nothing staged");
+            } else {
+                let snapshot = if s.snapshot { " (snapshot)" } else { "" };
+                println!(
+                    "Staged{snapshot}: {} new, {} updated, {} deleted",
+                    st.new, st.updated, st.deleted
+                );
+                if let Some(space) = &s.space {
+                    println!("  space: {}", describe_space(space));
+                }
+            }
+        }
+        Command::Plan {
+            chunks,
+            at,
+            model,
+            chunker_fp,
+            output,
+        } => {
+            let store = open()?;
+            let commit = match &at {
+                Some(rev) => Some(resolve(&store, rev)?),
+                None => match resolve(&store, "HEAD") {
+                    Ok(id) => Some(id),
+                    Err(Error::UnbornBranch(_)) => None,
+                    Err(e) => return Err(e),
+                },
+            };
+            let table = qvr_core::table::Table::read_chunks(&chunks)?;
+            let opts = qvr_core::PlanOptions {
+                model: model.as_deref().map(parse_model),
+                chunker_fp,
+            };
+            let p = qvr_core::plan(&store, commit, table.ids, table.lineage, &opts)?;
+            let against = commit.map_or_else(
+                || "nothing committed".to_owned(),
+                |id| format!("{} ({})", id.short(), at.as_deref().unwrap_or("HEAD")),
+            );
+            println!(
+                "plan against {against}: {} new, {} stale, {} deleted, {} unchanged",
+                p.new.len(),
+                p.stale.len(),
+                p.deleted.len(),
+                p.unchanged
+            );
+            match &p.all_stale {
+                Some(qvr_core::StaleAll::Model { was, now }) => println!(
+                    "every chunk is stale: model {} -> {}",
+                    describe_model(was),
+                    describe_model(now)
+                ),
+                Some(qvr_core::StaleAll::Chunker { was, now }) => {
+                    println!("every chunk is stale: chunker {was} -> {now}");
+                }
+                None => {}
+            }
+            if let Some(dir) = output {
+                fs::create_dir_all(&dir).map_err(|source| Error::Io {
+                    path: dir.clone(),
+                    source,
+                })?;
+                for (name, ids) in [
+                    ("new", &p.new),
+                    ("stale", &p.stale),
+                    ("deleted", &p.deleted),
+                ] {
+                    let path = dir.join(format!("{name}.txt"));
+                    let text: String = ids.iter().map(|id| format!("{id}\n")).collect();
+                    fs::write(&path, text).map_err(|source| Error::Io { path, source })?;
+                }
+                println!(
+                    "wrote new.txt, stale.txt and deleted.txt to {}",
+                    dir.display()
+                );
+            }
+        }
         Command::Show {
             target,
             at,
@@ -657,16 +773,19 @@ fn show_commit(id: &qvr_core::ObjectId, c: &Commit) {
     }
 }
 
+/// `name` or `name@revision`.
+fn describe_model(m: &Model) -> String {
+    m.revision
+        .as_ref()
+        .map_or_else(|| m.name.clone(), |r| format!("{}@{r}", m.name))
+}
+
 /// `model@rev, dims x dtype[, normalized]`.
 fn describe_space(s: &qvr_core::Space) -> String {
-    let model = s.model.as_ref().map_or_else(
-        || "(unspecified)".to_owned(),
-        |m| {
-            m.revision
-                .as_ref()
-                .map_or_else(|| m.name.clone(), |r| format!("{}@{r}", m.name))
-        },
-    );
+    let model = s
+        .model
+        .as_ref()
+        .map_or_else(|| "(unspecified)".to_owned(), describe_model);
     let normalized = if s.normalized { ", normalized" } else { "" };
     format!("{model}, {} x {}{normalized}", s.dims, s.dtype)
 }

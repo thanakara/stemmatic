@@ -195,3 +195,42 @@ def test_show_chunk_and_history(repo: qvr.Repo) -> None:
     assert kinds("a") == [(first, "added", False, False)]
     assert kinds("b") == [(second, "modified", True, False), (first, "added", False, False)]
     assert kinds("c") == [(second, "modified", False, True), (first, "added", False, False)]
+
+
+def test_status_and_plan(repo: qvr.Repo) -> None:
+    s = repo.status()
+    assert (s.branch, s.commit, s.clean) == ("main", None, True)
+    texts = [f"text {i}" for i in range(6)]
+    p = repo.plan(ids(6), texts=texts)
+    assert (p.commit, p.new) == (None, ids(6))
+
+    repo.add(ids(6), embeddings(6), model="m", texts=texts)
+    s = repo.status()
+    assert (s.new, s.updated, s.deleted, s.clean) == (6, 0, 0, False)
+    first = repo.commit("first", chunker_fp="fp-1")
+    assert repo.status().clean
+
+    # Edit two texts, drop one chunk, add one: plan says exactly that.
+    edited = [*texts[:5], "text 6"]
+    edited[1] = "changed"
+    edited[3] = "changed too"
+    names = [*ids(5), "doc0006"]
+    p = repo.plan(names, texts=edited, model="m", chunker_fp="fp-1")
+    assert p.commit == first
+    assert (p.new, p.stale, p.deleted, p.unchanged) == (
+        ["doc0006"],
+        ["doc0001", "doc0003"],
+        ["doc0005"],
+        3,
+    )
+    assert p.all_stale is None
+
+    # The committed hashes, passed back as precomputed text hashes (hex or bytes): unchanged.
+    stored = [repo.chunk(i).text_hash for i in ids(6)]
+    as_bytes = [bytes.fromhex(h) for h in stored]
+    assert repo.plan(ids(6), text_hashes=stored).unchanged == 6
+    assert repo.plan(ids(6), text_hashes=as_bytes).unchanged == 6
+    assert repo.plan(names, texts=edited, model="other").all_stale == "model"
+
+    repo.rm(p.deleted)
+    assert (repo.status().deleted, repo.status().new) == (1, 0)

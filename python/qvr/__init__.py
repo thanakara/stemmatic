@@ -18,9 +18,12 @@ from qvr._repo import (
     FetchResult,
     GcResult,
     MergeResult,
+    Plan,
     PullResult,
     PushResult,
     Repo,
+    Status,
+    Upstream,
 )
 
 __all__ = [
@@ -36,10 +39,13 @@ __all__ = [
     "MergeResult",
     "NonFastForwardError",
     "NotARepoError",
+    "Plan",
     "PullResult",
     "PushResult",
     "QvrError",
     "RemoteError",
     "Repo",
     "RevisionError",
+    "Status",
+    "Upstream",
 ]

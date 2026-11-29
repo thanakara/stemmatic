@@ -24,5 +24,8 @@ qvr-hf = { path = "../qvr-hf" }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "ansi"] }
 
 [dev-dependencies]
+arrow-array = "60.2.0"
+arrow-ipc = "60.2.0"
+arrow-schema = "60.2.0"
 assert_cmd = "2.2.2"
 tempfile = "3.27.0"

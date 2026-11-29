@@ -93,9 +93,7 @@ pub fn add_with_lineage<S: AsRef<str> + Sync>(
         )));
     }
     for l in &mut lineage {
-        if let (None, Some(text)) = (l.text_hash, &l.text) {
-            l.text_hash = Some(*blake3::hash(text.as_bytes()).as_bytes());
-        }
+        l.fill_text_hash();
         if !opts.store_text {
             l.text = None;
         }
