@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -111,6 +111,17 @@ class ChunkChange:
     """Re-embedded: the vector bytes differ (a new location alone doesn't count)."""
     text_changed: bool
     source_changed: bool
+
+
+@dataclass(frozen=True)
+class EvalSet:
+    name: str
+    k: int
+    """Results compared per query."""
+    query_ids: list[str]
+    texts: list[str | None]
+    vectors: dict[str, np.ndarray]
+    """Space fingerprint → query vectors in that space, one row per query id."""
 
 
 @dataclass(frozen=True)
@@ -458,6 +469,49 @@ class Repo:
         """Commits from `revision` back where `chunk_id` was added, deleted, re-embedded or had
         its text/source change, newest first."""
         return [ChunkChange(**d) for d in self._inner.chunk_history(chunk_id, revision)]
+
+    def eval_save(
+        self,
+        name: str,
+        query_ids: Sequence[str],
+        vectors: Mapping[str, np.ndarray],
+        *,
+        texts: Sequence[str | None] | None = None,
+        k: int = 10,
+        force: bool = False,
+    ) -> None:
+        """Store eval set `name` in `.qvr/evals/`, for comparing revisions by search results.
+
+        `vectors` maps a revision (e.g. `"main"`, `"model/b"`) to the query vectors embedded
+        with that revision's model, one row per query id. qvr stores them under the revision's
+        space fingerprint, so they stay valid while the branch keeps that model. A fingerprint
+        works as a key too. An existing set is replaced only with `force`.
+        """
+        pairs = []
+        for key, value in vectors.items():
+            array = np.asarray(value)
+            if array.ndim != 2:
+                raise _qvr.InvalidInputError(
+                    f"vectors[{key!r}] must be 2-D (queries, dims), got shape {array.shape}"
+                )
+            pairs.append((key, np.ascontiguousarray(array, dtype=np.float32)))
+        self._inner.eval_save(
+            name,
+            list(query_ids),
+            pairs,
+            texts=None if texts is None else list(texts),
+            k=k,
+            force=force,
+        )
+        logger.info("saved eval set %s: %d queries, %d space(s)", name, len(query_ids), len(pairs))
+
+    def evals(self) -> list[str]:
+        """Names of the stored eval sets, sorted."""
+        return self._inner.evals()
+
+    def eval_load(self, name: str | os.PathLike[str]) -> EvalSet:
+        """Eval set `name` from `.qvr/evals/`, or the eval set file at that path."""
+        return EvalSet(**self._inner.eval_load(os.fspath(name)))
 
     def gc(self, *, dry_run: bool = False) -> GcResult:
         """Delete objects no branch, remote-tracking ref, HEAD or staged change can reach.

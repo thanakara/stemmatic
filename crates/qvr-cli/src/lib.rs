@@ -157,6 +157,11 @@ enum Command {
         #[arg(short = 'n', long)]
         dry_run: bool,
     },
+    /// Manage eval sets: named queries in .qvr/evals/ that `diff --eval` searches with.
+    Eval {
+        #[command(subcommand)]
+        action: EvalAction,
+    },
     /// Manage remotes (with no subcommand: list them as `name<TAB>url`).
     Remote {
         #[command(subcommand)]
@@ -192,6 +197,22 @@ enum RemoteAction {
     Add { name: String, url: String },
     /// Remove a remote and its tracking refs.
     Remove { name: String },
+}
+
+#[derive(Subcommand)]
+enum EvalAction {
+    /// List eval sets, each space they cover, and the branches whose tip is in that space.
+    List,
+    /// Validate FILE and store it as NAME. FILE is JSON: {"k": 10, "queries": [{"id", "text"?}],
+    /// "vectors": {"<space fingerprint>": [[f32, ...], ...]}}, one vector per query and space
+    /// (`qvr show` prints a commit's fingerprint).
+    Add {
+        name: String,
+        file: PathBuf,
+        /// Replace an existing eval set of that name.
+        #[arg(short, long)]
+        force: bool,
+    },
 }
 
 /// Parse `args` (including the program name) and run; returns the exit code.
@@ -467,6 +488,27 @@ fn execute(command: Command) -> qvr_core::Result<()> {
             }
             for ((id, kind), reason) in &r.skipped {
                 eprintln!("skipped {id} {}: {reason}", kind.ext());
+            }
+        }
+        Command::Eval { action } => {
+            let store = open()?;
+            let spaces = branch_spaces(&store)?;
+            match action {
+                EvalAction::Add { name, file, force } => {
+                    let mut set = qvr_core::eval::read(&file)?;
+                    set.name = name;
+                    qvr_core::eval::save(&store, &set, force)?;
+                    println!("saved eval set {}", set.name);
+                    print_eval(&set, &spaces);
+                }
+                EvalAction::List => {
+                    for name in qvr_core::eval::list(&store)? {
+                        match qvr_core::eval::load(&store, &name) {
+                            Ok(set) => print_eval(&set, &spaces),
+                            Err(e) => eprintln!("{name}: {e}"),
+                        }
+                    }
+                }
             }
         }
         Command::Remote { action } => {
@@ -788,6 +830,35 @@ fn describe_space(s: &qvr_core::Space) -> String {
         .map_or_else(|| "(unspecified)".to_owned(), describe_model);
     let normalized = if s.normalized { ", normalized" } else { "" };
     format!("{model}, {} x {}{normalized}", s.dims, s.dtype)
+}
+
+/// Space fingerprint → (that space, the branches whose tip commit is in it).
+type BranchSpaces = std::collections::HashMap<String, (qvr_core::Space, Vec<String>)>;
+
+fn branch_spaces(store: &Store) -> qvr_core::Result<BranchSpaces> {
+    let mut map = BranchSpaces::new();
+    for (branch, id) in qvr_core::branches(store)? {
+        let c = Commit::read(store, id)?.space;
+        map.entry(c.fingerprint)
+            .or_insert_with(|| (c.space, Vec::new()))
+            .1
+            .push(branch);
+    }
+    Ok(map)
+}
+
+fn print_eval(set: &qvr_core::EvalSet, spaces: &BranchSpaces) {
+    println!("{}  k={}  {} queries", set.name, set.k, set.queries.len());
+    for (fp, rows) in &set.vectors {
+        match spaces.get(fp) {
+            Some((space, branches)) => println!(
+                "  {fp:.12}  {}  ({})",
+                describe_space(space),
+                branches.join(", ")
+            ),
+            None => println!("  {fp:.12}  {} dims  (no branch)", rows[0].len()),
+        }
+    }
 }
 
 fn show_record(

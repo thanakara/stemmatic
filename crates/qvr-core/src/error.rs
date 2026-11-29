@@ -76,6 +76,18 @@ pub enum Error {
         wanted: usize,
         available: usize,
     },
+    #[error("no eval set {0:?} (see `qvr eval list`)")]
+    UnknownEval(String),
+    #[error("eval set {0:?} already exists (use --force to replace it)")]
+    EvalExists(String),
+    #[error(
+        "eval set {eval:?} has no query vectors for space {fingerprint:.12} ({space}); embed its queries with that model and save them"
+    )]
+    EvalSpaceMissing {
+        eval: String,
+        fingerprint: String,
+        space: String,
+    },
     #[error("no chunk {chunk_id:?} in {rev}")]
     UnknownChunk { chunk_id: String, rev: String },
     #[error("nothing to commit (no staged changes)")]
