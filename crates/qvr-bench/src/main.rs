@@ -2,6 +2,7 @@
 
 mod add;
 mod data;
+mod diff;
 mod raw;
 mod remote;
 mod search;
@@ -34,6 +35,27 @@ enum Command {
     Remote(RemoteArgs),
     /// Exact top-k: one batched scan of a whole commit (the M3 `diff --eval` engine).
     Search(SearchArgs),
+    /// `diff` of two commits: self, a 1% re-embed and cross-model, without and with an eval set.
+    Diff(DiffArgs),
+}
+
+#[derive(clap::Args)]
+struct DiffArgs {
+    #[arg(long, default_value_t = 1024)]
+    dims: usize,
+    /// Width of the second model's branch.
+    #[arg(long, default_value_t = 384)]
+    other_dims: usize,
+    #[arg(long, default_value_t = 1_000_000)]
+    rows: usize,
+    #[arg(long, default_value_t = 100)]
+    queries: usize,
+    #[arg(long, default_value_t = 10)]
+    k: usize,
+    #[arg(long, default_value = "bench-data")]
+    dir: PathBuf,
+    #[arg(long, default_value_t = 42)]
+    seed: u64,
 }
 
 #[derive(clap::Args)]
@@ -147,7 +169,30 @@ fn main() -> Result<()> {
         Command::Add(args) => run_add(&args),
         Command::Remote(args) => run_remote(&args),
         Command::Search(args) => run_search(&args),
+        Command::Diff(args) => run_diff(&args),
     }
+}
+
+fn run_diff(args: &DiffArgs) -> Result<()> {
+    fs::create_dir_all(&args.dir)?;
+    let r = diff::run(
+        &args.dir,
+        args.seed,
+        args.dims,
+        args.other_dims,
+        args.rows,
+        args.queries,
+        args.k,
+    )?;
+    let created_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let out = args
+        .dir
+        .join("results")
+        .join(format!("diff-{created_unix}.json"));
+    fs::create_dir_all(out.parent().unwrap())?;
+    fs::write(&out, serde_json::to_string_pretty(&r)?)?;
+    println!("results: {}", out.display());
+    Ok(())
 }
 
 fn run_add(args: &AddArgs) -> Result<()> {

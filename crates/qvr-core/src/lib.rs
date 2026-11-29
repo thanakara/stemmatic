@@ -5,6 +5,7 @@
 mod add;
 mod branch;
 pub mod commit;
+mod diff;
 mod error;
 pub mod eval;
 mod gc;
@@ -34,6 +35,7 @@ pub use branch::{
     delete_branch, merge_ff_only,
 };
 pub use commit::{Chunker, Commit, CommitOptions, commit};
+pub use diff::{DiffReport, Drift, EvalReport, Moved, QueryChange, diff};
 pub use error::{Error, Result};
 pub use eval::{EvalQuery, EvalSet};
 pub use gc::{GcReport, TMP_GRACE, gc};
