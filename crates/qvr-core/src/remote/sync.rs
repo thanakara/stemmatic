@@ -111,8 +111,22 @@ pub fn push(
 }
 
 /// Download everything reachable from the remote's branches and update `refs/remotes/<name>/*`.
+///
+/// Holds the writer lock: downloaded objects stay unreferenced until the tracking refs move at
+/// the end, and `gc` (which takes the same lock) must not see them in between.
 #[tracing::instrument(level = "debug", skip(store, remote, progress))]
 pub fn fetch(
+    store: &Store,
+    name: &str,
+    remote: &dyn Remote,
+    progress: &dyn Progress,
+) -> Result<FetchReport> {
+    let _lock = store.lock()?;
+    fetch_locked(store, name, remote, progress)
+}
+
+/// [`fetch`] for a caller that already holds the writer lock.
+fn fetch_locked(
     store: &Store,
     name: &str,
     remote: &dyn Remote,
@@ -168,7 +182,8 @@ pub fn pull(
     let Head::Branch(local) = store.head()? else {
         return Err(Error::DetachedHead);
     };
-    let fetch = fetch(store, name, remote, progress)?;
+    let _lock = store.lock()?;
+    let fetch = fetch_locked(store, name, remote, progress)?;
     let theirs_name = branch.unwrap_or(&local).to_owned();
     let theirs = store
         .read_remote_ref(name, &theirs_name)?
@@ -177,7 +192,6 @@ pub fn pull(
             message: format!("no branch {theirs_name:?} on the remote"),
         })?;
 
-    let _lock = store.lock()?;
     let old = store.read_ref(&local)?;
     let new = match old {
         Some(ours) if ours == theirs || is_ancestor(store, theirs, ours)? => ours,

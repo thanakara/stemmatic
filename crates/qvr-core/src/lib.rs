@@ -6,6 +6,7 @@ mod add;
 mod branch;
 pub mod commit;
 mod error;
+mod gc;
 mod id;
 pub mod index;
 pub mod ingest;
@@ -30,6 +31,7 @@ pub use branch::{
 };
 pub use commit::{Chunker, Commit, CommitOptions, commit};
 pub use error::{Error, Result};
+pub use gc::{GcReport, TMP_GRACE, gc};
 pub use id::ObjectId;
 pub use index::{Index, Lineage, Location, Model, Space, Staged};
 pub use lock::WriteLock;

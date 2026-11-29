@@ -143,3 +143,25 @@ def test_branches_checkout_and_merge(repo: qvr.Repo) -> None:
     assert repo.checkout("main", force=True).discarded_index
     with pytest.raises(qvr.InvalidInputError):
         repo.merge("main", ff_only=False)
+
+
+def test_gc_removes_only_unreachable_objects(repo: qvr.Repo) -> None:
+    repo.add(ids(10), embeddings(10))
+    first = repo.commit("first")
+    assert repo.gc().objects == []
+
+    repo.add(ids(5, start=100), embeddings(5, seed=1))  # staged, never committed
+    repo.checkout("main", force=True)  # same branch: the index stays
+    assert repo.gc(dry_run=True).objects == []
+    repo.checkout("scratch", orphan=True, force=True)  # discards it
+    repo.checkout("main")
+
+    dry = repo.gc(dry_run=True)
+    assert dry.dry_run
+    assert [kind for _, kind, _ in dry.objects] == ["arrow"]
+    real = repo.gc()
+    assert real.objects == dry.objects
+    assert real.bytes == dry.bytes > 0
+    assert real.skipped == []
+    assert repo.gc().objects == []
+    assert len(repo.vectors(first)[0]) == 10

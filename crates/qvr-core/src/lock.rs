@@ -1,4 +1,5 @@
-//! Single-writer lock: `add`, `rm` and `commit` hold `.qvr/lock` exclusively.
+//! Single-writer lock: everything that writes objects or moves refs (`add`, `rm`, `commit`,
+//! branch operations, `fetch`/`pull`, `gc`) holds `.qvr/lock` exclusively.
 //!
 //! This is an OS file lock (released when the handle closes, including on crash), not
 //! "the file exists", so a stale lock file never blocks anyone.

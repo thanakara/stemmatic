@@ -561,6 +561,28 @@ impl Repo {
         Ok(d)
     }
 
+    fn gc<'py>(&self, py: Python<'py>, dry_run: bool) -> PyResult<Bound<'py, PyDict>> {
+        let store = &self.store;
+        let r = py.detach(|| qvr_core::gc(store, dry_run)).map_err(to_py)?;
+        let d = PyDict::new(py);
+        let objects: Vec<(String, &str, u64)> = r
+            .objects
+            .iter()
+            .map(|&((id, kind), bytes)| (id.to_hex(), kind.ext(), bytes))
+            .collect();
+        let skipped: Vec<(String, &str, &str)> = r
+            .skipped
+            .iter()
+            .map(|((id, kind), why)| (id.to_hex(), kind.ext(), why.as_str()))
+            .collect();
+        d.set_item("objects", objects)?;
+        d.set_item("skipped", skipped)?;
+        d.set_item("tmp_files", r.tmp_files)?;
+        d.set_item("tmp_bytes", r.tmp_bytes)?;
+        d.set_item("dry_run", r.dry_run)?;
+        Ok(d)
+    }
+
     fn resolve(&self, revision: &str) -> PyResult<String> {
         qvr_core::resolve(&self.store, revision)
             .map(|id| id.to_hex())

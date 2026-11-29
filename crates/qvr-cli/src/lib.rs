@@ -117,6 +117,12 @@ enum Command {
         #[arg(long)]
         ff_only: bool,
     },
+    /// Delete objects no branch, remote-tracking ref, HEAD or staged change can reach.
+    Gc {
+        /// List what would be deleted, and delete nothing.
+        #[arg(short = 'n', long)]
+        dry_run: bool,
+    },
     /// Manage remotes (with no subcommand: list them as `name<TAB>url`).
     Remote {
         #[command(subcommand)]
@@ -411,6 +417,22 @@ fn execute(command: Command) -> qvr_core::Result<()> {
                 println!("{}: already up to date", m.branch);
             } else {
                 println!("{}: {} (fast-forward)", m.branch, moved(m.old, m.new));
+            }
+        }
+        Command::Gc { dry_run } => {
+            let r = qvr_core::gc(&open()?, dry_run)?;
+            let verb = if dry_run { "would remove" } else { "removed" };
+            if dry_run {
+                for &((id, kind), bytes) in &r.objects {
+                    println!("{id} {} {}", kind.ext(), size(bytes));
+                }
+            }
+            println!("{verb} {} object(s), {}", r.objects.len(), size(r.bytes()));
+            if r.tmp_files > 0 {
+                println!("{verb} {} temp file(s), {}", r.tmp_files, size(r.tmp_bytes));
+            }
+            for ((id, kind), reason) in &r.skipped {
+                eprintln!("skipped {id} {}: {reason}", kind.ext());
             }
         }
         Command::Remote { action } => {

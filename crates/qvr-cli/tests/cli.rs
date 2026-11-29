@@ -252,3 +252,27 @@ fn branch_checkout_merge() {
     ok(d, &["checkout", "main"]);
     assert!(ok(d, &["branch", "-d", "side"]).starts_with("Deleted branch side"));
 }
+
+#[test]
+fn gc_dry_run_then_delete() {
+    let dir = workspace();
+    let d = dir.path();
+    ok(d, &["add", "vectors.npy"]);
+    ok(d, &["commit", "-m", "first"]);
+    assert!(ok(d, &["gc"]).contains("removed 0 object(s)"));
+
+    // Re-stage the same file under another branch, then throw the index away.
+    ok(d, &["checkout", "--orphan", "scratch"]);
+    ok(d, &["add", "vectors.npy", "--model", "other"]);
+    fs::write(d.join("vectors.ids.txt"), "x\ny\nz\n").unwrap();
+    ok(d, &["add", "vectors.npy", "--model", "other"]);
+    ok(d, &["checkout", "main", "--force"]);
+
+    let dry = ok(d, &["gc", "--dry-run"]);
+    assert!(dry.contains("would remove 1 object(s)"), "{dry}");
+    let (hash, rest) = dry.lines().next().unwrap().split_once(' ').unwrap();
+    assert!(hash.len() == 64 && rest.starts_with("arrow "), "{dry}");
+    assert!(ok(d, &["gc"]).contains("removed 1 object(s)"));
+    assert!(ok(d, &["gc", "-n"]).contains("would remove 0 object(s)"));
+    ok(d, &["export", "-o", "out.npy"]);
+}

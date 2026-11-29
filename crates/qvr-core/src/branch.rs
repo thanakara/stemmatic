@@ -15,6 +15,12 @@ use crate::store::Store;
 
 /// Every local branch with its commit, sorted by name.
 pub fn branches(store: &Store) -> Result<Vec<(String, ObjectId)>> {
+    scan_refs(&store.root().join("refs/heads"))
+}
+
+/// Every ref file below `dir` as (`/`-joined relative name, commit), sorted by name. Names that
+/// aren't valid branch names (such as stray editor files) are skipped.
+pub(crate) fn scan_refs(dir: &Path) -> Result<Vec<(String, ObjectId)>> {
     fn walk(dir: &Path, prefix: &str, out: &mut Vec<(String, ObjectId)>) -> Result<()> {
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
@@ -35,7 +41,7 @@ pub fn branches(store: &Store) -> Result<Vec<(String, ObjectId)>> {
         Ok(())
     }
     let mut out = Vec::new();
-    walk(&store.root().join("refs/heads"), "", &mut out)?;
+    walk(dir, "", &mut out)?;
     out.sort_unstable();
     Ok(out)
 }

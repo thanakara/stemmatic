@@ -65,6 +65,22 @@ class MergeResult:
 
 
 @dataclass(frozen=True)
+class GcResult:
+    objects: list[tuple[str, str, int]]
+    """Unreachable objects as (id, kind, bytes); kind is "arrow" or "json"."""
+    skipped: list[tuple[str, str, str]]
+    """Objects that couldn't be deleted (e.g. still mapped on Windows) as (id, kind, reason)."""
+    tmp_files: int
+    tmp_bytes: int
+    dry_run: bool
+
+    @property
+    def bytes(self) -> int:
+        """Bytes freed (or that would be freed) by the deleted objects."""
+        return sum(size for _, _, size in self.objects)
+
+
+@dataclass(frozen=True)
 class PushResult:
     branch: str
     old: str | None
@@ -315,6 +331,18 @@ class Repo:
         if not ff_only:
             raise _qvr.InvalidInputError("only fast-forward merges are supported")
         return MergeResult(**self._inner.merge_ff_only(revision))
+
+    def gc(self, *, dry_run: bool = False) -> GcResult:
+        """Delete objects no branch, remote-tracking ref, HEAD or staged change can reach.
+        With `dry_run`, only report them."""
+        result = GcResult(**self._inner.gc(dry_run))
+        logger.info(
+            "gc%s: %d objects, %d bytes",
+            " (dry run)" if dry_run else "",
+            len(result.objects),
+            result.bytes,
+        )
+        return result
 
     def resolve(self, revision: str = "HEAD") -> str:
         """Commit id for `revision` (HEAD, HEAD~n, branch, remote/branch, hash prefix)."""
