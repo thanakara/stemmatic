@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -122,6 +122,78 @@ class EvalSet:
     texts: list[str | None]
     vectors: dict[str, np.ndarray]
     """Space fingerprint → query vectors in that space, one row per query id."""
+
+
+@dataclass(frozen=True)
+class Moved:
+    chunk_id: str
+    distance: float
+    """Cosine distance, 1 - cos(a, b)."""
+
+
+@dataclass(frozen=True)
+class Drift:
+    """Cosine distance of the re-embedded chunks (all zero when none were)."""
+
+    count: int
+    mean: float
+    p50: float
+    p95: float
+    max: float
+    most_moved: list[Moved]
+    """Largest distance first."""
+
+
+@dataclass(frozen=True)
+class QueryChange:
+    id: str
+    text: str | None
+    jaccard: float
+    recall: float
+    entered: list[str]
+    """In B's top-k but not A's, in B's rank order."""
+    left: list[str]
+    """In A's top-k but not B's, in A's rank order."""
+
+
+@dataclass(frozen=True)
+class EvalReport:
+    name: str
+    k: int
+    queries: int
+    jaccard: float
+    """Mean over queries of the top-k ids' intersection size over their union size."""
+    recall: float
+    """Mean over queries of the share of A's top-k that B's top-k still contains."""
+    most_changed: list[QueryChange]
+    """Only queries whose results changed, lowest Jaccard first."""
+
+
+@dataclass(frozen=True)
+class DiffReport:
+    a: str
+    b: str
+    same_space: bool
+    """Both commits have the same space fingerprint (model, dims, dtype, normalized)."""
+    added: int
+    removed: int
+    reembedded: int
+    """In both, with different vector bytes."""
+    unchanged: int
+    drift: Drift | None
+    """None across spaces: vectors from different models aren't comparable."""
+    eval: EvalReport | None
+
+    @classmethod
+    def _from(cls, d: dict) -> DiffReport:
+        drift, ev = d.pop("drift"), d.pop("eval")
+        if drift is not None:
+            drift["most_moved"] = [Moved(*m) for m in drift["most_moved"]]
+            drift = Drift(**drift)
+        if ev is not None:
+            ev["most_changed"] = [QueryChange(**q) for q in ev["most_changed"]]
+            ev = EvalReport(**ev)
+        return cls(**d, drift=drift, eval=ev)
 
 
 @dataclass(frozen=True)
@@ -512,6 +584,76 @@ class Repo:
     def eval_load(self, name: str | os.PathLike[str]) -> EvalSet:
         """Eval set `name` from `.qvr/evals/`, or the eval set file at that path."""
         return EvalSet(**self._inner.eval_load(os.fspath(name)))
+
+    def diff(
+        self,
+        a: str,
+        b: str = "HEAD",
+        *,
+        eval: str | os.PathLike[str] | None = None,
+        queries: Mapping[str, np.ndarray] | None = None,
+        texts: Sequence[str] | None = None,
+        embed: Callable[[list[str], str], np.ndarray] | None = None,
+        query_ids: Sequence[str] | None = None,
+        k: int | None = None,
+        top: int = 10,
+    ) -> DiffReport:
+        """Compare revision `a` with `b`: added / removed / re-embedded chunks, cosine drift
+        (same model only), and optionally how each side's top-k search results differ.
+
+        Search results are compared with one of:
+
+        - `eval`: a saved eval set (name from `evals()`, or a path).
+        - `queries`: `{revision: vectors}`, the queries embedded with each side's model, one
+          row per query (a space fingerprint works as a key too).
+        - `texts` + `embed`: `embed(texts, revision)` returns the vectors for that revision's
+          model (see `show(revision).model`); it's called once per space.
+
+        This works across models, e.g. `diff("main", "model/b", ...)` on a branch per model.
+        `k` defaults to the eval set's (10 for ad-hoc queries); `top` caps the most-moved and
+        most-changed lists. `query_ids` names ad-hoc queries (default q0, q1, ...).
+        """
+        if sum(x is not None for x in (eval, queries, embed)) > 1:
+            raise _qvr.InvalidInputError("pass one of eval, queries or embed")
+        if embed is not None:
+            if texts is None:
+                raise _qvr.InvalidInputError("embed needs texts")
+            texts = list(texts)
+            queries = {a: embed(texts, a)}
+            if self.show(b).fingerprint != self.show(a).fingerprint:
+                queries[b] = embed(texts, b)
+        pairs = None
+        if queries is not None:
+            pairs = []
+            for key, value in queries.items():
+                array = np.asarray(value)
+                if array.ndim != 2:
+                    raise _qvr.InvalidInputError(
+                        f"queries[{key!r}] must be 2-D (queries, dims), got shape {array.shape}"
+                    )
+                pairs.append((key, np.ascontiguousarray(array, dtype=np.float32)))
+        report = DiffReport._from(
+            self._inner.diff(
+                a,
+                b,
+                eval=None if eval is None else os.fspath(eval),
+                queries=pairs,
+                query_ids=None if query_ids is None else list(query_ids),
+                texts=None if texts is None else list(texts),
+                k=k,
+                top=top,
+            )
+        )
+        logger.info(
+            "diff %s..%s: %d added, %d removed, %d re-embedded, %d unchanged",
+            a,
+            b,
+            report.added,
+            report.removed,
+            report.reembedded,
+            report.unchanged,
+        )
+        return report
 
     def gc(self, *, dry_run: bool = False) -> GcResult:
         """Delete objects no branch, remote-tracking ref, HEAD or staged change can reach.

@@ -108,6 +108,25 @@ enum Command {
         #[arg(long)]
         chunk: bool,
     },
+    /// Compare revision A with B: added / removed / re-embedded chunks, cosine drift (same
+    /// model), and with --eval how each side's top-k search results differ (across models too).
+    Diff {
+        a: String,
+        #[arg(default_value = "HEAD")]
+        b: String,
+        /// Eval set (a name from `qvr eval list`, or a JSON file) to compare search results with.
+        #[arg(long)]
+        eval: Option<String>,
+        /// Results compared per query (default: the eval set's k).
+        #[arg(short, long, requires = "eval")]
+        k: Option<usize>,
+        /// List at most N most-moved chunks and most-changed queries.
+        #[arg(long, default_value_t = 10)]
+        top: usize,
+        /// Print the report as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Write a revision's vectors to a .npy file plus an ids file (same order).
     Export {
         #[arg(default_value = "HEAD")]
@@ -490,6 +509,36 @@ fn execute(command: Command) -> qvr_core::Result<()> {
                 eprintln!("skipped {id} {}: {reason}", kind.ext());
             }
         }
+        Command::Diff {
+            a,
+            b,
+            eval,
+            k,
+            top,
+            json,
+        } => {
+            let store = open()?;
+            let (ia, ib) = (resolve(&store, &a)?, resolve(&store, &b)?);
+            let set = match eval {
+                Some(name) => {
+                    let mut set = qvr_core::eval::load(&store, &name)?;
+                    if let Some(k) = k {
+                        set.k = k;
+                    }
+                    Some(set)
+                }
+                None => None,
+            };
+            let r = qvr_core::diff(&store, ia, ib, set.as_ref(), top)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&r).expect("report serializes")
+                );
+            } else {
+                print_diff(&store, &a, &b, &r)?;
+            }
+        }
         Command::Eval { action } => {
             let store = open()?;
             let spaces = branch_spaces(&store)?;
@@ -830,6 +879,70 @@ fn describe_space(s: &qvr_core::Space) -> String {
         .map_or_else(|| "(unspecified)".to_owned(), describe_model);
     let normalized = if s.normalized { ", normalized" } else { "" };
     format!("{model}, {} x {}{normalized}", s.dims, s.dtype)
+}
+
+fn print_diff(store: &Store, a: &str, b: &str, r: &qvr_core::DiffReport) -> qvr_core::Result<()> {
+    let (ca, cb) = (Commit::read(store, r.a)?, Commit::read(store, r.b)?);
+    println!("diff {a} ({}) .. {b} ({})", r.a.short(), r.b.short());
+    if r.same_space {
+        println!("space:  {}", describe_space(&ca.space.space));
+    } else {
+        println!(
+            "spaces: {} -> {}",
+            describe_space(&ca.space.space),
+            describe_space(&cb.space.space)
+        );
+    }
+    println!(
+        "chunks: {} added, {} removed, {} re-embedded, {} unchanged",
+        r.added, r.removed, r.reembedded, r.unchanged
+    );
+    match &r.drift {
+        Some(d) if d.count > 0 => {
+            println!(
+                "drift (1 - cos) of the {} re-embedded: mean {:.4}  p50 {:.4}  p95 {:.4}  max {:.4}",
+                d.count, d.mean, d.p50, d.p95, d.max
+            );
+            println!("most moved:");
+            for m in &d.most_moved {
+                println!("  {:.4}  {}", m.distance, m.chunk_id);
+            }
+        }
+        Some(_) => println!("drift:  none (no chunk was re-embedded)"),
+        None if r.eval.is_none() => {
+            println!("drift:  not comparable across spaces; compare search results with --eval")
+        }
+        None => println!("drift:  not comparable across spaces"),
+    }
+    if let Some(e) = &r.eval {
+        println!(
+            "eval {} ({} queries, k={}): jaccard@k {:.3}  recall@k {:.3}",
+            e.name, e.queries, e.k, e.jaccard, e.recall
+        );
+        if e.most_changed.is_empty() {
+            println!("every query finds the same top-{}", e.k);
+        } else {
+            println!("most changed queries:");
+        }
+        for q in &e.most_changed {
+            let text = q.text.as_deref().map_or_else(String::new, |t| {
+                let short: String = t.chars().take(60).collect();
+                let more = if short.len() < t.len() { "..." } else { "" };
+                format!("  {:?}", short + more)
+            });
+            println!(
+                "  {}  jaccard {:.3}  recall {:.3}{text}",
+                q.id, q.jaccard, q.recall
+            );
+            if !q.entered.is_empty() {
+                println!("    + {}", q.entered.join(" "));
+            }
+            if !q.left.is_empty() {
+                println!("    - {}", q.left.join(" "));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Space fingerprint → (that space, the branches whose tip commit is in it).

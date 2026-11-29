@@ -93,6 +93,18 @@ class Repo:
         k: int = 10,
         force: bool = False,
     ) -> None: ...
+    def diff(
+        self,
+        a: str,
+        b: str,
+        *,
+        eval: str | None = None,
+        queries: list[tuple[str, np.ndarray]] | None = None,
+        query_ids: list[str] | None = None,
+        texts: list[str | None] | None = None,
+        k: int | None = None,
+        top: int = 10,
+    ) -> dict: ...
     def evals(self) -> list[str]: ...
     def eval_load(self, name: str) -> dict: ...
     def gc(self, dry_run: bool) -> dict: ...

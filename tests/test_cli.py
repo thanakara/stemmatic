@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from qvr._qvr import run_cli
 
@@ -67,6 +68,48 @@ def test_eval_add_and_list(tmp_path: Path) -> None:
     bad = qvr(tmp_path, "eval", "add", "bad", "bad.json")
     assert bad.returncode == 1
     assert "2 vectors for 1 queries" in bad.stderr
+
+
+def test_diff_report_and_json(tmp_path: Path) -> None:
+    x = np.eye(4, dtype=np.float32)
+    np.save(tmp_path / "emb.npy", x)
+    (tmp_path / "emb.ids.txt").write_text("a\nb\nc\nd\n")
+    assert qvr(tmp_path, "init").returncode == 0
+    assert qvr(tmp_path, "add", "emb.npy", "--model", "m", "--normalized").returncode == 0
+    assert qvr(tmp_path, "commit", "-m", "one").returncode == 0
+    np.save(tmp_path / "redo.npy", np.array([[0.6, 0.8, 0, 0]], dtype=np.float32))
+    (tmp_path / "redo.ids.txt").write_text("a\n")
+    assert qvr(tmp_path, "add", "redo.npy", "--model", "m", "--normalized").returncode == 0
+    assert qvr(tmp_path, "commit", "-m", "two").returncode == 0
+
+    out = qvr(tmp_path, "diff", "HEAD~1")
+    assert out.returncode == 0, out.stderr
+    assert "chunks: 0 added, 0 removed, 1 re-embedded, 3 unchanged" in out.stdout
+    assert "0.4000  a" in out.stdout  # 1 - cos = 1 - 0.6
+
+    fp = json.loads(qvr(tmp_path, "diff", "HEAD~1", "--json").stdout)
+    assert fp["reembedded"] == 1
+    assert fp["drift"]["most_moved"] == [{"chunk_id": "a", "distance": pytest.approx(0.4)}]
+    assert fp["eval"] is None
+
+    commit = next(
+        line.split()[-1]
+        for line in qvr(tmp_path, "show").stdout.splitlines()
+        if line.startswith("Fingerprint:")
+    )
+    # On A the query's nearest is b (0.8); after the re-embed, a matches it exactly.
+    queries = {"queries": [{"id": "q", "text": "find a"}], "vectors": {commit: [[0.6, 0.8, 0, 0]]}}
+    (tmp_path / "q.json").write_text(json.dumps(queries))
+    assert qvr(tmp_path, "eval", "add", "faq", "q.json").returncode == 0
+    out = qvr(tmp_path, "diff", "HEAD~1", "--eval", "faq", "-k", "1").stdout
+    assert "eval faq (1 queries, k=1): jaccard@k 0.000  recall@k 0.000" in out
+    assert '  q  jaccard 0.000  recall 0.000  "find a"' in out
+    assert "    + a\n    - b" in out
+    at_k2 = qvr(tmp_path, "diff", "HEAD~1", "--eval", "faq", "-k", "2").stdout
+    assert "every query finds the same top-2" in at_k2
+
+    bad = qvr(tmp_path, "diff", "HEAD~1", "-k", "3")
+    assert bad.returncode == 2, "-k needs --eval"
 
 
 def test_exit_codes() -> None:

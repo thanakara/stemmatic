@@ -15,6 +15,7 @@
 use std::collections::HashSet;
 
 use rayon::prelude::*;
+use serde::Serialize;
 
 use crate::error::Result;
 use crate::eval::EvalSet;
@@ -22,7 +23,7 @@ use crate::id::ObjectId;
 use crate::search::{CommitView, Hit, dot};
 use crate::store::Store;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DiffReport {
     pub a: ObjectId,
     pub b: ObjectId,
@@ -42,7 +43,7 @@ pub struct DiffReport {
 }
 
 /// Cosine distance (`1 - cos`) of the re-embedded chunks; all zero when there are none.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Drift {
     pub count: usize,
     pub mean: f64,
@@ -53,14 +54,14 @@ pub struct Drift {
     pub most_moved: Vec<Moved>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Moved {
     pub chunk_id: String,
     pub distance: f32,
 }
 
 /// How each side's top-k results compare for the eval set's queries.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct EvalReport {
     pub name: String,
     pub k: usize,
@@ -73,7 +74,7 @@ pub struct EvalReport {
     pub most_changed: Vec<QueryChange>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct QueryChange {
     pub id: String,
     pub text: Option<String>,

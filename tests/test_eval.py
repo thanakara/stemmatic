@@ -63,8 +63,8 @@ def test_bad_input(repo: qvr.Repo) -> None:
         repo.eval_save("e", ids, {"BAAI/bge-m3": q})
     with pytest.raises(qvr.InvalidInputError, match="has 8 dims"):
         repo.eval_save("e", ids, {"model/b": q})
-    with pytest.raises(qvr.InvalidInputError, match="already given"):
-        repo.eval_save("e", ids, {"main": q, "HEAD": q})
+    with pytest.raises(qvr.InvalidInputError, match="already given, with different vectors"):
+        repo.eval_save("e", ids, {"main": q, "HEAD": q + 1})
     with pytest.raises(qvr.InvalidInputError, match="1 vectors for 2 queries"):
         repo.eval_save("e", ids, {"main": q[:1]})
     with pytest.raises(qvr.InvalidInputError, match="duplicate query id"):

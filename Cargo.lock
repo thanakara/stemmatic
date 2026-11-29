@@ -2186,6 +2186,7 @@ dependencies = [
  "indicatif",
  "qvr-core",
  "qvr-hf",
+ "serde_json",
  "tempfile",
  "tracing-subscriber",
 ]
