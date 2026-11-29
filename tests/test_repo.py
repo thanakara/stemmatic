@@ -165,3 +165,33 @@ def test_gc_removes_only_unreachable_objects(repo: qvr.Repo) -> None:
     assert real.skipped == []
     assert repo.gc().objects == []
     assert len(repo.vectors(first)[0]) == 10
+
+
+def test_show_chunk_and_history(repo: qvr.Repo) -> None:
+    x = embeddings(3)
+    repo.add(["a", "b", "c"], x, model="m", normalized=True, texts=["A", "B", "C"])
+    first = repo.commit("first", chunker_fp="fp-1")
+    repo.add(["b"], embeddings(1, seed=5), model="m", normalized=True, texts=["B"])
+    repo.add(["c"], x[2:3], model="m", normalized=True, texts=["C2"])  # same vector
+    second = repo.commit("second")
+
+    info = repo.show()
+    assert (info.id, info.parents, info.rows) == (second, [first], 3)
+    assert repo.show("HEAD~1").chunker_fp == "fp-1"
+    assert info.fingerprint == repo.log()[0].fingerprint
+    assert len(info.fingerprint) == 64
+
+    a = repo.chunk("a", first)
+    assert a is not None
+    assert a.commit == first
+    assert a.text is None
+    np.testing.assert_array_equal(a.vector, x[0])
+    assert repo.chunk("zzz") is None
+
+    def kinds(chunk_id: str) -> list[tuple[str, str, bool, bool]]:
+        h = repo.chunk_history(chunk_id)
+        return [(c.commit, c.kind, c.vector_changed, c.text_changed) for c in h]
+
+    assert kinds("a") == [(first, "added", False, False)]
+    assert kinds("b") == [(second, "modified", True, False), (first, "added", False, False)]
+    assert kinds("c") == [(second, "modified", False, True), (first, "added", False, False)]

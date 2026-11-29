@@ -74,6 +74,21 @@ enum Command {
         #[arg(short = 'n', long)]
         max_count: Option<usize>,
     },
+    /// Show a commit, or a chunk's record and lineage. TARGET is tried as a revision first,
+    /// then as a chunk id.
+    Show {
+        #[arg(default_value = "HEAD")]
+        target: String,
+        /// Revision to look the chunk up in (implies a chunk id).
+        #[arg(long)]
+        at: Option<String>,
+        /// Also list the commits where the chunk changed (implies a chunk id).
+        #[arg(long)]
+        history: bool,
+        /// TARGET is a chunk id, even if it also names a revision.
+        #[arg(long)]
+        chunk: bool,
+    },
     /// Write a revision's vectors to a .npy file plus an ids file (same order).
     Export {
         #[arg(default_value = "HEAD")]
@@ -544,6 +559,57 @@ fn execute(command: Command) -> qvr_core::Result<()> {
                 print_commit(&id.to_hex(), &id.short(), &c, oneline);
             }
         }
+        Command::Show {
+            target,
+            at,
+            history,
+            chunk,
+        } => {
+            let store = open()?;
+            let explicit = chunk || history || at.is_some();
+            if !explicit {
+                match resolve(&store, &target) {
+                    Ok(id) => {
+                        show_commit(&id, &Commit::read(&store, id)?);
+                        return Ok(());
+                    }
+                    Err(Error::UnknownRevision(_)) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            let rev = at.unwrap_or_else(|| "HEAD".into());
+            let id = resolve(&store, &rev)?;
+            let record = Commit::read(&store, id)?.lookup(&store, &target)?;
+            match &record {
+                Some(r) => show_record(&store, r, &id, &rev)?,
+                None if history => println!("chunk {target}: not in {} ({rev})", id.short()),
+                None if explicit => {
+                    return Err(Error::UnknownChunk {
+                        chunk_id: target,
+                        rev,
+                    });
+                }
+                None => {
+                    return Err(Error::InvalidInput(format!(
+                        "{target:?} is neither a revision nor a chunk id in HEAD"
+                    )));
+                }
+            }
+            if history {
+                println!();
+                println!("History (newest first):");
+                for change in qvr_core::chunk_history(&store, &target, id)? {
+                    let c = Commit::read(&store, change.commit)?;
+                    let first = c.message.lines().next().unwrap_or_default();
+                    println!(
+                        "  {} {}  {:<24} {first}",
+                        change.commit.short(),
+                        c.created_at,
+                        describe_change(change.kind)
+                    );
+                }
+            }
+        }
         Command::Export {
             revision,
             output,
@@ -564,13 +630,35 @@ fn execute(command: Command) -> qvr_core::Result<()> {
     Ok(())
 }
 
-fn print_commit(hex: &str, short: &str, c: &Commit, oneline: bool) {
-    let first = c.message.lines().next().unwrap_or_default();
-    if oneline {
-        println!("{short} {first} ({} rows)", c.stats.count);
-        return;
+fn show_commit(id: &qvr_core::ObjectId, c: &Commit) {
+    let parents: Vec<String> = c.parents.iter().map(|p| p.short()).collect();
+    let parents = if parents.is_empty() {
+        "(none: root commit)".to_owned()
+    } else {
+        parents.join(" ")
+    };
+    println!("commit {id}");
+    println!("Parents:     {parents}");
+    println!("Date:        {}", c.created_at);
+    println!("Space:       {}", describe_space(&c.space.space));
+    println!("Fingerprint: {}", c.space.fingerprint);
+    if let Some(ch) = &c.chunker {
+        println!("Chunker:     {}", ch.fingerprint);
     }
-    let s = &c.space.space;
+    println!("Rows:        {}", c.stats.count);
+    println!(
+        "Storage:     {} segment(s), {} shard(s)",
+        c.manifest.len(),
+        c.shards.len()
+    );
+    println!();
+    for line in c.message.lines() {
+        println!("    {line}");
+    }
+}
+
+/// `model@rev, dims x dtype[, normalized]`.
+fn describe_space(s: &qvr_core::Space) -> String {
     let model = s.model.as_ref().map_or_else(
         || "(unspecified)".to_owned(),
         |m| {
@@ -579,14 +667,75 @@ fn print_commit(hex: &str, short: &str, c: &Commit, oneline: bool) {
                 .map_or_else(|| m.name.clone(), |r| format!("{}@{r}", m.name))
         },
     );
+    let normalized = if s.normalized { ", normalized" } else { "" };
+    format!("{model}, {} x {}{normalized}", s.dims, s.dtype)
+}
+
+fn show_record(
+    store: &Store,
+    r: &qvr_core::Record,
+    commit: &qvr_core::ObjectId,
+    rev: &str,
+) -> qvr_core::Result<()> {
+    let v = qvr_core::record_vector(store, r)?;
+    let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    let head: Vec<String> = v.iter().take(4).map(|x| format!("{x:.4}")).collect();
+    let more = if v.len() > 4 { ", …" } else { "" };
+    let hex = |h: &Option<[u8; 32]>| {
+        h.map_or_else(
+            || "-".to_owned(),
+            |h| qvr_core::ObjectId::from_bytes(h).to_hex(),
+        )
+    };
+    println!("chunk {} in {} ({rev})", r.chunk_id, commit.short());
+    println!(
+        "Shard:       {} row {}",
+        r.location.shard.short(),
+        r.location.row
+    );
+    println!(
+        "Vector:      [{}{more}] ({} dims, norm {norm:.4})",
+        head.join(", "),
+        v.len()
+    );
+    println!("Text hash:   {}", hex(&r.text_hash));
+    println!("Source hash: {}", hex(&r.source_hash));
+    if let Some(text) = &r.text {
+        println!("Text:        {text}");
+    }
+    Ok(())
+}
+
+fn describe_change(kind: qvr_core::ChangeKind) -> String {
+    match kind {
+        qvr_core::ChangeKind::Added => "added".into(),
+        qvr_core::ChangeKind::Deleted => "deleted".into(),
+        qvr_core::ChangeKind::Modified {
+            vector,
+            text,
+            source,
+        } => [
+            (vector, "re-embedded"),
+            (text, "text changed"),
+            (source, "source changed"),
+        ]
+        .iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, what)| *what)
+        .collect::<Vec<_>>()
+        .join(", "),
+    }
+}
+
+fn print_commit(hex: &str, short: &str, c: &Commit, oneline: bool) {
+    let first = c.message.lines().next().unwrap_or_default();
+    if oneline {
+        println!("{short} {first} ({} rows)", c.stats.count);
+        return;
+    }
     println!("commit {hex}");
     println!("Date:   {}", c.created_at);
-    println!(
-        "Space:  {model}, {} x {}{}",
-        s.dims,
-        s.dtype,
-        if s.normalized { ", normalized" } else { "" }
-    );
+    println!("Space:  {}", describe_space(&c.space.space));
     println!("Rows:   {}", c.stats.count);
     println!();
     for line in c.message.lines() {

@@ -150,6 +150,7 @@ fn to_py(e: Error) -> PyErr {
             RemoteError::new_err(msg)
         }
         Error::UnknownRevision(_)
+        | Error::UnknownChunk { .. }
         | Error::AmbiguousRevision { .. }
         | Error::UnbornBranch(_)
         | Error::RevisionOutOfRange { .. } => RevisionError::new_err(msg),
@@ -215,7 +216,16 @@ fn commit_dict<'py>(
     )?;
     d.set_item("segments", c.manifest.len())?;
     d.set_item("shards", c.shards.len())?;
+    d.set_item("fingerprint", &c.space.fingerprint)?;
+    d.set_item(
+        "chunker_fp",
+        c.chunker.as_ref().map(|ch| ch.fingerprint.clone()),
+    )?;
     Ok(d)
+}
+
+fn hash_hex(h: Option<[u8; 32]>) -> Option<String> {
+    h.map(|h| qvr_core::ObjectId::from_bytes(h).to_hex())
 }
 
 fn add_options(
@@ -559,6 +569,81 @@ impl Repo {
         d.set_item("old", hex(m.old))?;
         d.set_item("new", m.new.to_hex())?;
         Ok(d)
+    }
+
+    /// The commit `revision` resolves to, as a dict.
+    fn show<'py>(&self, py: Python<'py>, revision: &str) -> PyResult<Bound<'py, PyDict>> {
+        let id = qvr_core::resolve(&self.store, revision).map_err(to_py)?;
+        let c = Commit::read(&self.store, id).map_err(to_py)?;
+        commit_dict(py, id, &c)
+    }
+
+    /// `chunk_id`'s record and vector in `revision`, or None if it isn't there.
+    fn chunk<'py>(
+        &self,
+        py: Python<'py>,
+        chunk_id: &str,
+        revision: &str,
+    ) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let store = &self.store;
+        let id = qvr_core::resolve(store, revision).map_err(to_py)?;
+        let found = py
+            .detach(|| {
+                let commit = Commit::read(store, id)?;
+                commit
+                    .lookup(store, chunk_id)?
+                    .map(|r| qvr_core::record_vector(store, &r).map(|v| (r, v)))
+                    .transpose()
+            })
+            .map_err(to_py)?;
+        let Some((r, v)) = found else {
+            return Ok(None);
+        };
+        let d = PyDict::new(py);
+        d.set_item("id", &r.chunk_id)?;
+        d.set_item("commit", id.to_hex())?;
+        d.set_item("shard", r.location.shard.to_hex())?;
+        d.set_item("row", r.location.row)?;
+        d.set_item("text_hash", hash_hex(r.text_hash))?;
+        d.set_item("source_hash", hash_hex(r.source_hash))?;
+        d.set_item("text", r.text)?;
+        d.set_item("vector", PyArray1::from_vec(py, v))?;
+        Ok(Some(d))
+    }
+
+    /// Commits from `revision` back where `chunk_id` changed, newest first, as dicts.
+    fn chunk_history<'py>(
+        &self,
+        py: Python<'py>,
+        chunk_id: &str,
+        revision: &str,
+    ) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        let store = &self.store;
+        let start = qvr_core::resolve(store, revision).map_err(to_py)?;
+        let changes = py
+            .detach(|| qvr_core::chunk_history(store, chunk_id, start))
+            .map_err(to_py)?;
+        changes
+            .into_iter()
+            .map(|ch| {
+                let (kind, vector, text, source) = match ch.kind {
+                    qvr_core::ChangeKind::Added => ("added", false, false, false),
+                    qvr_core::ChangeKind::Deleted => ("deleted", false, false, false),
+                    qvr_core::ChangeKind::Modified {
+                        vector,
+                        text,
+                        source,
+                    } => ("modified", vector, text, source),
+                };
+                let d = PyDict::new(py);
+                d.set_item("commit", ch.commit.to_hex())?;
+                d.set_item("kind", kind)?;
+                d.set_item("vector_changed", vector)?;
+                d.set_item("text_changed", text)?;
+                d.set_item("source_changed", source)?;
+                Ok(d)
+            })
+            .collect()
     }
 
     fn gc<'py>(&self, py: Python<'py>, dry_run: bool) -> PyResult<Bound<'py, PyDict>> {

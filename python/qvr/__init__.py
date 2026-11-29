@@ -12,6 +12,8 @@ from qvr._qvr import (
 )
 from qvr._repo import (
     CheckoutResult,
+    ChunkChange,
+    ChunkInfo,
     CommitInfo,
     FetchResult,
     GcResult,
@@ -23,6 +25,8 @@ from qvr._repo import (
 
 __all__ = [
     "CheckoutResult",
+    "ChunkChange",
+    "ChunkInfo",
     "CommitInfo",
     "CorruptError",
     "FetchResult",

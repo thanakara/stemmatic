@@ -38,10 +38,38 @@ class CommitInfo:
     model_revision: str | None
     segments: int
     shards: int
+    fingerprint: str
+    """blake3 of the embedding space (model, dims, dtype, normalized)."""
+    chunker_fp: str | None
 
     @property
     def short_id(self) -> str:
         return self.id[:12]
+
+
+@dataclass(frozen=True)
+class ChunkInfo:
+    id: str
+    commit: str
+    """The commit it was looked up in."""
+    shard: str
+    row: int
+    text_hash: str | None
+    source_hash: str | None
+    text: str | None
+    """Only kept when added with `store_text=True`."""
+    vector: np.ndarray
+
+
+@dataclass(frozen=True)
+class ChunkChange:
+    commit: str
+    kind: str
+    """One of "added", "deleted" or "modified"."""
+    vector_changed: bool
+    """Re-embedded: the vector bytes differ (a new location alone doesn't count)."""
+    text_changed: bool
+    source_changed: bool
 
 
 @dataclass(frozen=True)
@@ -331,6 +359,20 @@ class Repo:
         if not ff_only:
             raise _qvr.InvalidInputError("only fast-forward merges are supported")
         return MergeResult(**self._inner.merge_ff_only(revision))
+
+    def show(self, revision: str = "HEAD") -> CommitInfo:
+        """The commit `revision` resolves to."""
+        return CommitInfo(**self._inner.show(revision))
+
+    def chunk(self, chunk_id: str, revision: str = "HEAD") -> ChunkInfo | None:
+        """`chunk_id`'s record, lineage and vector in `revision`, or None if it isn't there."""
+        d = self._inner.chunk(chunk_id, revision)
+        return None if d is None else ChunkInfo(**d)
+
+    def chunk_history(self, chunk_id: str, revision: str = "HEAD") -> list[ChunkChange]:
+        """Commits from `revision` back where `chunk_id` was added, deleted, re-embedded or had
+        its text/source change, newest first."""
+        return [ChunkChange(**d) for d in self._inner.chunk_history(chunk_id, revision)]
 
     def gc(self, *, dry_run: bool = False) -> GcResult:
         """Delete objects no branch, remote-tracking ref, HEAD or staged change can reach.

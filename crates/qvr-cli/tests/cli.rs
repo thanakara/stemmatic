@@ -276,3 +276,47 @@ fn gc_dry_run_then_delete() {
     assert!(ok(d, &["gc", "-n"]).contains("would remove 0 object(s)"));
     ok(d, &["export", "-o", "out.npy"]);
 }
+
+#[test]
+fn show_commit_and_chunk_lineage() {
+    let dir = workspace();
+    let d = dir.path();
+    ok(d, &["add", "vectors.npy", "--model", "m@r1"]);
+    ok(d, &["commit", "-m", "first", "--chunker-fp", "fp-1"]);
+    ok(d, &["rm", "a"]);
+    ok(d, &["commit", "-m", "drop a"]);
+
+    let c = ok(d, &["show"]);
+    assert!(c.starts_with("commit ") && c.contains("    drop a"), "{c}");
+    assert!(
+        c.contains("Space:       m@r1, 4 x f32") && c.contains("Rows:        2"),
+        "{c}"
+    );
+    let root = ok(d, &["show", "HEAD~1"]);
+    assert!(root.contains("(none: root commit)") && root.contains("Chunker:     fp-1"));
+
+    // ids c, a, b hold rows 0..3 of arange(12) * 0.5.
+    let b = ok(d, &["show", "b"]);
+    assert!(b.contains("chunk b in ") && b.contains("row 2"), "{b}");
+    assert!(
+        b.contains("[4.0000, 4.5000, 5.0000, 5.5000] (4 dims"),
+        "{b}"
+    );
+
+    let a = ok(d, &["show", "a", "--history"]);
+    assert!(a.contains("chunk a: not in"), "{a}");
+    let lines: Vec<&str> = a.lines().filter(|l| l.starts_with("  ")).collect();
+    assert_eq!(lines.len(), 2, "{a}");
+    assert!(
+        lines[0].contains("deleted") && lines[0].ends_with("drop a"),
+        "{a}"
+    );
+    assert!(
+        lines[1].contains("added") && lines[1].ends_with("first"),
+        "{a}"
+    );
+    assert!(ok(d, &["show", "a", "--at", "HEAD~1"]).contains("row 1"));
+
+    assert!(fails(d, &["show", "nope"], 1).contains("neither a revision nor a chunk id"));
+    assert!(fails(d, &["show", "a", "--chunk"], 1).contains("no chunk \"a\" in HEAD"));
+}

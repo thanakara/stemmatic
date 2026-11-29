@@ -18,6 +18,7 @@ mod refs;
 pub mod remote;
 pub mod rev;
 pub mod shard;
+mod show;
 mod store;
 pub mod table;
 
@@ -45,6 +46,7 @@ pub use remote::{
 };
 pub use rev::{log, resolve};
 pub use shard::Shard;
+pub use show::{ChangeKind, ChunkChange, chunk_history, record_vector};
 pub use store::{DIR, Store};
 
 /// On-disk format version written by this crate.

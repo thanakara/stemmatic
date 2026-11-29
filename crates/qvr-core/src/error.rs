@@ -76,6 +76,8 @@ pub enum Error {
         wanted: usize,
         available: usize,
     },
+    #[error("no chunk {chunk_id:?} in {rev}")]
+    UnknownChunk { chunk_id: String, rev: String },
     #[error("nothing to commit (no staged changes)")]
     NothingToCommit,
     #[error("HEAD is detached; check out a branch to commit")]
