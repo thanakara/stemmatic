@@ -14,6 +14,9 @@ dist/
 /bench-data/
 .qvr/
 
+# Local notes and diagrams
+/assets.local/
+
 # OS / editors
 .DS_Store
 Thumbs.db
