@@ -3,7 +3,7 @@
 //!
 //! `hf://buckets/<owner>/<bucket>[/<prefix>]` maps to the bucket API of `hf-hub` (Xet-backed,
 //! chunk-deduplicated); anything else is a local directory. The token comes from `HF_TOKEN`
-//! or `~/.cache/huggingface/token` (`hf auth login`).
+//! or `~/.cache/huggingface/token` (`hf auth login`), also where `HOME` isn't set (Windows).
 
 use std::collections::HashSet;
 use std::fmt;
@@ -85,7 +85,11 @@ impl HfRemote {
         })?;
         let client = {
             let _guard = rt.enter();
-            HFClient::new().map_err(|e| remote_err(&url, e))?
+            let mut builder = HFClient::builder();
+            if let Some(token) = fallback_token(|k| std::env::var(k).ok(), std::env::home_dir()) {
+                builder = builder.token(token);
+            }
+            builder.build().map_err(|e| remote_err(&url, e))?
         };
         let bucket = client.bucket(url.owner.clone(), url.bucket.clone());
         Ok(Self { url, bucket, rt })
@@ -169,6 +173,30 @@ impl HfRemote {
         }
         Ok(n)
     }
+}
+
+/// The `hf auth login` token, when hf-hub would miss it. hf-hub 1.0 finds `~/.cache/huggingface`
+/// through `$HOME` only, which Windows shells and Python processes don't set (it then looks
+/// under `/tmp`). With no other token source set, read the token from the real home directory.
+fn fallback_token(var: impl Fn(&str) -> Option<String>, home: Option<PathBuf>) -> Option<String> {
+    let sources = [
+        "HF_HUB_DISABLE_IMPLICIT_TOKEN",
+        "HF_TOKEN",
+        "HF_TOKEN_PATH",
+        "HF_HOME",
+        "XDG_CACHE_HOME",
+        "HOME",
+    ];
+    if sources
+        .iter()
+        .any(|k| var(k).is_some_and(|v| !v.is_empty()))
+    {
+        return None;
+    }
+    let path = home?.join(".cache").join("huggingface").join("token");
+    let token = std::fs::read_to_string(path).ok()?;
+    let token = token.trim();
+    (!token.is_empty()).then(|| token.to_owned())
 }
 
 fn remote_err(url: &HfUrl, e: HFError) -> Error {
@@ -460,6 +488,35 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn token_falls_back_to_the_real_home_only_when_hf_hub_would_miss_it() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".cache").join("huggingface");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("token"), "hf_abc\r\n").unwrap();
+        let home = Some(home.path().to_path_buf());
+        let unset = |_: &str| None;
+
+        assert_eq!(
+            fallback_token(unset, home.clone()).as_deref(),
+            Some("hf_abc")
+        );
+        for set in [
+            "HOME",
+            "HF_HOME",
+            "HF_TOKEN",
+            "HF_HUB_DISABLE_IMPLICIT_TOKEN",
+        ] {
+            let var = |k: &str| (k == set).then(|| "x".to_owned());
+            assert_eq!(fallback_token(var, home.clone()), None, "{set}");
+        }
+        let empty_home = |k: &str| (k == "HOME").then(String::new);
+        assert!(fallback_token(empty_home, home.clone()).is_some());
+        assert_eq!(fallback_token(unset, None), None);
+        let no_file = tempfile::tempdir().unwrap();
+        assert_eq!(fallback_token(unset, Some(no_file.path().into())), None);
     }
 
     #[test]
