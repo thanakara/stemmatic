@@ -112,6 +112,43 @@ def test_diff_report_and_json(tmp_path: Path) -> None:
     assert bad.returncode == 2, "-k needs --eval"
 
 
+def test_promote_push_pull_and_push_delete(tmp_path: Path) -> None:
+    a, b = tmp_path / "a", tmp_path / "b"
+    for repo in (a, b):
+        repo.mkdir()
+        assert qvr(repo, "init").returncode == 0
+        assert qvr(repo, "remote", "add", "origin", str(tmp_path / "origin")).returncode == 0
+    np.save(a / "small.npy", np.eye(3, dtype=np.float32))
+    np.save(a / "large.npy", np.ones((3, 5), dtype=np.float32))
+    for stem in ("small", "large"):
+        (a / f"{stem}.ids.txt").write_text("a\nb\nc\n")
+    assert qvr(a, "add", "small.npy", "--model", "small").returncode == 0
+    assert qvr(a, "commit", "-m", "small").returncode == 0
+    assert qvr(a, "push").returncode == 0
+    assert qvr(b, "pull").returncode == 0
+
+    assert qvr(a, "checkout", "--orphan", "model/large").returncode == 0
+    assert qvr(a, "add", "large.npy", "--model", "large").returncode == 0
+    assert qvr(a, "commit", "-m", "large").returncode == 0
+    assert qvr(a, "push", "origin", "model/large").returncode == 0
+    assert qvr(a, "checkout", "main").returncode == 0
+
+    out = qvr(a, "promote", "model/large")
+    assert out.returncode == 0, out.stderr
+    assert "(promoted model/large; now large)" in out.stdout
+    assert "already has model/large's vectors" in qvr(a, "promote", "model/large").stdout
+    assert qvr(a, "push").returncode == 0  # no -f
+    out = qvr(b, "pull")
+    assert "(fast-forward;" in out.stdout
+    assert "main: model changed small -> large" in out.stdout
+
+    assert qvr(a, "branch", "-d", "model/large").returncode == 0
+    out = qvr(a, "push", "--delete", "origin", "model/large")
+    assert out.returncode == 0, out.stderr
+    assert "origin/model/large: deleted (was " in out.stdout
+    assert qvr(a, "push", "--delete").returncode == 2, "--delete needs a branch"
+
+
 def test_exit_codes() -> None:
     assert run_cli(["qvr", "--version"]) == 0
     assert run_cli(["qvr", "no-such-command"]) == 2

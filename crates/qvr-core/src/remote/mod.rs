@@ -13,7 +13,7 @@ use std::io;
 use std::path::Path;
 
 pub use local::LocalRemote;
-pub use sync::{FetchReport, PullReport, PushReport, fetch, is_ancestor, pull, push};
+pub use sync::{FetchReport, PullReport, PushReport, fetch, is_ancestor, pull, push, push_delete};
 
 use crate::commit::Commit;
 use crate::error::{Error, IoContext, Result};
@@ -54,6 +54,8 @@ pub trait Remote: Send + Sync {
     ) -> Result<()>;
     /// Point `branch` at `id`; also write `HEAD` (to `branch`) when `set_head` and none exists.
     fn put_ref(&self, branch: &str, id: ObjectId, set_head: bool) -> Result<()>;
+    /// Delete `branch` (a missing one is fine). Its objects stay on the remote.
+    fn delete_ref(&self, branch: &str) -> Result<()>;
     /// Download `objects` into `store`, verifying each against its id.
     fn get_objects(
         &self,

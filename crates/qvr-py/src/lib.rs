@@ -708,6 +708,37 @@ impl Repo {
         Ok(d)
     }
 
+    /// Switch the current branch to `revision`'s vectors with one new commit; returns a dict.
+    #[pyo3(signature = (revision, message=None))]
+    fn promote<'py>(
+        &self,
+        py: Python<'py>,
+        revision: &str,
+        message: Option<String>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let opts = qvr_core::PromoteOptions {
+            message,
+            ..Default::default()
+        };
+        let p = qvr_core::promote(&self.store, revision, &opts).map_err(to_py)?;
+        let d = PyDict::new(py);
+        d.set_item("branch", p.branch)?;
+        d.set_item("old", hex(p.old))?;
+        d.set_item("new", p.new.to_hex())?;
+        d.set_item("fast_forward", p.fast_forward)?;
+        Ok(d)
+    }
+
+    /// Delete `branch` on `remote` and its tracking ref; returns the commit it pointed to.
+    fn push_delete(&self, py: Python<'_>, remote: &str, branch: &str) -> PyResult<String> {
+        let store = &self.store;
+        let target = connect(store, remote)?;
+        let old = py
+            .detach(|| qvr_core::push_delete(store, remote, &*target, branch))
+            .map_err(to_py)?;
+        Ok(old.to_hex())
+    }
+
     fn merge_ff_only<'py>(&self, py: Python<'py>, revision: &str) -> PyResult<Bound<'py, PyDict>> {
         let m = qvr_core::merge_ff_only(&self.store, revision).map_err(to_py)?;
         let d = PyDict::new(py);

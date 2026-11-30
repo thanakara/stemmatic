@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::io::ErrorKind;
+use std::path::Path;
 
 use crate::error::{Error, IoContext, Result};
 use crate::id::ObjectId;
@@ -73,12 +74,38 @@ impl Store {
         self.write_atomic(&path, format!("{id}\n").as_bytes())
     }
 
+    /// Forget `<remote>/<branch>`, e.g. after the branch was deleted on the remote.
+    pub fn delete_remote_ref(&self, remote: &str, branch: &str) -> Result<()> {
+        validate_remote(remote)?;
+        validate_branch(branch)?;
+        remove_ref_file(&self.root().join("refs/remotes").join(remote), branch)
+    }
+
     /// Point `branch` at `id`, atomically.
     pub fn write_ref(&self, branch: &str, id: ObjectId) -> Result<()> {
         validate_branch(branch)?;
         let path = self.root().join("refs/heads").join(branch);
         self.write_atomic(&path, format!("{id}\n").as_bytes())
     }
+}
+
+/// Delete ref `name` below `dir` (missing is fine), then the directories a nested name leaves
+/// empty (`model/a` → `model/`).
+pub(crate) fn remove_ref_file(dir: &Path, name: &str) -> Result<()> {
+    let path = dir.join(name);
+    match fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(e).at(&path),
+    }
+    let mut parent = path.parent();
+    while let Some(d) = parent.filter(|d| *d != dir) {
+        if fs::remove_dir(d).is_err() {
+            break;
+        }
+        parent = d.parent();
+    }
+    Ok(())
 }
 
 /// A remote name is a single branch-name component (no `/`).

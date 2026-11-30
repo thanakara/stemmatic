@@ -42,6 +42,9 @@ impl Remote for Timed<'_> {
     fn put_ref(&self, b: &str, id: ObjectId, h: bool) -> qvr_core::Result<()> {
         timed("put_ref", || self.0.put_ref(b, id, h))
     }
+    fn delete_ref(&self, b: &str) -> qvr_core::Result<()> {
+        timed("delete_ref", || self.0.delete_ref(b))
+    }
     fn get_objects(
         &self,
         s: &Store,

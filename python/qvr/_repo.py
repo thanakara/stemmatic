@@ -217,6 +217,19 @@ class MergeResult:
 
 
 @dataclass(frozen=True)
+class PromoteResult:
+    branch: str
+    old: str | None
+    new: str
+    fast_forward: bool
+    """The branch moved to the revision itself (same lineage); no commit was written."""
+
+    @property
+    def up_to_date(self) -> bool:
+        return self.old == self.new
+
+
+@dataclass(frozen=True)
 class GcResult:
     objects: list[tuple[str, str, int]]
     """Unreachable objects as (id, kind, bytes); kind is "arrow" or "json"."""
@@ -436,6 +449,13 @@ class Repo:
         )
         return result
 
+    def push_delete(self, branch: str, remote: str = "origin") -> str:
+        """Delete `branch` on `remote` (`push --delete`) and its tracking ref; returns the
+        commit it pointed to. Its objects stay on the remote."""
+        old = self._inner.push_delete(remote, branch)
+        logger.info("deleted %s/%s (was %s)", remote, branch, old[:12])
+        return old
+
     def fetch(self, remote: str = "origin", *, progress: bool = True) -> FetchResult:
         """Download everything on `remote`'s branches and update `<remote>/<branch>`."""
         return _fetch_result(self._inner.fetch(remote, _Tqdm() if progress else None))
@@ -483,6 +503,19 @@ class Repo:
         if not ff_only:
             raise _qvr.InvalidInputError("only fast-forward merges are supported")
         return MergeResult(**self._inner.merge_ff_only(revision))
+
+    def promote(self, revision: str, *, message: str | None = None) -> PromoteResult:
+        """Switch the current branch to `revision`'s vectors, e.g. `repo.promote("model/b")`
+        on `main` once model b won the comparison.
+
+        Writes one commit with `revision`'s content and the branch tip plus `revision` as
+        parents. Nothing is mixed: the branch then holds exactly `revision`'s vectors. Its
+        history is kept, so it pushes, and other clones pull it, as a fast-forward. Promoting a
+        revision already in the branch's history (e.g. `"main~1"`) rolls a promotion back.
+        """
+        result = PromoteResult(**self._inner.promote(revision, message=message))
+        logger.info("promoted %s onto %s: %s", revision, result.branch, result.new[:12])
+        return result
 
     def status(self) -> Status:
         """The current branch, staged changes, and how it compares with each remote."""

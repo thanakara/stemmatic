@@ -31,8 +31,8 @@ pub use add::{
     sibling_ids,
 };
 pub use branch::{
-    Checkout, Merge, branches, checkout, checkout_orphan, create_branch, current_branch,
-    delete_branch, merge_ff_only,
+    Checkout, Merge, Promote, PromoteOptions, branches, checkout, checkout_orphan, create_branch,
+    current_branch, delete_branch, merge_ff_only, promote,
 };
 pub use commit::{Chunker, Commit, CommitOptions, commit};
 pub use diff::{DiffReport, Drift, EvalReport, Moved, QueryChange, diff};
@@ -49,7 +49,7 @@ pub use read::{Vectors, export, vectors};
 pub use refs::Head;
 pub use remote::{
     FetchReport, LocalRemote, NoProgress, ObjectRef, Progress, PullReport, PushReport, Remote,
-    fetch, is_ancestor, pull, push, reachable,
+    fetch, is_ancestor, pull, push, push_delete, reachable,
 };
 pub use rev::{log, resolve};
 pub use search::{CommitView, Hit, dot};

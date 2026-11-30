@@ -110,6 +110,25 @@ pub fn push(
     Ok(report)
 }
 
+/// Delete `branch` on `remote` (named `name`) and its tracking ref `<name>/<branch>`; returns the
+/// commit it pointed to. Objects stay on the remote. Other clones keep their tracking ref until
+/// they delete it themselves (fetch doesn't prune).
+#[tracing::instrument(level = "debug", skip(store, remote))]
+pub fn push_delete(
+    store: &Store,
+    name: &str,
+    remote: &dyn Remote,
+    branch: &str,
+) -> Result<ObjectId> {
+    let old = remote.read_ref(branch)?.ok_or_else(|| Error::Remote {
+        remote: name.to_owned(),
+        message: format!("no branch {branch:?} on the remote"),
+    })?;
+    remote.delete_ref(branch)?;
+    store.delete_remote_ref(name, branch)?;
+    Ok(old)
+}
+
 /// Download everything reachable from the remote's branches and update `refs/remotes/<name>/*`.
 ///
 /// Holds the writer lock: downloaded objects stay unreferenced until the tracking refs move at

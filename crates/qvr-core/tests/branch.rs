@@ -1,7 +1,8 @@
 use arrow_buffer::ScalarBuffer;
 use qvr_core::{
-    AddOptions, CommitOptions, Error, Head, Model, ObjectId, Store, add, branches, checkout,
-    checkout_orphan, commit, create_branch, current_branch, delete_branch, merge_ff_only, resolve,
+    AddOptions, Commit, CommitOptions, Error, Head, Model, ObjectId, PromoteOptions, Store, add,
+    branches, checkout, checkout_orphan, commit, create_branch, current_branch, delete_branch, log,
+    merge_ff_only, promote, resolve,
 };
 
 fn tmp_store() -> (tempfile::TempDir, Store) {
@@ -123,6 +124,107 @@ fn merge_fast_forward_only() {
     commit_one(&store, "d", 4);
     let err = merge_ff_only(&store, "main").unwrap_err();
     assert!(matches!(err, Error::NotFastForward { .. }), "{err:?}");
+}
+
+/// Commit `ids` as 3-d vectors of model "b" on the current (orphan) branch at time `t`.
+fn commit_model_b(store: &Store, ids: &[&str], t: u64) -> ObjectId {
+    let opts = AddOptions {
+        model: Some(Model {
+            name: "b".into(),
+            revision: None,
+        }),
+        ..AddOptions::default()
+    };
+    let values: ScalarBuffer<f32> = (0..ids.len() * 3)
+        .map(|i| i as f32)
+        .collect::<Vec<_>>()
+        .into();
+    add(store, ids, values, 3, &opts).unwrap();
+    let opts = CommitOptions {
+        message: format!("b{t}"),
+        created_at: Some(t),
+        ..CommitOptions::default()
+    };
+    commit(store, &opts).unwrap()
+}
+
+fn at(t: u64) -> PromoteOptions {
+    PromoteOptions {
+        created_at: Some(t),
+        ..PromoteOptions::default()
+    }
+}
+
+#[test]
+fn promote_switches_main_to_another_models_vectors_and_keeps_history() {
+    let (_dir, store) = tmp_store();
+    let c1 = commit_one(&store, "a", 1);
+    let c2 = commit_one(&store, "b", 2);
+    checkout_orphan(&store, "model/b", false).unwrap();
+    let b1 = commit_model_b(&store, &["x", "y"], 3);
+    checkout(&store, "main", false, false).unwrap();
+
+    let p = promote(&store, "model/b", &at(4)).unwrap();
+    assert!(!p.fast_forward && !p.up_to_date());
+    assert_eq!((p.branch.as_str(), p.old), ("main", Some(c2)));
+    let (pc, bc) = (
+        Commit::read(&store, p.new).unwrap(),
+        Commit::read(&store, b1).unwrap(),
+    );
+    // Exactly model b's content, with main's tip and model/b as parents.
+    assert_eq!(pc.parents, vec![c2, b1]);
+    assert_eq!((&pc.manifest, &pc.shards), (&bc.manifest, &bc.shards));
+    assert_eq!((&pc.space, pc.stats.count), (&bc.space, 2));
+    assert_eq!(pc.message, "promote model/b (2-d vectors -> b)");
+    // First-parent history still shows main's own commits.
+    let ids: Vec<ObjectId> = log(&store, p.new).map(|c| c.unwrap().0).collect();
+    assert_eq!(ids, vec![p.new, c2, c1]);
+    assert_eq!(resolve(&store, "main~1").unwrap(), c2);
+
+    // Promoting the same content again is a no-op.
+    assert!(promote(&store, "model/b", &at(5)).unwrap().up_to_date());
+    // model/b's commits stay reachable through the promote commit.
+    delete_branch(&store, "model/b", false).unwrap();
+
+    // Promoting an ancestor rolls back, with one parent (it's already in the history).
+    let r = promote(&store, "main~1", &at(6)).unwrap();
+    let rc = Commit::read(&store, r.new).unwrap();
+    assert_eq!(rc.parents, vec![p.new]);
+    assert_eq!(rc.manifest, Commit::read(&store, c2).unwrap().manifest);
+}
+
+#[test]
+fn promote_fast_forwards_same_lineage_and_unborn_branches() {
+    let (_dir, store) = tmp_store();
+    let c1 = commit_one(&store, "a", 1);
+    checkout(&store, "side", true, false).unwrap();
+    let c2 = commit_one(&store, "b", 2);
+    checkout(&store, "main", false, false).unwrap();
+    let p = promote(&store, "side", &at(3)).unwrap();
+    assert!(p.fast_forward);
+    assert_eq!((p.old, p.new), (Some(c1), c2));
+
+    checkout_orphan(&store, "fresh", false).unwrap();
+    let p = promote(&store, "main", &at(4)).unwrap();
+    assert!(p.fast_forward);
+    assert_eq!((p.old, store.read_ref("fresh").unwrap()), (None, Some(c2)));
+}
+
+#[test]
+fn promote_refuses_staged_changes_and_detached_head() {
+    let (_dir, store) = tmp_store();
+    let c1 = commit_one(&store, "a", 1);
+    checkout_orphan(&store, "model/b", false).unwrap();
+    commit_model_b(&store, &["x"], 2);
+    checkout(&store, "main", false, false).unwrap();
+
+    add_one(&store, "z", &AddOptions::default());
+    let err = promote(&store, "model/b", &at(3)).unwrap_err();
+    assert!(matches!(err, Error::IndexNotEmpty), "{err:?}");
+    checkout(&store, &c1.to_hex(), false, true).unwrap();
+    let err = promote(&store, "model/b", &at(3)).unwrap_err();
+    assert!(matches!(err, Error::DetachedHead), "{err:?}");
+    assert_eq!(store.read_ref("main").unwrap(), Some(c1));
 }
 
 #[test]

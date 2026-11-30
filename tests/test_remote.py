@@ -100,3 +100,39 @@ def test_non_fast_forward_and_diverged(pair: tuple[qvr.Repo, qvr.Repo]) -> None:
         b.pull(progress=False)
     with pytest.raises(qvr.RemoteError, match="unknown remote"):
         a.push("nope", progress=False)
+
+
+def test_promote_another_model_then_push_pull_and_delete(
+    pair: tuple[qvr.Repo, qvr.Repo],
+) -> None:
+    a, b = pair
+    a.add(ids(50), embeddings(50, dims=8), model="small", normalized=False)
+    old = a.commit("small")
+    a.push(progress=False)
+    b.pull(progress=False)
+
+    a.checkout("model/large", orphan=True)
+    a.add(ids(50), embeddings(50, dims=32, seed=1), model="large")
+    large = a.commit("large")
+    a.push("origin", "model/large", progress=False)
+    a.checkout("main")
+
+    promoted = a.promote("model/large")
+    assert (promoted.branch, promoted.old, promoted.fast_forward) == ("main", old, False)
+    info = a.show("main")
+    assert info.parents == [old, large]
+    assert (info.model, info.dims) == ("large", 32)
+    assert info.message == "promote model/large (small -> large)"
+    assert a.promote("model/large").up_to_date
+
+    assert a.push(progress=False).old == old  # a fast-forward: no force needed
+    pulled = b.pull(progress=False)
+    assert (pulled.old, pulled.new) == (old, promoted.new)
+    np.testing.assert_array_equal(b.vectors("main")[1], a.vectors("model/large")[1])
+
+    a.delete_branch("model/large")
+    assert a.push_delete("model/large") == large
+    with pytest.raises(qvr.RevisionError):
+        a.resolve("origin/model/large")
+    with pytest.raises(qvr.RemoteError, match="no branch"):
+        a.push_delete("model/large")

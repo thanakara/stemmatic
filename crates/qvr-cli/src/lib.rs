@@ -170,6 +170,14 @@ enum Command {
         #[arg(long)]
         ff_only: bool,
     },
+    /// Switch the current branch to REVISION's vectors (e.g. a better model's branch) with one
+    /// new commit. History is kept, so the branch pushes and pulls as a fast-forward.
+    Promote {
+        revision: String,
+        /// Commit message (default: `promote REVISION (<old model> -> <new model>)`).
+        #[arg(short, long)]
+        message: Option<String>,
+    },
     /// Delete objects no branch, remote-tracking ref, HEAD or staged change can reach.
     Gc {
         /// List what would be deleted, and delete nothing.
@@ -195,6 +203,9 @@ enum Command {
         /// Overwrite the remote branch even if it isn't an ancestor of the local one.
         #[arg(short, long)]
         force: bool,
+        /// Delete BRANCH on the remote instead (its objects stay).
+        #[arg(short, long, requires = "branch", conflicts_with = "force")]
+        delete: bool,
     },
     /// Download everything on the remote's branches and update `<remote>/<branch>`.
     Fetch {
@@ -341,6 +352,14 @@ fn current_branch(store: &Store) -> qvr_core::Result<String> {
     }
 }
 
+/// A commit's model name, or its width when no model was recorded.
+fn model_name(c: &Commit) -> String {
+    match &c.space.space.model {
+        Some(m) => m.name.clone(),
+        None => format!("{}-d vectors", c.space.space.dims),
+    }
+}
+
 /// `old..new`, or `new branch at new`.
 fn moved(old: Option<qvr_core::ObjectId>, new: qvr_core::ObjectId) -> String {
     match old {
@@ -370,10 +389,16 @@ fn execute(command: Command) -> qvr_core::Result<()> {
             remote,
             branch,
             force,
+            delete,
         } => {
             let store = open()?;
             let branch = branch.map_or_else(|| current_branch(&store), Ok)?;
             let target = connect(&store, &remote)?;
+            if delete {
+                let old = qvr_core::push_delete(&store, &remote, &*target, &branch)?;
+                println!("{remote}/{branch}: deleted (was {})", old.short());
+                return Ok(());
+            }
             let r = qvr_core::push(&store, &remote, &*target, &branch, force, &Bar::new())?;
             if r.up_to_date() {
                 println!("{remote}/{branch}: up to date");
@@ -413,6 +438,37 @@ fn execute(command: Command) -> qvr_core::Result<()> {
                     moved(r.old, r.new),
                     r.fetch.objects,
                     size(r.fetch.bytes)
+                );
+                if let Some(old) = r.old {
+                    let (a, b) = (Commit::read(&store, old)?, Commit::read(&store, r.new)?);
+                    if a.space.fingerprint != b.space.fingerprint {
+                        println!(
+                            "{}: model changed {} -> {} (embed queries with the new model)",
+                            r.branch,
+                            model_name(&a),
+                            model_name(&b)
+                        );
+                    }
+                }
+            }
+        }
+        Command::Promote { revision, message } => {
+            let store = open()?;
+            let opts = qvr_core::PromoteOptions {
+                message,
+                ..Default::default()
+            };
+            let p = qvr_core::promote(&store, &revision, &opts)?;
+            if p.up_to_date() {
+                println!("{}: already has {revision}'s vectors", p.branch);
+            } else if p.fast_forward {
+                println!("{}: {} (fast-forward)", p.branch, moved(p.old, p.new));
+            } else {
+                let model = model_name(&Commit::read(&store, p.new)?);
+                println!(
+                    "{}: {} (promoted {revision}; now {model})",
+                    p.branch,
+                    moved(p.old, p.new)
                 );
             }
         }

@@ -5,10 +5,13 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
+use crate::FORMAT_VERSION;
+use crate::commit::{Commit, now_unix, rfc3339};
 use crate::error::{Error, IoContext, Result};
 use crate::id::ObjectId;
 use crate::index::Index;
-use crate::refs::{Head, validate_branch};
+use crate::object::ObjectKind;
+use crate::refs::{Head, remove_ref_file, validate_branch};
 use crate::remote::is_ancestor;
 use crate::rev::resolve;
 use crate::store::Store;
@@ -96,17 +99,7 @@ pub fn delete_branch(store: &Store, name: &str, force: bool) -> Result<ObjectId>
             return Err(Error::BranchNotMerged(name.to_owned()));
         }
     }
-    let path = store.root().join("refs/heads").join(name);
-    fs::remove_file(&path).at(&path)?;
-    // Drop now-empty parent directories of a nested name (`model/a` → `model/`).
-    let heads = store.root().join("refs/heads");
-    let mut dir = path.parent();
-    while let Some(d) = dir.filter(|d| *d != heads) {
-        if fs::remove_dir(d).is_err() {
-            break;
-        }
-        dir = d.parent();
-    }
+    remove_ref_file(&store.root().join("refs/heads"), name)?;
     Ok(id)
 }
 
@@ -228,4 +221,105 @@ pub fn merge_ff_only(store: &Store, rev: &str) -> Result<Merge> {
         }
     };
     Ok(Merge { branch, old, new })
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PromoteOptions {
+    /// Defaults to `promote <rev> (<old model> -> <new model>)`.
+    pub message: Option<String>,
+    /// Unix seconds; defaults to now. Fixed in tests for reproducible ids.
+    pub created_at: Option<u64>,
+}
+
+/// What `promote` did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Promote {
+    pub branch: String,
+    pub old: Option<ObjectId>,
+    pub new: ObjectId,
+    /// The branch moved to `rev` itself (same lineage, or unborn); no commit was written.
+    pub fast_forward: bool,
+}
+
+impl Promote {
+    pub fn up_to_date(&self) -> bool {
+        self.old == Some(self.new)
+    }
+}
+
+/// Switch the current branch to `rev`'s content (e.g. a better model's branch) without
+/// rewriting its history: one new commit with `rev`'s manifest, space and chunker, whose
+/// parents are the branch tip and `rev` (just the tip when `rev` is already in its history,
+/// which is how a promotion is rolled back). Nothing is merged: the branch ends up with exactly
+/// `rev`'s vectors, and it only moves forward, so pushes and other clones' pulls fast-forward.
+///
+/// An unborn branch, or a tip that is an ancestor of `rev`, simply fast-forwards. Promoting
+/// content the branch already has does nothing.
+pub fn promote(store: &Store, rev: &str, opts: &PromoteOptions) -> Result<Promote> {
+    let _lock = store.lock()?;
+    let Head::Branch(branch) = store.head()? else {
+        return Err(Error::DetachedHead);
+    };
+    if !Index::load(store)?.is_empty() {
+        return Err(Error::IndexNotEmpty);
+    }
+    let theirs = resolve(store, rev)?;
+    let old = store.read_ref(&branch)?;
+    let ours = match old {
+        Some(ours) if ours != theirs && !is_ancestor(store, ours, theirs)? => ours,
+        _ => {
+            let fast_forward = old != Some(theirs);
+            if fast_forward {
+                store.write_ref(&branch, theirs)?;
+            }
+            return Ok(Promote {
+                branch,
+                old,
+                new: theirs,
+                fast_forward,
+            });
+        }
+    };
+
+    let (a, b) = (Commit::read(store, ours)?, Commit::read(store, theirs)?);
+    if a.space == b.space && a.manifest == b.manifest && a.chunker == b.chunker {
+        return Ok(Promote {
+            branch,
+            old,
+            new: ours,
+            fast_forward: false,
+        });
+    }
+    let mut parents = vec![ours];
+    if !is_ancestor(store, theirs, ours)? {
+        parents.push(theirs);
+    }
+    let model = |c: &Commit| match &c.space.space.model {
+        Some(m) => m.name.clone(),
+        None => format!("{}-d vectors", c.space.space.dims),
+    };
+    let message = opts
+        .message
+        .clone()
+        .unwrap_or_else(|| format!("promote {rev} ({} -> {})", model(&a), model(&b)));
+    let commit = Commit {
+        format_version: FORMAT_VERSION,
+        parents,
+        message,
+        created_at: rfc3339(opts.created_at.unwrap_or_else(now_unix)),
+        space: b.space,
+        chunker: b.chunker,
+        manifest: b.manifest,
+        shards: b.shards,
+        stats: b.stats,
+    };
+    let new = store.put(ObjectKind::Json, commit.to_canonical_json().as_bytes())?;
+    store.write_ref(&branch, new)?;
+    tracing::info!(%new, %theirs, "promoted");
+    Ok(Promote {
+        branch,
+        old,
+        new,
+        fast_forward: false,
+    })
 }

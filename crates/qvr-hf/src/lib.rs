@@ -332,6 +332,17 @@ impl Remote for HfRemote {
         self.upload_bytes(key, format!("{id}\n").into_bytes())
     }
 
+    fn delete_ref(&self, branch: &str) -> Result<()> {
+        let key = self.key(&format!("refs/heads/{branch}"));
+        match self
+            .rt
+            .block_on(self.bucket.delete_files().paths(vec![key]).send())
+        {
+            Ok(_) | Err(HFError::EntryNotFound { .. }) => Ok(()),
+            Err(e) => Err(self.err(e)),
+        }
+    }
+
     fn get_objects(
         &self,
         store: &Store,

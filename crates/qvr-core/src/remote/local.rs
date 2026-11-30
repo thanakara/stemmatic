@@ -10,7 +10,7 @@ use rayon::prelude::*;
 use super::{ObjectRef, Progress, Remote, object_key, scan_objects};
 use crate::error::{IoContext, Result};
 use crate::id::ObjectId;
-use crate::refs::validate_branch;
+use crate::refs::{remove_ref_file, validate_branch};
 use crate::store::Store;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -134,6 +134,11 @@ impl Remote for LocalRemote {
             })?;
         }
         Ok(())
+    }
+
+    fn delete_ref(&self, branch: &str) -> Result<()> {
+        validate_branch(branch)?;
+        remove_ref_file(&self.root.join("refs/heads"), branch)
     }
 
     fn get_objects(

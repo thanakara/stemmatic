@@ -5,8 +5,9 @@ use std::sync::Mutex;
 
 use arrow_buffer::ScalarBuffer;
 use qvr_core::{
-    AddOptions, Commit, CommitOptions, Error, LocalRemote, NoProgress, ObjectId, ObjectKind,
-    ObjectRef, Progress, Remote, Store, add, commit, fetch, log, pull, push, vectors,
+    AddOptions, Commit, CommitOptions, Error, LocalRemote, Model, NoProgress, ObjectId, ObjectKind,
+    ObjectRef, Progress, PromoteOptions, Remote, Store, add, checkout, checkout_orphan, commit,
+    delete_branch, fetch, log, promote, pull, push, push_delete, vectors,
 };
 
 /// Wraps a remote, recording each call; can fail the ref update to simulate a crash between
@@ -59,6 +60,10 @@ impl Remote for Counting {
             });
         }
         self.inner.put_ref(branch, id, set_head)
+    }
+    fn delete_ref(&self, branch: &str) -> qvr_core::Result<()> {
+        self.note("delete_ref");
+        self.inner.delete_ref(branch)
     }
     fn get_objects(&self, s: &Store, o: &[ObjectRef], p: &dyn Progress) -> qvr_core::Result<()> {
         self.note("get_objects");
@@ -120,6 +125,71 @@ fn objects_of(store: &Store, id: ObjectId) -> HashSet<ObjectRef> {
 
 fn history(store: &Store, tip: ObjectId) -> Vec<ObjectId> {
     log(store, tip).map(|c| c.unwrap().0).collect()
+}
+
+/// The promote workflow across two clones: `b` pulled main's old tip, `a` promotes another
+/// model onto main and pushes without `-f`; `b` fast-forwards to the new model. Then the old
+/// model branch is deleted locally and on the remote.
+#[test]
+fn promoted_main_pushes_and_pulls_as_a_fast_forward_and_push_delete_removes_the_branch() {
+    let s = setup();
+    let a1 = add_commit(&s.a, 0..100, 0.0, 1);
+    push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap();
+    pull(&s.b, "origin", &s.remote, None, &NoProgress).unwrap();
+
+    checkout_orphan(&s.a, "model/b", false).unwrap();
+    let ids: Vec<String> = (0..100).map(|i| format!("doc-{i:06}")).collect();
+    let opts = AddOptions {
+        model: Some(Model {
+            name: "b".into(),
+            revision: None,
+        }),
+        ..AddOptions::default()
+    };
+    let values: ScalarBuffer<f32> = (0..100 * 8).map(|i| i as f32).collect::<Vec<_>>().into();
+    add(&s.a, &ids, values, 8, &opts).unwrap();
+    let opts = CommitOptions {
+        message: "model b".into(),
+        created_at: Some(2),
+        ..CommitOptions::default()
+    };
+    let b1 = commit(&s.a, &opts).unwrap();
+    push(&s.a, "origin", &s.remote, "model/b", false, &NoProgress).unwrap();
+
+    checkout(&s.a, "main", false, false).unwrap();
+    let opts = PromoteOptions {
+        created_at: Some(3),
+        ..PromoteOptions::default()
+    };
+    let p = promote(&s.a, "model/b", &opts).unwrap().new;
+    // A plain push: the remote's main (a1) is an ancestor of p. Only p itself is new.
+    let r = push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap();
+    assert_eq!((r.old, r.new, r.objects), (Some(a1), p, 1));
+
+    // b had a1: it is one commit behind and fast-forwards to model b's vectors.
+    let r = pull(&s.b, "origin", &s.remote, None, &NoProgress).unwrap();
+    assert_eq!((r.old, r.new), (Some(a1), p));
+    let (vb, va) = (vectors(&s.b, p).unwrap(), vectors(&s.a, b1).unwrap());
+    assert_eq!((vb.ids, vb.values), (va.ids, va.values));
+
+    // The old model branch: deleted locally (reachable through p), then on the remote.
+    delete_branch(&s.a, "model/b", false).unwrap();
+    assert_eq!(
+        push_delete(&s.a, "origin", &s.remote, "model/b").unwrap(),
+        b1
+    );
+    assert_eq!(s.remote.read_ref("model/b").unwrap(), None);
+    assert!(!s.remote.root().join("refs/heads/model").exists());
+    assert_eq!(s.a.read_remote_ref("origin", "model/b").unwrap(), None);
+    let err = push_delete(&s.a, "origin", &s.remote, "model/b").unwrap_err();
+    assert!(matches!(err, Error::Remote { .. }), "{err:?}");
+    // main still fetches whole: b1's objects stay on the remote.
+    let dir = tempfile::tempdir().unwrap();
+    let c = Store::init(dir.path()).unwrap();
+    c.add_remote("origin", &s.remote.root().display().to_string())
+        .unwrap();
+    pull(&c, "origin", &s.remote, None, &NoProgress).unwrap();
+    assert_eq!(vectors(&c, p).unwrap().ids.len(), 100);
 }
 
 #[test]
