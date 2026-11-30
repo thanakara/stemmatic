@@ -22,6 +22,8 @@ per model and cached in `bench-data/proving/<model>/` as `.npy` + ids; nothing r
               to a throwaway bucket prefix, fetch into a fresh repo, compare bit for bit, delete
   incremental P3: edit ~1% of the passages, `plan` them, re-embed only those, diff, push the
               change (vs the full push), pull it onto a fresh copy
+  migrate     P4: main on the first model, the others on orphan branches; compare, promote the
+              best, push, delete the candidate branches (local + remote), pull on other clones
 
 Run (from the repo root; qvr builds in release, so remote timings are fair):
   uv run experiments/proving/proving.py throughput
@@ -598,6 +600,145 @@ def cmd_incremental(args: argparse.Namespace) -> None:
     write_report("incremental", report)
 
 
+def cmd_migrate(args: argparse.Namespace) -> None:
+    """P4: the model-migration workflow, end to end, as a user would run it.
+
+    Clone `a` has main on the first model and tries the others on orphan branches; clone `b`
+    pulled main before the switch. `a` compares each candidate with main on the test queries,
+    promotes the best one by nDCG@10, pushes, and cleans the candidate branches up locally and
+    on the remote. `b` then pulls the promotion, a fresh clone `c` checks what the remote
+    serves, and `a` rehearses a rollback locally. With `--local` the remote is a directory.
+    """
+    import qvr
+
+    if not args.local and not args.bucket:
+        raise SystemExit("pass --bucket <owner>/<bucket> (or set QVR_TEST_BUCKET), or --local")
+    corpus = load_scifact()
+    cached = [load_cached(m, corpus) for m in args.models]
+    base, candidates = cached[0], cached[1:]
+    work = CACHE / "migrate"
+    shutil.rmtree(work, ignore_errors=True)
+    a, b, c = (qvr.Repo.init(work / name) for name in "abc")
+
+    def add_commit(repo, cached: Cached) -> str:
+        repo.add(
+            corpus.ids,
+            cached.docs,
+            model=cached.model,
+            model_revision=cached.meta["revision"],
+            normalized=True,
+            texts=corpus.texts,
+        )
+        return repo.commit(f"scifact: {cached.model}")
+
+    ndcg = {x.model: round(float(ndcg_at_10(corpus, x)), 4) for x in cached}
+    report: dict = {"env": env_info(), "docs": len(corpus.ids), "ndcg@10": ndcg}
+    with contextlib.ExitStack() as stack:
+        url = (
+            str(work / "origin")
+            if args.local
+            else stack.enter_context(throwaway_remote(args, "migrate"))
+        )
+        for repo in (a, b, c):
+            repo.remote_add("origin", url)
+
+        # 1. main holds the current model, and b has pulled it.
+        old = add_commit(a, base)
+        a.push(progress=False)
+        b.pull(progress=False)
+
+        # 2. Each candidate on its own orphan branch, pushed so others can compare too.
+        for x in candidates:
+            a.checkout(x.branch, orphan=True)
+            add_commit(a, x)
+            a.push("origin", x.branch, progress=False)
+        a.checkout("main")
+
+        # 3. Compare on the test queries: how much each candidate changes main's results.
+        a.eval_save(
+            "scifact-test",
+            corpus.query_ids,
+            {"main": base.queries} | {x.branch: x.queries for x in candidates},
+            texts=corpus.queries,
+        )
+        report["compare"] = {}
+        for x in candidates:
+            d = a.diff("main", x.branch, eval="scifact-test", top=3)
+            assert d.eval is not None
+            report["compare"][x.branch] = {
+                "jaccard@10": round(d.eval.jaccard, 4),
+                "recall@10": round(d.eval.recall, 4),
+                "most_changed": [(q.text, round(q.jaccard, 3)) for q in d.eval.most_changed],
+            }
+            logger.info("main vs %s: %s", x.branch, report["compare"][x.branch])
+        winner = max(cached, key=lambda x: ndcg[x.model])
+        if winner is base:
+            raise SystemExit(f"{base.model} already scores best; nothing to promote")
+
+        # 4. Promote the winner onto main and push: a fast-forward, one new object.
+        with Timer() as t:
+            p = a.promote(winner.branch)
+        info = a.show("main")
+        report["promote"] = {
+            "branch": winner.branch,
+            "s": t.s,
+            "parents": info.parents,
+            "old_is_first_parent": info.parents[0] == old,
+            "message": info.message,
+            "model": info.model,
+        }
+        with Timer() as t:
+            pushed = a.push(progress=False)
+        report["push_promoted"] = transfer(pushed, t) | {"fast_forward": pushed.old == old}
+        logger.info("promote: %s; push %s", report["promote"], report["push_promoted"])
+
+        # 5. Clean up: the winner's branch is merged (reachable through main), the others
+        # need force; delete them on the remote too, then gc what only they used.
+        report["cleanup"] = {}
+        for x in candidates:
+            a.delete_branch(x.branch, force=x is not winner)
+            with Timer() as t:
+                a.push_delete(x.branch)
+            report["cleanup"][x.branch] = {"push_delete_s": t.s}
+        freed = a.gc()
+        report["cleanup"]["gc_bytes"] = freed.bytes
+        report["log_main"] = [i.message for i in a.log("main")]
+
+        # 6. b pulled the old model: its next pull fast-forwards to the winner's vectors.
+        with Timer() as t:
+            pulled = b.pull(progress=False)
+        ids_b, vb = b.vectors("main")
+        order = {chunk_id: n for n, chunk_id in enumerate(corpus.ids)}
+        report["other_clone"] = {
+            "old_is_previous_main": pulled.old == old,
+            "new": pulled.new == p.new,
+            "model": b.show("main").model,
+            "identical_to_cache": same_bits(winner.docs[[order[i] for i in ids_b]], vb),
+        } | transfer(pulled.fetch, t)
+
+        # 7. A fresh clone only sees main now, and downloads only what main reaches.
+        with Timer() as t:
+            fresh = c.pull(progress=False)
+        report["fresh_clone"] = {
+            "remote_branches": [u[0] for u in fresh.fetch.updated],
+        } | transfer(fresh.fetch, t)
+        logger.info("other clone: %s", report["other_clone"])
+        logger.info("fresh clone: %s", report["fresh_clone"])
+
+        # 8. Rollback rehearsal (local only): promote the previous main back.
+        r = a.promote("main~1")
+        rolled = a.show("main")
+        ids_r, vr = a.vectors("main")
+        report["rollback"] = {
+            "parents": len(rolled.parents),
+            "model": rolled.model,
+            "identical_to_cache": same_bits(base.docs[[order[i] for i in ids_r]], vr),
+            "up_to_date": r.up_to_date,
+        }
+        logger.info("rollback: %s", report["rollback"])
+    write_report("migrate", report)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -606,6 +747,7 @@ def main() -> None:
         ("embed", cmd_embed, "embed corpus + test queries per model, cache as .npy"),
         ("roundtrip", cmd_roundtrip, "P2: branch per model, eval diff, push/pull, bit-compare"),
         ("incremental", cmd_incremental, "P3: edit ~1%%, plan, re-embed those, diff, push, pull"),
+        ("migrate", cmd_migrate, "P4: compare models, promote the best, push, clean up, pull"),
     ):
         p = sub.add_parser(name, help=help_)
         p.set_defaults(fn=fn)
@@ -616,9 +758,9 @@ def main() -> None:
         else:
             p.add_argument("--models", nargs="+", default=MODELS)
             p.add_argument("--batch", type=int, default=32)
-        if name in ("roundtrip", "incremental"):
+        if name in ("roundtrip", "incremental", "migrate"):
             p.add_argument("--bucket", default=os.environ.get("QVR_TEST_BUCKET"), help="o/b")
-            p.add_argument("--local", action="store_true", help="skip push/pull")
+            p.add_argument("--local", action="store_true", help="no bucket (migrate: a dir remote)")
             p.add_argument("--keep", action="store_true", help="keep the remote prefix")
     sub.choices["throughput"].add_argument("--sample", type=int, default=256)
     sub.choices["embed"].add_argument("--force", action="store_true")
