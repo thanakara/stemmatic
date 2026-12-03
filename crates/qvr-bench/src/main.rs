@@ -5,7 +5,6 @@ mod data;
 mod diff;
 mod raw;
 mod remote;
-mod search;
 mod shard;
 
 use std::fs;
@@ -33,9 +32,7 @@ enum Command {
     Add(AddArgs),
     /// Push / pull throughput against a real HF bucket (network; run in release).
     Remote(RemoteArgs),
-    /// Exact top-k: one batched scan of a whole commit (the M3 `diff --eval` engine).
-    Search(SearchArgs),
-    /// `diff` of two commits: self, a 1% re-embed and cross-model, without and with an eval set.
+    /// `diff` of two commits: self, a 1% re-embed and cross-model.
     Diff(DiffArgs),
 }
 
@@ -48,10 +45,6 @@ struct DiffArgs {
     other_dims: usize,
     #[arg(long, default_value_t = 1_000_000)]
     rows: usize,
-    #[arg(long, default_value_t = 100)]
-    queries: usize,
-    #[arg(long, default_value_t = 10)]
-    k: usize,
     #[arg(long, default_value = "bench-data")]
     dir: PathBuf,
     #[arg(long, default_value_t = 42)]
@@ -74,22 +67,6 @@ struct RemoteArgs {
     /// Keep the remote prefix and local stores instead of deleting them.
     #[arg(long)]
     keep: bool,
-}
-
-#[derive(clap::Args)]
-struct SearchArgs {
-    #[arg(long, default_value_t = 1024)]
-    dims: usize,
-    #[arg(long, default_value_t = 1_000_000)]
-    rows: usize,
-    #[arg(long, default_value_t = 100)]
-    queries: usize,
-    #[arg(long, default_value_t = 10)]
-    k: usize,
-    #[arg(long, default_value = "bench-data")]
-    dir: PathBuf,
-    #[arg(long, default_value_t = 42)]
-    seed: u64,
 }
 
 #[derive(clap::Args)]
@@ -168,22 +145,13 @@ fn main() -> Result<()> {
         Command::Shard(args) => run_shard(&args),
         Command::Add(args) => run_add(&args),
         Command::Remote(args) => run_remote(&args),
-        Command::Search(args) => run_search(&args),
         Command::Diff(args) => run_diff(&args),
     }
 }
 
 fn run_diff(args: &DiffArgs) -> Result<()> {
     fs::create_dir_all(&args.dir)?;
-    let r = diff::run(
-        &args.dir,
-        args.seed,
-        args.dims,
-        args.other_dims,
-        args.rows,
-        args.queries,
-        args.k,
-    )?;
+    let r = diff::run(&args.dir, args.seed, args.dims, args.other_dims, args.rows)?;
     let created_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     let out = args
         .dir
@@ -234,39 +202,6 @@ fn run_add(args: &AddArgs) -> Result<()> {
         .dir
         .join("results")
         .join(format!("add-{created_unix}.json"));
-    fs::create_dir_all(out.parent().unwrap())?;
-    fs::write(&out, serde_json::to_string_pretty(&r)?)?;
-    println!("results: {}", out.display());
-    Ok(())
-}
-
-fn run_search(args: &SearchArgs) -> Result<()> {
-    fs::create_dir_all(&args.dir)?;
-    let r = search::run(
-        &args.dir,
-        args.seed,
-        args.dims,
-        args.rows,
-        args.queries,
-        args.k,
-    )?;
-    println!(
-        "search {} x {}, {} queries, k={}: open {:.2} s; batched scan {:.2} s = {:.2} GB/s, {:.0} M scores/s; one query {:.3} s",
-        r.rows,
-        r.dims,
-        r.queries,
-        r.k,
-        r.open_s,
-        r.search_s,
-        r.scan_gbps,
-        r.scores_per_s / 1e6,
-        r.single_query_s
-    );
-    let created_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    let out = args
-        .dir
-        .join("results")
-        .join(format!("search-{created_unix}.json"));
     fs::create_dir_all(out.parent().unwrap())?;
     fs::write(&out, serde_json::to_string_pretty(&r)?)?;
     println!("results: {}", out.display());

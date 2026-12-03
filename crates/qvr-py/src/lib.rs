@@ -7,7 +7,7 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 
 use arrow_buffer::{Buffer, ScalarBuffer};
-use numpy::{PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray2, PyUntypedArrayMethods};
+use numpy::{PyArray1, PyArray2, PyArrayMethods, PyUntypedArrayMethods};
 use pyo3::create_exception;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
@@ -164,10 +164,7 @@ fn to_py(e: Error) -> PyErr {
         | Error::UnknownBranch(_)
         | Error::CurrentBranch(_)
         | Error::BranchNotMerged(_)
-        | Error::IndexNotEmpty
-        | Error::UnknownEval(_)
-        | Error::EvalExists(_)
-        | Error::EvalSpaceMissing { .. } => InvalidInputError::new_err(msg),
+        | Error::IndexNotEmpty => InvalidInputError::new_err(msg),
         _ => QvrError::new_err(msg),
     }
 }
@@ -227,82 +224,6 @@ fn commit_dict<'py>(
     Ok(d)
 }
 
-/// The space fingerprint `key` names: a revision's (whose dims must be `dims`), or `key`
-/// itself when it is a fingerprint and not a revision.
-fn space_key(store: &Store, key: &str, dims: usize) -> PyResult<String> {
-    match qvr_core::resolve(store, key) {
-        Ok(id) => {
-            let space = Commit::read(store, id).map_err(to_py)?.space;
-            if space.space.dims != dims {
-                return Err(InvalidInputError::new_err(format!(
-                    "{key:?} has {} dims, its query vectors have {dims}",
-                    space.space.dims
-                )));
-            }
-            Ok(space.fingerprint)
-        }
-        Err(Error::UnknownRevision(_)) if qvr_core::eval::is_fingerprint(key) => Ok(key.into()),
-        Err(Error::UnknownRevision(_)) => Err(InvalidInputError::new_err(format!(
-            "{key:?} is neither a revision nor a space fingerprint"
-        ))),
-        Err(e) => Err(to_py(e)),
-    }
-}
-
-/// An in-memory eval set from query ids, optional texts, and `(revision or fingerprint,
-/// matrix)` pairs. Two keys naming the same space must carry identical vectors.
-fn eval_set(
-    store: &Store,
-    name: String,
-    query_ids: Vec<String>,
-    texts: Option<Vec<Option<String>>>,
-    vectors: Vec<(String, PyReadonlyArray2<'_, f32>)>,
-    k: usize,
-) -> PyResult<qvr_core::EvalSet> {
-    let texts = match texts {
-        Some(t) if t.len() != query_ids.len() => {
-            return Err(InvalidInputError::new_err(format!(
-                "{} texts for {} query ids",
-                t.len(),
-                query_ids.len()
-            )));
-        }
-        Some(t) => t,
-        None => vec![None; query_ids.len()],
-    };
-    let mut matrices = std::collections::BTreeMap::new();
-    for (key, array) in vectors {
-        let fp = space_key(store, &key, array.shape()[1])?;
-        let rows: Vec<Vec<f32>> = array
-            .as_array()
-            .rows()
-            .into_iter()
-            .map(|r| r.to_vec())
-            .collect();
-        match matrices.get(&fp) {
-            Some(seen) if *seen != rows => {
-                return Err(InvalidInputError::new_err(format!(
-                    "{key:?} names a space already given, with different vectors"
-                )));
-            }
-            Some(_) => {}
-            None => {
-                matrices.insert(fp, rows);
-            }
-        }
-    }
-    Ok(qvr_core::EvalSet {
-        name,
-        k,
-        queries: query_ids
-            .into_iter()
-            .zip(texts)
-            .map(|(id, text)| qvr_core::EvalQuery { id, text })
-            .collect(),
-        vectors: matrices,
-    })
-}
-
 fn diff_dict<'py>(py: Python<'py>, r: &qvr_core::DiffReport) -> PyResult<Bound<'py, PyDict>> {
     let d = PyDict::new(py);
     d.set_item("a", r.a.to_hex())?;
@@ -332,35 +253,6 @@ fn diff_dict<'py>(py: Python<'py>, r: &qvr_core::DiffReport) -> PyResult<Bound<'
         })
         .transpose()?;
     d.set_item("drift", drift)?;
-    let eval = r
-        .eval
-        .as_ref()
-        .map(|e| -> PyResult<_> {
-            let ed = PyDict::new(py);
-            ed.set_item("name", &e.name)?;
-            ed.set_item("k", e.k)?;
-            ed.set_item("queries", e.queries)?;
-            ed.set_item("jaccard", e.jaccard)?;
-            ed.set_item("recall", e.recall)?;
-            let changed = e
-                .most_changed
-                .iter()
-                .map(|q| -> PyResult<_> {
-                    let qd = PyDict::new(py);
-                    qd.set_item("id", &q.id)?;
-                    qd.set_item("text", &q.text)?;
-                    qd.set_item("jaccard", q.jaccard)?;
-                    qd.set_item("recall", q.recall)?;
-                    qd.set_item("entered", &q.entered)?;
-                    qd.set_item("left", &q.left)?;
-                    Ok(qd)
-                })
-                .collect::<PyResult<Vec<_>>>()?;
-            ed.set_item("most_changed", changed)?;
-            Ok(ed)
-        })
-        .transpose()?;
-    d.set_item("eval", eval)?;
     Ok(d)
 }
 
@@ -918,37 +810,13 @@ impl Repo {
         Ok(d)
     }
 
-    /// Store eval set `name`. `vectors` pairs a revision or a space fingerprint with that
-    /// space's query matrix (one row per query id); a key is tried as a revision first.
-    #[pyo3(signature = (name, query_ids, vectors, *, texts=None, k=10, force=false))]
-    fn eval_save(
-        &self,
-        name: String,
-        query_ids: Vec<String>,
-        vectors: Vec<(String, PyReadonlyArray2<'_, f32>)>,
-        texts: Option<Vec<Option<String>>>,
-        k: usize,
-        force: bool,
-    ) -> PyResult<()> {
-        let set = eval_set(&self.store, name, query_ids, texts, vectors, k)?;
-        qvr_core::eval::save(&self.store, &set, force).map_err(to_py)?;
-        Ok(())
-    }
-
-    /// Compare revision `a` with `b` (see `qvr._repo.Repo.diff`). Queries come from the saved
-    /// eval set `eval`, or from `queries` (revision or fingerprint → matrix), not both.
-    #[pyo3(signature = (a, b, *, eval=None, queries=None, query_ids=None, texts=None, k=None, top=10))]
-    #[allow(clippy::too_many_arguments)]
+    /// Compare revision `a` with `b` (see `qvr._repo.Repo.diff`).
+    #[pyo3(signature = (a, b, *, top=10))]
     fn diff<'py>(
         &self,
         py: Python<'py>,
         a: &str,
         b: &str,
-        eval: Option<String>,
-        queries: Option<Vec<(String, PyReadonlyArray2<'_, f32>)>>,
-        query_ids: Option<Vec<String>>,
-        texts: Option<Vec<Option<String>>>,
-        k: Option<usize>,
         top: usize,
     ) -> PyResult<Bound<'py, PyDict>> {
         let store = &self.store;
@@ -956,61 +824,10 @@ impl Repo {
             qvr_core::resolve(store, a).map_err(to_py)?,
             qvr_core::resolve(store, b).map_err(to_py)?,
         );
-        let set = match (eval, queries) {
-            (Some(_), Some(_)) => {
-                return Err(InvalidInputError::new_err(
-                    "pass an eval set or queries, not both",
-                ));
-            }
-            (Some(name), None) => {
-                let mut set = qvr_core::eval::load(store, &name).map_err(to_py)?;
-                if let Some(k) = k {
-                    set.k = k;
-                }
-                Some(set)
-            }
-            (None, Some(queries)) => {
-                let n = queries.first().map_or(0, |(_, q)| q.shape()[0]);
-                let ids = query_ids.unwrap_or_else(|| (0..n).map(|i| format!("q{i}")).collect());
-                Some(eval_set(
-                    store,
-                    "queries".into(),
-                    ids,
-                    texts,
-                    queries,
-                    k.unwrap_or(10),
-                )?)
-            }
-            (None, None) => None,
-        };
         let r = py
-            .detach(|| qvr_core::diff(store, ia, ib, set.as_ref(), top))
+            .detach(|| qvr_core::diff(store, ia, ib, top))
             .map_err(to_py)?;
         diff_dict(py, &r)
-    }
-
-    /// Names of the stored eval sets, sorted.
-    fn evals(&self) -> PyResult<Vec<String>> {
-        qvr_core::eval::list(&self.store).map_err(to_py)
-    }
-
-    /// Eval set `name` (or the file at that path) as a dict; vectors maps fingerprint → array.
-    fn eval_load<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyDict>> {
-        let set = qvr_core::eval::load(&self.store, name).map_err(to_py)?;
-        let vectors = PyDict::new(py);
-        for (fp, rows) in &set.vectors {
-            let shape = [rows.len(), rows[0].len()];
-            vectors.set_item(fp, PyArray1::from_vec(py, rows.concat()).reshape(shape)?)?;
-        }
-        let d = PyDict::new(py);
-        d.set_item("name", &set.name)?;
-        d.set_item("k", set.k)?;
-        let (ids, texts): (Vec<String>, Vec<Option<String>>) =
-            set.queries.into_iter().map(|q| (q.id, q.text)).unzip();
-        d.set_item("query_ids", ids)?;
-        d.set_item("texts", texts)?;
-        d.set_item("vectors", vectors)?;
-        Ok(d)
     }
 
     fn resolve(&self, revision: &str) -> PyResult<String> {

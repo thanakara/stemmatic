@@ -18,7 +18,8 @@ per model and cached in `bench-data/proving/<model>/` as `.npy` + ids; nothing r
 
   throughput  time a sample per model on this CPU and extrapolate the full-corpus embed
   embed       embed corpus + test queries per model and cache them
-  roundtrip   P2: orphan branch per model, eval set + cross-model diffs, then push every branch
+  roundtrip   P2: orphan branch per model, cross-model diffs (and the harness's own top-10
+              overlap on the test queries), then push every branch
               to a throwaway bucket prefix, fetch into a fresh repo, compare bit for bit, delete
   incremental P3: edit ~1% of the passages, `plan` them, re-embed only those, diff, push the
               change (vs the full push), pull it onto a fresh copy
@@ -316,6 +317,41 @@ def same_bits(a: np.ndarray, b: np.ndarray) -> bool:
     return a.shape == b.shape and np.array_equal(a.view(np.uint32), b.view(np.uint32))
 
 
+def overlap(
+    repo,
+    a: tuple[str, np.ndarray],
+    b: tuple[str, np.ndarray],
+    texts: list[str],
+    *,
+    k: int = 10,
+    top: int = 3,
+) -> dict:
+    """Top-k neighbour overlap between two revisions on the same queries, each side searched
+    with its own model's query vectors (`(revision, queries)`). qvr doesn't evaluate: the
+    harness does, from `repo.vectors`. Vectors are normalized, so the dot product is the
+    cosine; ids come sorted, so a stable sort breaks ties toward the smaller id."""
+
+    def top_k(rev: str, queries: np.ndarray) -> list[list[str]]:
+        ids, x = repo.vectors(rev)
+        best = np.argsort(-(queries @ x.T), axis=1, kind="stable")[:, :k]
+        return [[ids[j] for j in row] for row in best]
+
+    changed, jaccard, recall = [], [], []
+    for text, ra, rb in zip(texts, top_k(*a), top_k(*b), strict=True):
+        common = len(set(ra) & set(rb))
+        jaccard.append(common / (len(ra) + len(rb) - common))
+        recall.append(common / len(ra))
+        if common < len(ra):
+            entered = [i for i in rb if i not in ra]
+            changed.append({"query": text, "jaccard": round(jaccard[-1], 3), "entered": entered})
+    changed.sort(key=lambda c: c["jaccard"])  # stable: ties keep query order
+    return {
+        f"jaccard@{k}": round(float(np.mean(jaccard)), 4),
+        f"recall@{k}": round(float(np.mean(recall)), 4),
+        "most_changed": [c | {"entered": c["entered"][:3]} for c in changed[:top]],
+    }
+
+
 def cmd_roundtrip(args: argparse.Namespace) -> None:
     import qvr
 
@@ -355,40 +391,29 @@ def cmd_roundtrip(args: argparse.Namespace) -> None:
     src.branch("main", cached[0].branch)
     src.checkout("main")
 
-    # Cross-model diffs on the test queries.
-    src.eval_save(
-        "scifact-test",
-        corpus.query_ids,
-        {c.branch: c.queries for c in cached},
-        texts=corpus.queries,
-        k=10,
-    )
+    # Cross-model diffs, plus the harness's own top-10 overlap on the test queries.
     report["diff"] = []
     for a, b in itertools.combinations(cached, 2):
         with Timer() as t:
-            d = src.diff(a.branch, b.branch, eval="scifact-test", top=3)
-        assert d.eval is not None
+            d = src.diff(a.branch, b.branch, top=3)
+        ov = overlap(src, (a.branch, a.queries), (b.branch, b.queries), corpus.queries)
         report["diff"].append(
             {
                 "a": a.branch,
                 "b": b.branch,
-                "jaccard@10": round(d.eval.jaccard, 4),
-                "recall@10": round(d.eval.recall, 4),
+                "same_space": d.same_space,
                 "unchanged": d.unchanged,
                 "reembedded": d.reembedded,
                 "s": t.s,
-                "most_changed": [
-                    {"query": q.text, "jaccard": round(q.jaccard, 3), "entered": q.entered[:3]}
-                    for q in d.eval.most_changed
-                ],
+                **ov,
             }
         )
         logger.info(
-            "diff %s..%s: jaccard@10 %.3f, recall@10 %.3f (%.2f s)",
+            "diff %s..%s: jaccard@10 %.3f, recall@10 %.3f (diff %.2f s)",
             a.branch,
             b.branch,
-            d.eval.jaccard,
-            d.eval.recall,
+            ov["jaccard@10"],
+            ov["recall@10"],
             t.s,
         )
 
@@ -654,22 +679,14 @@ def cmd_migrate(args: argparse.Namespace) -> None:
             a.push("origin", x.branch, progress=False)
         a.checkout("main")
 
-        # 3. Compare on the test queries: how much each candidate changes main's results.
-        a.eval_save(
-            "scifact-test",
-            corpus.query_ids,
-            {"main": base.queries} | {x.branch: x.queries for x in candidates},
-            texts=corpus.queries,
-        )
+        # 3. Compare on the test queries: how much each candidate changes main's results
+        # (the harness's own overlap; qvr's diff only says what changed).
         report["compare"] = {}
         for x in candidates:
-            d = a.diff("main", x.branch, eval="scifact-test", top=3)
-            assert d.eval is not None
-            report["compare"][x.branch] = {
-                "jaccard@10": round(d.eval.jaccard, 4),
-                "recall@10": round(d.eval.recall, 4),
-                "most_changed": [(q.text, round(q.jaccard, 3)) for q in d.eval.most_changed],
-            }
+            d = a.diff("main", x.branch)
+            report["compare"][x.branch] = {"same_space": d.same_space} | overlap(
+                a, ("main", base.queries), (x.branch, x.queries), corpus.queries
+            )
             logger.info("main vs %s: %s", x.branch, report["compare"][x.branch])
         winner = max(cached, key=lambda x: ndcg[x.model])
         if winner is base:
@@ -745,7 +762,7 @@ def main() -> None:
     for name, fn, help_ in (
         ("throughput", cmd_throughput, "time a sample per model, extrapolate the full embed"),
         ("embed", cmd_embed, "embed corpus + test queries per model, cache as .npy"),
-        ("roundtrip", cmd_roundtrip, "P2: branch per model, eval diff, push/pull, bit-compare"),
+        ("roundtrip", cmd_roundtrip, "P2: branch per model, diff + overlap, push/pull"),
         ("incremental", cmd_incremental, "P3: edit ~1%%, plan, re-embed those, diff, push, pull"),
         ("migrate", cmd_migrate, "P4: compare models, promote the best, push, clean up, pull"),
     ):

@@ -7,7 +7,6 @@ mod branch;
 pub mod commit;
 mod diff;
 mod error;
-pub mod eval;
 mod gc;
 mod id;
 pub mod index;
@@ -20,11 +19,11 @@ pub mod read;
 mod refs;
 pub mod remote;
 pub mod rev;
-mod search;
 pub mod shard;
 mod show;
 mod store;
 pub mod table;
+mod view;
 
 pub use add::{
     AddOptions, AddReport, add, add_file, add_mapped, add_with_lineage, default_threads, rm,
@@ -35,9 +34,8 @@ pub use branch::{
     current_branch, delete_branch, merge_ff_only, promote,
 };
 pub use commit::{Chunker, Commit, CommitOptions, commit};
-pub use diff::{DiffReport, Drift, EvalReport, Moved, QueryChange, diff};
+pub use diff::{DiffReport, Drift, Moved, diff};
 pub use error::{Error, Result};
-pub use eval::{EvalQuery, EvalSet};
 pub use gc::{GcReport, TMP_GRACE, gc};
 pub use id::ObjectId;
 pub use index::{Index, Lineage, Location, Model, Space, Staged};
@@ -52,10 +50,10 @@ pub use remote::{
     fetch, is_ancestor, pull, push, push_delete, reachable,
 };
 pub use rev::{log, resolve};
-pub use search::{CommitView, Hit, dot};
 pub use shard::Shard;
 pub use show::{ChangeKind, ChunkChange, chunk_history, record_vector};
 pub use store::{DIR, Store};
+pub use view::{CommitView, dot};
 
 /// On-disk format version written by this crate.
 pub const FORMAT_VERSION: u32 = 1;

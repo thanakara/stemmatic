@@ -12,7 +12,7 @@ for any model.
 - **Fast storage**: write embeddings at close to disk speed, push only what changed (Xet dedups the rest).
 - **Lineage**: every vector records the source content, chunker config and model that produced it.
 - **Incremental re-embedding**: find exactly which chunks are new or stale.
-- **Semantic diff**: compare two versions by their effect on retrieval, not by bytes.
+- **Diff**: which chunks were added, removed or re-embedded between two versions, and how far they moved.
 - **Model migration**: one branch per embedding model, compared side by side, then promoted.
 
 qvr never runs models or chunks text: you embed however you like and hand it the arrays, or a

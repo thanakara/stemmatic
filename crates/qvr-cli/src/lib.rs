@@ -108,19 +108,13 @@ enum Command {
         #[arg(long)]
         chunk: bool,
     },
-    /// Compare revision A with B: added / removed / re-embedded chunks, cosine drift (same
-    /// model), and with --eval how each side's top-k search results differ (across models too).
+    /// Compare revision A with B: added / removed / re-embedded chunks, and cosine drift when
+    /// both are in the same embedding space.
     Diff {
         a: String,
         #[arg(default_value = "HEAD")]
         b: String,
-        /// Eval set (a name from `qvr eval list`, or a JSON file) to compare search results with.
-        #[arg(long)]
-        eval: Option<String>,
-        /// Results compared per query (default: the eval set's k).
-        #[arg(short, long, requires = "eval")]
-        k: Option<usize>,
-        /// List at most N most-moved chunks and most-changed queries.
+        /// List at most N most-moved chunks.
         #[arg(long, default_value_t = 10)]
         top: usize,
         /// Print the report as JSON.
@@ -184,11 +178,6 @@ enum Command {
         #[arg(short = 'n', long)]
         dry_run: bool,
     },
-    /// Manage eval sets: named queries in .qvr/evals/ that `diff --eval` searches with.
-    Eval {
-        #[command(subcommand)]
-        action: EvalAction,
-    },
     /// Manage remotes (with no subcommand: list them as `name<TAB>url`).
     Remote {
         #[command(subcommand)]
@@ -227,22 +216,6 @@ enum RemoteAction {
     Add { name: String, url: String },
     /// Remove a remote and its tracking refs.
     Remove { name: String },
-}
-
-#[derive(Subcommand)]
-enum EvalAction {
-    /// List eval sets, each space they cover, and the branches whose tip is in that space.
-    List,
-    /// Validate FILE and store it as NAME. FILE is JSON: {"k": 10, "queries": [{"id", "text"?}],
-    /// "vectors": {"<space fingerprint>": [[f32, ...], ...]}}, one vector per query and space
-    /// (`qvr show` prints a commit's fingerprint).
-    Add {
-        name: String,
-        file: PathBuf,
-        /// Replace an existing eval set of that name.
-        #[arg(short, long)]
-        force: bool,
-    },
 }
 
 /// Parse `args` (including the program name) and run; returns the exit code.
@@ -565,27 +538,10 @@ fn execute(command: Command) -> qvr_core::Result<()> {
                 eprintln!("skipped {id} {}: {reason}", kind.ext());
             }
         }
-        Command::Diff {
-            a,
-            b,
-            eval,
-            k,
-            top,
-            json,
-        } => {
+        Command::Diff { a, b, top, json } => {
             let store = open()?;
             let (ia, ib) = (resolve(&store, &a)?, resolve(&store, &b)?);
-            let set = match eval {
-                Some(name) => {
-                    let mut set = qvr_core::eval::load(&store, &name)?;
-                    if let Some(k) = k {
-                        set.k = k;
-                    }
-                    Some(set)
-                }
-                None => None,
-            };
-            let r = qvr_core::diff(&store, ia, ib, set.as_ref(), top)?;
+            let r = qvr_core::diff(&store, ia, ib, top)?;
             if json {
                 println!(
                     "{}",
@@ -593,27 +549,6 @@ fn execute(command: Command) -> qvr_core::Result<()> {
                 );
             } else {
                 print_diff(&store, &a, &b, &r)?;
-            }
-        }
-        Command::Eval { action } => {
-            let store = open()?;
-            let spaces = branch_spaces(&store)?;
-            match action {
-                EvalAction::Add { name, file, force } => {
-                    let mut set = qvr_core::eval::read(&file)?;
-                    set.name = name;
-                    qvr_core::eval::save(&store, &set, force)?;
-                    println!("saved eval set {}", set.name);
-                    print_eval(&set, &spaces);
-                }
-                EvalAction::List => {
-                    for name in qvr_core::eval::list(&store)? {
-                        match qvr_core::eval::load(&store, &name) {
-                            Ok(set) => print_eval(&set, &spaces),
-                            Err(e) => eprintln!("{name}: {e}"),
-                        }
-                    }
-                }
             }
         }
         Command::Remote { action } => {
@@ -944,7 +879,7 @@ fn print_diff(store: &Store, a: &str, b: &str, r: &qvr_core::DiffReport) -> qvr_
         println!("space:  {}", describe_space(&ca.space.space));
     } else {
         println!(
-            "spaces: {} -> {}",
+            "space:  {} -> {}; vectors not comparable",
             describe_space(&ca.space.space),
             describe_space(&cb.space.space)
         );
@@ -965,69 +900,9 @@ fn print_diff(store: &Store, a: &str, b: &str, r: &qvr_core::DiffReport) -> qvr_
             }
         }
         Some(_) => println!("drift:  none (no chunk was re-embedded)"),
-        None if r.eval.is_none() => {
-            println!("drift:  not comparable across spaces; compare search results with --eval")
-        }
-        None => println!("drift:  not comparable across spaces"),
-    }
-    if let Some(e) = &r.eval {
-        println!(
-            "eval {} ({} queries, k={}): jaccard@k {:.3}  recall@k {:.3}",
-            e.name, e.queries, e.k, e.jaccard, e.recall
-        );
-        if e.most_changed.is_empty() {
-            println!("every query finds the same top-{}", e.k);
-        } else {
-            println!("most changed queries:");
-        }
-        for q in &e.most_changed {
-            let text = q.text.as_deref().map_or_else(String::new, |t| {
-                let short: String = t.chars().take(60).collect();
-                let more = if short.len() < t.len() { "..." } else { "" };
-                format!("  {:?}", short + more)
-            });
-            println!(
-                "  {}  jaccard {:.3}  recall {:.3}{text}",
-                q.id, q.jaccard, q.recall
-            );
-            if !q.entered.is_empty() {
-                println!("    + {}", q.entered.join(" "));
-            }
-            if !q.left.is_empty() {
-                println!("    - {}", q.left.join(" "));
-            }
-        }
+        None => {} // across spaces: the space line says why
     }
     Ok(())
-}
-
-/// Space fingerprint → (that space, the branches whose tip commit is in it).
-type BranchSpaces = std::collections::HashMap<String, (qvr_core::Space, Vec<String>)>;
-
-fn branch_spaces(store: &Store) -> qvr_core::Result<BranchSpaces> {
-    let mut map = BranchSpaces::new();
-    for (branch, id) in qvr_core::branches(store)? {
-        let c = Commit::read(store, id)?.space;
-        map.entry(c.fingerprint)
-            .or_insert_with(|| (c.space, Vec::new()))
-            .1
-            .push(branch);
-    }
-    Ok(map)
-}
-
-fn print_eval(set: &qvr_core::EvalSet, spaces: &BranchSpaces) {
-    println!("{}  k={}  {} queries", set.name, set.k, set.queries.len());
-    for (fp, rows) in &set.vectors {
-        match spaces.get(fp) {
-            Some((space, branches)) => println!(
-                "  {fp:.12}  {}  ({})",
-                describe_space(space),
-                branches.join(", ")
-            ),
-            None => println!("  {fp:.12}  {} dims  (no branch)", rows[0].len()),
-        }
-    }
 }
 
 fn show_record(

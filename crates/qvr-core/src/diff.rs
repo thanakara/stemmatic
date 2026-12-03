@@ -1,4 +1,4 @@
-//! Semantic diff of two commits (Design: M3 `diff --eval`).
+//! Diff of two commits: what changed, not whether it got better (qvr doesn't evaluate).
 //!
 //! Both record lists are sorted by `chunk_id`, so one merge-join gives the added (B only),
 //! removed (A only) and common ids. A common id at the same location is unchanged without
@@ -9,19 +9,15 @@
 //! the two record lists.
 //!
 //! Cosine drift (`1 - cos`) is reported only when both commits share a space fingerprint:
-//! across models the vectors aren't comparable. An eval set works across models, though:
-//! each side is searched with its own space's query vectors, and the top-k ids are compared.
-
-use std::collections::HashSet;
+//! across models the vectors aren't comparable.
 
 use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::error::Result;
-use crate::eval::EvalSet;
 use crate::id::ObjectId;
-use crate::search::{CommitView, Hit, dot};
 use crate::store::Store;
+use crate::view::{CommitView, dot};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DiffReport {
@@ -39,7 +35,6 @@ pub struct DiffReport {
     pub unchanged: usize,
     /// Over the re-embedded chunks; `None` across spaces.
     pub drift: Option<Drift>,
-    pub eval: Option<EvalReport>,
 }
 
 /// Cosine distance (`1 - cos`) of the re-embedded chunks; all zero when there are none.
@@ -60,44 +55,8 @@ pub struct Moved {
     pub distance: f32,
 }
 
-/// How each side's top-k results compare for the eval set's queries.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct EvalReport {
-    pub name: String,
-    pub k: usize,
-    pub queries: usize,
-    /// Mean over queries of |A ∩ B| / |A ∪ B| of the top-k ids.
-    pub jaccard: f64,
-    /// Mean over queries of |A ∩ B| / |A|: how much of A's top-k B still finds.
-    pub recall: f64,
-    /// Queries whose results changed, lowest Jaccard first.
-    pub most_changed: Vec<QueryChange>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct QueryChange {
-    pub id: String,
-    pub text: Option<String>,
-    pub jaccard: f64,
-    pub recall: f64,
-    /// In B's top-k but not A's, in B's rank order.
-    pub entered: Vec<String>,
-    /// In A's top-k but not B's, in A's rank order.
-    pub left: Vec<String>,
-}
-
-/// Compare commit `a` with commit `b`, listing at most `top` most-moved chunks and
-/// most-changed queries.
-pub fn diff(
-    store: &Store,
-    a: ObjectId,
-    b: ObjectId,
-    eval: Option<&EvalSet>,
-    top: usize,
-) -> Result<DiffReport> {
-    if let Some(set) = eval {
-        set.validate()?;
-    }
+/// Compare commit `a` with commit `b`, listing at most `top` most-moved chunks.
+pub fn diff(store: &Store, a: ObjectId, b: ObjectId, top: usize) -> Result<DiffReport> {
     let (va, vb) = rayon::join(|| CommitView::open(store, a), || CommitView::open(store, b));
     let (va, vb) = (va?, vb?);
     let same_space = va.commit.space.fingerprint == vb.commit.space.fingerprint;
@@ -155,9 +114,6 @@ pub fn diff(
             .filter_map(|(&(i, _), d)| d.map(|d| (ra[i].chunk_id.as_str(), d)));
         drift_stats(changed.collect(), top)
     });
-    let eval = eval
-        .map(|set| eval_report(set, &va, &vb, top))
-        .transpose()?;
     Ok(DiffReport {
         a,
         b,
@@ -167,7 +123,6 @@ pub fn diff(
         reembedded,
         unchanged,
         drift,
-        eval,
     })
 }
 
@@ -213,75 +168,4 @@ fn drift_stats(mut changed: Vec<(&str, f32)>, top: usize) -> Drift {
             })
             .collect(),
     }
-}
-
-fn eval_report(set: &EvalSet, va: &CommitView, vb: &CommitView, top: usize) -> Result<EvalReport> {
-    let (qa, qb) = (
-        set.vectors_for(&va.commit.space)?,
-        set.vectors_for(&vb.commit.space)?,
-    );
-    let (ha, hb) = rayon::join(|| va.top_k(&qa, set.k), || vb.top_k(&qb, set.k));
-    let (ha, hb) = (ha?, hb?);
-    let ids = |view: &CommitView, hits: &[Hit]| -> Vec<String> {
-        hits.iter()
-            .map(|h| view.records()[h.index as usize].chunk_id.clone())
-            .collect()
-    };
-    let mut changes: Vec<(usize, QueryChange)> = Vec::with_capacity(set.queries.len());
-    let (mut jaccard_sum, mut recall_sum) = (0.0, 0.0);
-    for (qi, query) in set.queries.iter().enumerate() {
-        let (a, b) = (ids(va, &ha[qi]), ids(vb, &hb[qi]));
-        let (sa, sb): (HashSet<&str>, HashSet<&str>) = (
-            a.iter().map(String::as_str).collect(),
-            b.iter().map(String::as_str).collect(),
-        );
-        let common = sa.intersection(&sb).count();
-        let union = sa.len() + sb.len() - common;
-        let jaccard = if union == 0 {
-            1.0
-        } else {
-            common as f64 / union as f64
-        };
-        let recall = if sa.is_empty() {
-            1.0
-        } else {
-            common as f64 / sa.len() as f64
-        };
-        jaccard_sum += jaccard;
-        recall_sum += recall;
-        if common < union {
-            let entered = b
-                .iter()
-                .filter(|id| !sa.contains(id.as_str()))
-                .cloned()
-                .collect();
-            let left = a
-                .iter()
-                .filter(|id| !sb.contains(id.as_str()))
-                .cloned()
-                .collect();
-            changes.push((
-                qi,
-                QueryChange {
-                    id: query.id.clone(),
-                    text: query.text.clone(),
-                    jaccard,
-                    recall,
-                    entered,
-                    left,
-                },
-            ));
-        }
-    }
-    // Lowest Jaccard first, ties in query order.
-    changes.sort_by(|(i, x), (j, y)| x.jaccard.total_cmp(&y.jaccard).then(i.cmp(j)));
-    let n = set.queries.len() as f64;
-    Ok(EvalReport {
-        name: set.name.clone(),
-        k: set.k,
-        queries: set.queries.len(),
-        jaccard: jaccard_sum / n,
-        recall: recall_sum / n,
-        most_changed: changes.into_iter().take(top).map(|(_, c)| c).collect(),
-    })
 }
