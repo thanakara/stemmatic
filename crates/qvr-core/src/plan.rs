@@ -7,10 +7,9 @@
 //! fingerprint changed (both sides known and different), every kept chunk is stale; so it is
 //! when the input lacks a hash kind the commit records, and `all_stale` then says which.
 
-use std::collections::{HashSet, VecDeque};
-
 use crate::commit::Commit;
 use crate::error::{Error, Result};
+use crate::history::History;
 use crate::id::ObjectId;
 use crate::index::{Index, Lineage, Model, Space};
 use crate::manifest;
@@ -233,20 +232,13 @@ pub fn status(store: &Store) -> Result<Status> {
         staged.deleted = count - staged.updated;
     }
 
-    let mut upstreams = Vec::new();
-    if let (Head::Branch(branch), Some(local)) = (&head, commit) {
-        for remote in store.remotes()?.into_keys() {
-            if let Some(theirs) = store.read_remote_ref(&remote, branch)? {
-                let (mine, other) = (ancestors(store, local)?, ancestors(store, theirs)?);
-                upstreams.push(Upstream {
-                    remote,
-                    commit: theirs,
-                    ahead: mine.difference(&other).count(),
-                    behind: other.difference(&mine).count(),
-                });
-            }
+    let upstreams = match (&head, commit) {
+        (Head::Branch(branch), Some(local)) => {
+            let remotes: Vec<String> = store.remotes()?.into_keys().collect();
+            History::new(store).upstreams(&remotes, branch, local)?
         }
-    }
+        _ => Vec::new(),
+    };
     Ok(Status {
         head,
         commit,
@@ -279,16 +271,4 @@ fn present(store: &Store, commit: &Commit, ids: &[&str]) -> Result<Vec<bool>> {
         i = end;
     }
     Ok(out)
-}
-
-/// `tip` and every ancestor we have locally.
-fn ancestors(store: &Store, tip: ObjectId) -> Result<HashSet<ObjectId>> {
-    let mut seen = HashSet::new();
-    let mut queue = VecDeque::from([tip]);
-    while let Some(id) = queue.pop_front() {
-        if seen.insert(id) && store.has(id, crate::object::ObjectKind::Json) {
-            queue.extend(Commit::read(store, id)?.parents);
-        }
-    }
-    Ok(seen)
 }

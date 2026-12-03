@@ -1,8 +1,8 @@
 use arrow_buffer::ScalarBuffer;
 use qvr_core::{
-    AddOptions, Commit, CommitOptions, Error, Head, Model, ObjectId, PromoteOptions, Store, add,
-    branches, checkout, checkout_orphan, commit, create_branch, current_branch, delete_branch, log,
-    merge_ff_only, promote, resolve,
+    AddOptions, Commit, CommitOptions, Error, Head, Model, ObjectId, PromoteOptions, Relation,
+    Store, add, branch_list, branches, checkout, checkout_orphan, commit, create_branch,
+    current_branch, delete_branch, log, merge_ff_only, promote, resolve,
 };
 
 fn tmp_store() -> (tempfile::TempDir, Store) {
@@ -295,6 +295,51 @@ fn promote_refuses_staged_changes_and_detached_head() {
     let err = promote(&store, "model/b", &at(3)).unwrap_err();
     assert!(matches!(err, Error::DetachedHead), "{err:?}");
     assert_eq!(store.read_ref("main").unwrap(), Some(c1));
+}
+
+#[test]
+fn branch_list_relates_branches_to_the_current_one() {
+    let (_dir, store) = tmp_store();
+    let c1 = commit_one(&store, "a", 1);
+    create_branch(&store, "keep", "HEAD").unwrap();
+    checkout_orphan(&store, "model/b", false).unwrap();
+    let b1 = commit_model_b(&store, &["x"], 2);
+    checkout_orphan(&store, "other", false).unwrap();
+    commit_model_b(&store, &["y"], 3);
+    checkout(&store, "main", false, false).unwrap();
+    let c2 = commit_one(&store, "b", 4);
+    let p = promote(&store, "model/b", &at(5)).unwrap().new;
+    store.add_remote("origin", "unused").unwrap();
+    store.write_remote_ref("origin", "main", c2).unwrap();
+    store.write_remote_ref("origin", "keep", c2).unwrap();
+
+    let list = branch_list(&store).unwrap();
+    let row = |name: &str| list.iter().find(|b| b.name == name).unwrap();
+    let names: Vec<&str> = list.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(names, ["keep", "main", "model/b", "other"]);
+
+    let main = row("main");
+    assert!(main.current && main.relation.is_none());
+    assert_eq!(main.tip.as_ref().unwrap().0, p);
+    // origin/main is at c2: main has the promote commit and model/b's commit on top.
+    let up = &main.upstreams[0];
+    assert_eq!((up.remote.as_str(), up.ahead, up.behind), ("origin", 2, 0));
+
+    assert_eq!(row("model/b").relation, Some(Relation::Promoted));
+    assert_eq!(row("model/b").tip.as_ref().unwrap().0, b1);
+    assert_eq!(row("keep").relation, Some(Relation::Contained));
+    assert_eq!(row("keep").tip.as_ref().unwrap().0, c1);
+    let up = &row("keep").upstreams[0];
+    assert_eq!((up.ahead, up.behind), (0, 1));
+    assert_eq!(row("other").relation, None);
+    assert!(row("other").upstreams.is_empty());
+
+    // An unborn current branch comes first, and nothing relates to it.
+    checkout_orphan(&store, "next", false).unwrap();
+    let list = branch_list(&store).unwrap();
+    assert_eq!((list[0].name.as_str(), list[0].current), ("next", true));
+    assert!(list[0].tip.is_none());
+    assert!(list.iter().all(|b| b.relation.is_none()));
 }
 
 #[test]

@@ -8,6 +8,7 @@ pub mod commit;
 mod diff;
 mod error;
 mod gc;
+mod history;
 mod id;
 pub mod index;
 pub mod ingest;
@@ -30,8 +31,9 @@ pub use add::{
     sibling_ids,
 };
 pub use branch::{
-    Checkout, Merge, Promote, PromoteOptions, branches, checkout, checkout_orphan, create_branch,
-    current_branch, delete_branch, merge_ff_only, promote,
+    BranchInfo, Checkout, Merge, Promote, PromoteOptions, Relation, branch_list, branches,
+    checkout, checkout_orphan, create_branch, current_branch, delete_branch, merge_ff_only,
+    promote,
 };
 pub use commit::{Chunker, Commit, CommitOptions, commit};
 pub use diff::{DiffReport, Drift, Moved, diff};

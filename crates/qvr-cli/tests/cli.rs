@@ -299,10 +299,9 @@ fn branch_checkout_merge() {
     ok(d, &["add", "vectors.npy"]);
     ok(d, &["commit", "-m", "first"]);
     assert!(ok(d, &["branch", "side"]).starts_with("Created branch side at "));
-    let list = ok(d, &["branch"]);
-    assert!(
-        list.contains("* main\t") && list.contains("  side\t"),
-        "{list}"
+    assert_eq!(
+        ok(d, &["branch"]),
+        "(unspecified)  4-d\n  * main\n    side  in main\n"
     );
 
     assert!(ok(d, &["checkout", "side"]).starts_with("Switched to branch side"));
@@ -316,9 +315,72 @@ fn branch_checkout_merge() {
     assert!(ok(d, &["checkout", "HEAD~1"]).starts_with("HEAD is now detached at "));
     assert!(ok(d, &["branch"]).contains("* (HEAD detached at "));
     assert!(ok(d, &["checkout", "--orphan", "model/b"]).contains("(no commits yet)"));
-    assert!(ok(d, &["branch"]).contains("* model/b (no commits yet)"));
+    assert!(
+        ok(d, &["branch"]).starts_with("(no commits yet)\n  * model/b\n\n(unspecified)  4-d\n")
+    );
     ok(d, &["checkout", "main"]);
     assert!(ok(d, &["branch", "-d", "side"]).starts_with("Deleted branch side"));
+}
+
+#[test]
+fn branch_lists_each_space_once_and_notes_only_exceptions() {
+    let dir = workspace();
+    let d = dir.path();
+    let remote = tempfile::tempdir().unwrap();
+    ok(
+        d,
+        &[
+            "remote",
+            "add",
+            "origin",
+            &remote.path().display().to_string(),
+        ],
+    );
+    ok(d, &["add", "vectors.npy", "--model", "m1"]);
+    ok(d, &["commit", "-m", "one"]);
+    ok(d, &["push"]);
+    ok(d, &["branch", "keep"]); // stays at main's old tip
+    ok(d, &["checkout", "--orphan", "cand"]);
+    ok(d, &["add", "vectors.npy", "--model", "m2"]);
+    ok(d, &["commit", "-m", "two"]);
+    ok(d, &["checkout", "--orphan", "norm"]); // m1 again, but normalized: another space
+    ok(d, &["add", "vectors.npy", "--model", "m1", "--normalized"]);
+    ok(d, &["commit", "-m", "three"]);
+    ok(d, &["checkout", "main"]);
+    ok(d, &["promote", "cand"]);
+
+    // main shares m2 with cand; the two m1 spaces name only the field that differs.
+    assert_eq!(
+        ok(d, &["branch"]),
+        "m2  4-d\n    cand  promoted to main\n  * main  origin: 2 ahead\n\n\
+         m1  4-d, not normalized\n    keep  in main\n\n\
+         m1  4-d, normalized\n    norm\n"
+    );
+    let v = ok(d, &["branch", "-v"]);
+    assert!(v.starts_with("m2, 4 x f32  fp "), "{v}");
+    assert!(v.contains("\nm1, 4 x f32, normalized  fp "), "{v}");
+    let main = v.lines().find(|l| l.starts_with("  * main")).unwrap();
+    assert!(
+        main.ends_with("  [origin: 2 ahead] promote cand (m1 -> m2)"),
+        "{v}"
+    );
+    let norm = v.lines().find(|l| l.starts_with("    norm")).unwrap();
+    assert!(norm.ends_with("  three") && !norm.contains('['), "{v}");
+
+    // In sync: silent by default, said with -v.
+    ok(d, &["push"]);
+    assert!(ok(d, &["branch"]).contains("\n  * main\n"));
+    assert!(ok(d, &["branch", "-v"]).contains("[origin: up to date] promote cand"));
+    assert_eq!(ok(d, &["branch", "-r"]), "m2  4-d\n    origin/main\n");
+    fails(d, &["branch", "-r", "x"], 2);
+
+    // An unborn current branch heads the list; with no current tip, nothing is "in" it.
+    ok(d, &["checkout", "--orphan", "next"]);
+    let list = ok(d, &["branch"]);
+    assert!(
+        list.starts_with("(no commits yet)\n  * next\n\nm2  4-d\n    cand\n"),
+        "{list}"
+    );
 }
 
 #[test]

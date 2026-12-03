@@ -133,9 +133,17 @@ enum Command {
         #[arg(long)]
         ids: Option<PathBuf>,
     },
-    /// List branches (current marked `*`), create NAME at START, or delete with -d / -D.
+    /// List branches under a heading per embedding space (current marked `*`), create NAME at
+    /// START, or delete with -d / -D. Notes only exceptions: a branch promoted to or contained
+    /// in the current one, and one out of sync with its remote (as of the last fetch).
     Branch {
         name: Option<String>,
+        /// Also show each tip's sha and subject, every upstream, and the full space.
+        #[arg(short, long, conflicts_with = "name")]
+        verbose: bool,
+        /// List remote-tracking refs instead.
+        #[arg(short, long, conflicts_with = "name")]
+        remotes: bool,
         /// Revision the new branch starts at.
         #[arg(default_value = "HEAD")]
         start: String,
@@ -482,6 +490,8 @@ fn execute(command: Command) -> qvr_core::Result<()> {
         }
         Command::Branch {
             name,
+            verbose,
+            remotes,
             start,
             delete,
             force_delete,
@@ -496,26 +506,21 @@ fn execute(command: Command) -> qvr_core::Result<()> {
                     let id = qvr_core::create_branch(&store, &name, &start)?;
                     println!("Created branch {name} at {}", id.short());
                 }
-                None => {
-                    let current = qvr_core::current_branch(&store)?;
-                    if let Head::Detached(id) = store.head()? {
-                        println!("* (HEAD detached at {})", id.short());
+                None if remotes => {
+                    let mut rows = Vec::new();
+                    for remote in store.remotes()?.into_keys() {
+                        for (b, id) in store.remote_refs(&remote)? {
+                            rows.push(Row {
+                                current: false,
+                                name: format!("{remote}/{b}"),
+                                tip: Some((id, Commit::read(&store, id)?)),
+                                notes: Vec::new(),
+                            });
+                        }
                     }
-                    let list = qvr_core::branches(&store)?;
-                    if let Some(b) = &current
-                        && !list.iter().any(|(n, _)| n == b)
-                    {
-                        println!("* {b} (no commits yet)");
-                    }
-                    for (b, id) in list {
-                        let mark = if current.as_deref() == Some(&b) {
-                            '*'
-                        } else {
-                            ' '
-                        };
-                        println!("{mark} {b}\t{}", id.short());
-                    }
+                    print_branches(&rows, verbose);
                 }
+                None => print_branches(&branch_rows(&store, verbose)?, verbose),
             }
         }
         Command::Checkout {
@@ -709,14 +714,8 @@ fn execute(command: Command) -> qvr_core::Result<()> {
             }
             if let Head::Branch(b) = &s.head {
                 for up in &s.upstreams {
-                    let state = match (up.ahead, up.behind) {
-                        (0, 0) => "up to date".to_owned(),
-                        (a, 0) => format!("{a} ahead"),
-                        (0, b) => format!("{b} behind"),
-                        (a, b) => format!("{a} ahead, {b} behind (diverged)"),
-                    };
                     // status never contacts the remote: it compares with the tracking ref.
-                    println!("{}/{b} (as of last fetch): {state}", up.remote);
+                    println!("{}/{b} (as of last fetch): {}", up.remote, sync_state(up));
                 }
             }
             let st = &s.staged;
@@ -920,14 +919,160 @@ fn describe_model(m: &Model) -> String {
         .map_or_else(|| m.name.clone(), |r| format!("{}@{r}", m.name))
 }
 
+/// `model@rev`, or `(unspecified)`.
+fn model_label(s: &qvr_core::Space) -> String {
+    s.model
+        .as_ref()
+        .map_or_else(|| "(unspecified)".to_owned(), describe_model)
+}
+
 /// `model@rev, dims x dtype[, normalized]`.
 fn describe_space(s: &qvr_core::Space) -> String {
-    let model = s
-        .model
-        .as_ref()
-        .map_or_else(|| "(unspecified)".to_owned(), describe_model);
     let normalized = if s.normalized { ", normalized" } else { "" };
-    format!("{model}, {} x {}{normalized}", s.dims, s.dtype)
+    format!("{}, {} x {}{normalized}", model_label(s), s.dims, s.dtype)
+}
+
+/// `up to date`, `N ahead`, `N behind` or `A ahead, B behind (diverged)`.
+fn sync_state(up: &qvr_core::Upstream) -> String {
+    match (up.ahead, up.behind) {
+        (0, 0) => "up to date".to_owned(),
+        (a, 0) => format!("{a} ahead"),
+        (0, b) => format!("{b} behind"),
+        (a, b) => format!("{a} ahead, {b} behind (diverged)"),
+    }
+}
+
+/// One line of `qvr branch`.
+struct Row {
+    current: bool,
+    name: String,
+    /// `None` for a branch with no commits yet.
+    tip: Option<(qvr_core::ObjectId, Commit)>,
+    notes: Vec<String>,
+}
+
+/// The local branches (and a detached HEAD) with their notes: the relation to the current
+/// branch, and upstreams that are out of sync (all of them with `verbose`).
+fn branch_rows(store: &Store, verbose: bool) -> qvr_core::Result<Vec<Row>> {
+    let mut rows = Vec::new();
+    if let Head::Detached(id) = store.head()? {
+        rows.push(Row {
+            current: true,
+            name: format!("(HEAD detached at {})", id.short()),
+            tip: Some((id, Commit::read(store, id)?)),
+            notes: Vec::new(),
+        });
+    }
+    let current = qvr_core::current_branch(store)?.unwrap_or_default();
+    for b in qvr_core::branch_list(store)? {
+        let mut notes = Vec::new();
+        match b.relation {
+            Some(qvr_core::Relation::Promoted) => notes.push(format!("promoted to {current}")),
+            Some(qvr_core::Relation::Contained) => notes.push(format!("in {current}")),
+            None => {}
+        }
+        for up in &b.upstreams {
+            if verbose || up.ahead + up.behind > 0 {
+                notes.push(format!("{}: {}", up.remote, sync_state(up)));
+            }
+        }
+        rows.push(Row {
+            current: b.current,
+            name: b.name,
+            tip: b.tip,
+            notes,
+        });
+    }
+    Ok(rows)
+}
+
+/// `rows` under one heading per embedding space: the current row's space first, then in
+/// order of appearance; branches with no commits under `(no commits yet)`.
+fn print_branches(rows: &[Row], verbose: bool) {
+    type Space<'a> = Option<&'a qvr_core::commit::CommitSpace>;
+    let mut groups: Vec<(Space, Vec<&Row>)> = Vec::new();
+    for row in rows {
+        let space = row.tip.as_ref().map(|(_, c)| &c.space);
+        let fp = space.map(|s| &s.fingerprint);
+        match groups
+            .iter_mut()
+            .find(|(s, _)| s.map(|s| &s.fingerprint) == fp)
+        {
+            Some((_, group)) => group.push(row),
+            None => groups.push((space, vec![row])),
+        }
+    }
+    if let Some(i) = groups.iter().position(|(_, g)| g.iter().any(|r| r.current)) {
+        let group = groups.remove(i);
+        groups.insert(0, group);
+    }
+
+    let plain: Vec<String> = groups.iter().map(|(s, _)| heading(*s, verbose)).collect();
+    let mut labels = plain.clone();
+    // Spaces that would read the same (the plain heading leaves out dtype and normalized):
+    // name only the fields that tell them apart.
+    for (i, (space, _)) in groups.iter().enumerate() {
+        let Some(s) = space.map(|s| &s.space) else {
+            continue;
+        };
+        let twins: Vec<&qvr_core::Space> = groups
+            .iter()
+            .zip(&plain)
+            .filter(|(_, label)| **label == plain[i])
+            .filter_map(|((t, _), _)| t.map(|t| &t.space))
+            .collect();
+        if twins.iter().any(|t| t.dtype != s.dtype) {
+            labels[i] += &format!(", {}", s.dtype);
+        }
+        if twins.iter().any(|t| t.normalized != s.normalized) {
+            labels[i] += if s.normalized {
+                ", normalized"
+            } else {
+                ", not normalized"
+            };
+        }
+    }
+
+    let width = rows
+        .iter()
+        .map(|r| r.name.chars().count())
+        .max()
+        .unwrap_or(0);
+    for (i, ((_, group), label)) in groups.iter().zip(labels).enumerate() {
+        if i > 0 {
+            println!();
+        }
+        println!("{label}");
+        for r in group {
+            let mark = if r.current { '*' } else { ' ' };
+            let mut line = format!("  {mark} {:<width$}", r.name);
+            if verbose && let Some((id, c)) = &r.tip {
+                let notes = if r.notes.is_empty() {
+                    String::new()
+                } else {
+                    format!("[{}] ", r.notes.join("; "))
+                };
+                let subject = c.message.lines().next().unwrap_or_default();
+                line += &format!("  {}  {notes}{subject}", id.short());
+            } else if !r.notes.is_empty() {
+                line += &format!("  {}", r.notes.join("; "));
+            }
+            println!("{}", line.trim_end());
+        }
+    }
+}
+
+/// `model[@rev]  N-d`; with `verbose`, the full space and a short fingerprint.
+fn heading(space: Option<&qvr_core::commit::CommitSpace>, verbose: bool) -> String {
+    let Some(s) = space else {
+        return "(no commits yet)".to_owned();
+    };
+    if verbose {
+        let fp = s.fingerprint.get(..12).unwrap_or(&s.fingerprint);
+        format!("{}  fp {fp}", describe_space(&s.space))
+    } else {
+        format!("{}  {}-d", model_label(&s.space), s.space.dims)
+    }
 }
 
 fn print_diff(store: &Store, a: &str, b: &str, r: &qvr_core::DiffReport) -> qvr_core::Result<()> {

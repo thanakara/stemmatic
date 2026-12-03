@@ -1,6 +1,7 @@
-//! Branches: list, create, delete, checkout (HEAD only: there is no working tree) and
-//! fast-forward merge. One branch per embedding space is the intended use (Design §2.5).
+//! Branches: list (with how each relates to the current branch and its upstreams), create,
+//! delete, checkout (HEAD only: there is no working tree) and fast-forward merge. One branch per embedding space is the intended use (Design §2.5).
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -8,9 +9,11 @@ use std::path::Path;
 use crate::FORMAT_VERSION;
 use crate::commit::{Commit, now_unix, rfc3339};
 use crate::error::{Error, IoContext, Result};
+use crate::history::History;
 use crate::id::ObjectId;
 use crate::index::Index;
 use crate::object::ObjectKind;
+use crate::plan::Upstream;
 use crate::refs::{Head, remove_ref_file, validate_branch};
 use crate::remote::is_ancestor;
 use crate::rev::resolve;
@@ -46,6 +49,82 @@ pub(crate) fn scan_refs(dir: &Path) -> Result<Vec<(String, ObjectId)>> {
     let mut out = Vec::new();
     walk(dir, "", &mut out)?;
     out.sort_unstable();
+    Ok(out)
+}
+
+/// How a branch's tip relates to the current branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Relation {
+    /// A promote commit on the current branch took this tip's vectors.
+    Promoted,
+    /// The tip is in the current branch's history (fast-forwarded into it, or left behind).
+    Contained,
+}
+
+/// One local branch, as `qvr branch` lists it.
+#[derive(Debug, Clone)]
+pub struct BranchInfo {
+    pub name: String,
+    pub current: bool,
+    /// The tip and its commit; `None` for the current branch before its first commit.
+    pub tip: Option<(ObjectId, Commit)>,
+    /// `None` for the current branch itself, for unrelated branches and when HEAD is detached.
+    pub relation: Option<Relation>,
+    /// The branch compared with `<remote>/<name>`, for each remote with that tracking ref (as
+    /// of the last fetch: the remote isn't contacted).
+    pub upstreams: Vec<Upstream>,
+}
+
+/// Every local branch (an unborn current branch first, then by name) with its tip commit, its
+/// relation to the current branch and its upstreams. Reads each commit in the history once.
+pub fn branch_list(store: &Store) -> Result<Vec<BranchInfo>> {
+    let current = current_branch(store)?;
+    let current_tip = match &current {
+        Some(b) => store.read_ref(b)?,
+        None => None,
+    };
+    let mut history = History::new(store);
+    let mut contained = HashSet::new();
+    let mut promoted: HashSet<ObjectId> = HashSet::new();
+    if let Some(tip) = current_tip {
+        contained = history.ancestors(tip)?;
+        for &id in &contained {
+            promoted.extend(history.parents(id)?.iter().skip(1));
+        }
+    }
+    let remotes: Vec<String> = store.remotes()?.into_keys().collect();
+
+    let mut out = Vec::new();
+    if let Some(b) = &current
+        && current_tip.is_none()
+    {
+        out.push(BranchInfo {
+            name: b.clone(),
+            current: true,
+            tip: None,
+            relation: None,
+            upstreams: Vec::new(),
+        });
+    }
+    for (name, tip) in branches(store)? {
+        let is_current = current.as_deref() == Some(name.as_str());
+        let relation = if is_current {
+            None
+        } else if promoted.contains(&tip) {
+            Some(Relation::Promoted)
+        } else if contained.contains(&tip) {
+            Some(Relation::Contained)
+        } else {
+            None
+        };
+        out.push(BranchInfo {
+            upstreams: history.upstreams(&remotes, &name, tip)?,
+            tip: Some((tip, Commit::read(store, tip)?)),
+            name,
+            current: is_current,
+            relation,
+        });
+    }
     Ok(out)
 }
 
