@@ -183,6 +183,10 @@ class PromoteResult:
     new: str
     fast_forward: bool
     """The branch moved to the revision itself (same lineage); no commit was written."""
+    added: int
+    """Chunk ids the branch gained (all of them on a branch with no commits)."""
+    removed: int
+    """Chunk ids the branch lost: promote replaces the whole set."""
 
     @property
     def up_to_date(self) -> bool:
@@ -314,6 +318,8 @@ class Repo:
         A C-contiguous float32 array is read in place, without copying; don't modify it while
         `add` runs. Anything else (other dtypes, strided views) is converted first, which copies.
 
+        Without `model`, the rows get the model (and revision) of the branch's last commit.
+
         Lineage (optional, one entry per id): `texts` are hashed (blake3) to detect stale chunks
         and kept only with `store_text=True`; `source_hashes` identify each chunk's source
         document (32 bytes or 64 hex characters).
@@ -356,7 +362,8 @@ class Repo:
         store_text: bool = False,
     ) -> int:
         """Stage a file: `.npy` / `.safetensors` (ids from `ids_path`, default `<stem>.ids.txt`)
-        or a `.parquet` / `.arrow` table (`id`, `vector`, optional lineage columns)."""
+        or a `.parquet` / `.arrow` table (`id`, `vector`, optional lineage columns). Without
+        `model`, the rows get the branch's model, as in `add`."""
         rows, shards = self._inner.add_file(
             Path(path),
             ids=None if ids_path is None else Path(ids_path),

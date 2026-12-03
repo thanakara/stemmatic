@@ -239,6 +239,10 @@ pub struct Promote {
     pub new: ObjectId,
     /// The branch moved to `rev` itself (same lineage, or unborn); no commit was written.
     pub fast_forward: bool,
+    /// Chunk ids the branch gained: in `new`, not in `old` (all of them on an unborn branch).
+    pub added: usize,
+    /// Chunk ids the branch lost: in `old`, not in `new`. Promote replaces the whole set.
+    pub removed: usize,
 }
 
 impl Promote {
@@ -254,7 +258,8 @@ impl Promote {
 /// `rev`'s vectors, and it only moves forward, so pushes and other clones' pulls fast-forward.
 ///
 /// An unborn branch, or a tip that is an ancestor of `rev`, simply fast-forwards. Promoting
-/// content the branch already has does nothing.
+/// content the branch already has does nothing. The result counts the chunk ids the branch
+/// gained and lost, since a candidate embedded from an older corpus silently drops newer ids.
 pub fn promote(store: &Store, rev: &str, opts: &PromoteOptions) -> Result<Promote> {
     let _lock = store.lock()?;
     let Head::Branch(branch) = store.head()? else {
@@ -265,10 +270,13 @@ pub fn promote(store: &Store, rev: &str, opts: &PromoteOptions) -> Result<Promot
     }
     let theirs = resolve(store, rev)?;
     let old = store.read_ref(&branch)?;
+    let b = Commit::read(store, theirs)?;
     let ours = match old {
         Some(ours) if ours != theirs && !is_ancestor(store, ours, theirs)? => ours,
         _ => {
             let fast_forward = old != Some(theirs);
+            let a = old.map(|id| Commit::read(store, id)).transpose()?;
+            let (added, removed) = id_delta(store, a.as_ref(), &b)?;
             if fast_forward {
                 store.write_ref(&branch, theirs)?;
             }
@@ -277,19 +285,24 @@ pub fn promote(store: &Store, rev: &str, opts: &PromoteOptions) -> Result<Promot
                 old,
                 new: theirs,
                 fast_forward,
+                added,
+                removed,
             });
         }
     };
 
-    let (a, b) = (Commit::read(store, ours)?, Commit::read(store, theirs)?);
+    let a = Commit::read(store, ours)?;
     if a.space == b.space && a.manifest == b.manifest && a.chunker == b.chunker {
         return Ok(Promote {
             branch,
             old,
             new: ours,
             fast_forward: false,
+            added: 0,
+            removed: 0,
         });
     }
+    let (added, removed) = id_delta(store, Some(&a), &b)?;
     let mut parents = vec![ours];
     if !is_ancestor(store, theirs, ours)? {
         parents.push(theirs);
@@ -321,5 +334,32 @@ pub fn promote(store: &Store, rev: &str, opts: &PromoteOptions) -> Result<Promot
         old,
         new,
         fast_forward: false,
+        added,
+        removed,
     })
+}
+
+/// (ids only in `new`, ids only in `old`): one merge-join over the two sorted manifests.
+fn id_delta(store: &Store, old: Option<&Commit>, new: &Commit) -> Result<(usize, usize)> {
+    let Some(old) = old else {
+        return Ok((new.stats.count as usize, 0));
+    };
+    if old.manifest == new.manifest {
+        return Ok((0, 0));
+    }
+    let (a, b) = rayon::join(|| old.records(store), || new.records(store));
+    let (a, b) = (a?, b?);
+    let (mut i, mut j, mut common) = (0, 0, 0);
+    while i < a.len() && j < b.len() {
+        match a[i].chunk_id.cmp(&b[j].chunk_id) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => {
+                common += 1;
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    Ok((b.len() - common, a.len() - common))
 }

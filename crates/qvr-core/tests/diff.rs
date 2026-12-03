@@ -90,7 +90,7 @@ fn self_diff_is_identity() {
     assert_eq!((drift.count, drift.mean, drift.max), (0, 0.0, 0.0));
     assert!(drift.most_moved.is_empty());
 
-    // Re-adding identical vectors moves them to a new shard, but that's not a change.
+    // Re-adding identical vectors keeps their old location (commit), and is no change.
     let same: Vec<String> = ids(n).into_iter().step_by(97).collect();
     let all = unit(1, n, d);
     let values: Vec<f32> = (0..n)
@@ -98,7 +98,7 @@ fn self_diff_is_identity() {
         .flat_map(|i| all[i * d..(i + 1) * d].to_vec())
         .collect();
     stage(&store, &same, values, d, "model-a");
-    let b = commit_now(&store, "same vectors, new shard");
+    let b = commit_now(&store, "same vectors again");
     let (va, vb) = (
         CommitView::open(&store, a).unwrap(),
         CommitView::open(&store, b).unwrap(),
@@ -109,7 +109,7 @@ fn self_diff_is_identity() {
         .zip(vb.records())
         .filter(|(x, y)| x.location != y.location)
         .count();
-    assert_eq!(relocated, same.len(), "the re-added rows did move");
+    assert_eq!(relocated, 0, "identical re-adds keep their location");
     drop((va, vb));
     let r = diff(&store, a, b, 10).unwrap();
     assert_eq!(

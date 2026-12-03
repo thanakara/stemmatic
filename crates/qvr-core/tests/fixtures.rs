@@ -67,7 +67,8 @@ fn build(workdir: &Path) -> Store {
     store
 }
 
-/// Every persistent file under `root`, by `/`-separated relative path (lock, tmp/, index excluded).
+/// Every persistent file under `root`, by `/`-separated relative path. Excluded: lock, tmp/,
+/// index, and `.gitignore` (not part of the format; a `*` in the fixture would hide it from git).
 fn snapshot(root: &Path) -> BTreeMap<String, Vec<u8>> {
     fn walk(dir: &Path, root: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
         for entry in fs::read_dir(dir).unwrap() {
@@ -78,7 +79,7 @@ fn snapshot(root: &Path) -> BTreeMap<String, Vec<u8>> {
                 .map(|c| c.as_os_str().to_string_lossy())
                 .collect::<Vec<_>>()
                 .join("/");
-            if matches!(rel.as_str(), "lock" | "index" | "tmp") {
+            if matches!(rel.as_str(), "lock" | "index" | "tmp" | ".gitignore") {
                 continue;
             }
             if path.is_dir() {

@@ -19,6 +19,7 @@ use crate::table::Table;
 
 #[derive(Debug, Clone)]
 pub struct AddOptions {
+    /// `None` reuses the model of the branch's tip commit (none on an unborn branch).
     pub model: Option<Model>,
     pub normalized: bool,
     /// The added rows are the complete set; on commit, all other rows are deleted.
@@ -53,6 +54,8 @@ pub struct AddReport {
     pub rows: usize,
     pub dims: usize,
     pub shards: Vec<ObjectId>,
+    /// The model the rows were staged with (given, or the branch's).
+    pub model: Option<Model>,
 }
 
 /// Add `ids` with row-major `vectors` (`ids.len() * dims` floats, not copied).
@@ -100,15 +103,21 @@ pub fn add_with_lineage<S: AsRef<str> + Sync>(
     }
     let _lock = store.lock()?;
     let mut index = Index::load(store)?;
+    // The branch's space is fixed by its commits; fail here, not at commit time.
+    let branch_space = match commit::branch_tip(store) {
+        Ok((_, Some(tip))) => Some(Commit::read(store, tip)?.space.space),
+        Ok((_, None)) | Err(Error::DetachedHead) => None,
+        Err(e) => return Err(e),
+    };
+    // No model given: the branch's (unborn and detached have none to offer).
+    let model = opts
+        .model
+        .clone()
+        .or_else(|| branch_space.as_ref().and_then(|s| s.model.clone()));
     if index.space.is_none() {
-        // The branch's space is fixed by its commits; fail here, not at commit time.
-        match commit::branch_tip(store) {
-            Ok((_, Some(tip))) => index.space = Some(Commit::read(store, tip)?.space.space),
-            Ok((_, None)) | Err(Error::DetachedHead) => {}
-            Err(e) => return Err(e),
-        }
+        index.space = branch_space;
     }
-    index.check_space(&Space::f32(dims, opts.model.clone(), opts.normalized))?;
+    index.check_space(&Space::f32(dims, model.clone(), opts.normalized))?;
     validate_ids(ids)?;
 
     let per_shard = opts
@@ -159,7 +168,12 @@ pub fn add_with_lineage<S: AsRef<str> + Sync>(
     index.stage(staged)?;
     index.save(store)?;
     tracing::info!(rows, shards = shards.len(), "added");
-    Ok(AddReport { rows, dims, shards })
+    Ok(AddReport {
+        rows,
+        dims,
+        shards,
+        model,
+    })
 }
 
 /// Add any supported file by extension: `.npy` / `.safetensors` (ids from `ids`, default

@@ -167,6 +167,8 @@ fn promote_switches_main_to_another_models_vectors_and_keeps_history() {
     let p = promote(&store, "model/b", &at(4)).unwrap();
     assert!(!p.fast_forward && !p.up_to_date());
     assert_eq!((p.branch.as_str(), p.old), ("main", Some(c2)));
+    // main had a, b; it now holds exactly x, y.
+    assert_eq!((p.added, p.removed), (2, 2));
     let (pc, bc) = (
         Commit::read(&store, p.new).unwrap(),
         Commit::read(&store, b1).unwrap(),
@@ -182,15 +184,81 @@ fn promote_switches_main_to_another_models_vectors_and_keeps_history() {
     assert_eq!(resolve(&store, "main~1").unwrap(), c2);
 
     // Promoting the same content again is a no-op.
-    assert!(promote(&store, "model/b", &at(5)).unwrap().up_to_date());
+    let again = promote(&store, "model/b", &at(5)).unwrap();
+    assert!(again.up_to_date());
+    assert_eq!((again.added, again.removed), (0, 0));
     // model/b's commits stay reachable through the promote commit.
     delete_branch(&store, "model/b", false).unwrap();
 
-    // Promoting an ancestor rolls back, with one parent (it's already in the history).
+    // Rollback: promoting `main~1` restores c2's exact content and space, as a new commit with
+    // one parent (c2 is already in the history), so main still only moves forward.
     let r = promote(&store, "main~1", &at(6)).unwrap();
-    let rc = Commit::read(&store, r.new).unwrap();
+    assert!(!r.fast_forward);
+    assert_eq!((r.old, r.added, r.removed), (Some(p.new), 2, 2));
+    let (rc, c2c) = (
+        Commit::read(&store, r.new).unwrap(),
+        Commit::read(&store, c2).unwrap(),
+    );
     assert_eq!(rc.parents, vec![p.new]);
-    assert_eq!(rc.manifest, Commit::read(&store, c2).unwrap().manifest);
+    assert_eq!(rc.message, "promote main~1 (b -> 2-d vectors)");
+    assert_eq!((&rc.manifest, &rc.shards), (&c2c.manifest, &c2c.shards));
+    assert_eq!(rc.space, c2c.space);
+    let d = qvr_core::diff(&store, c2, r.new, 0).unwrap();
+    assert_eq!((d.added, d.removed, d.reembedded), (0, 0, 0));
+    let ids: Vec<ObjectId> = log(&store, r.new).map(|c| c.unwrap().0).collect();
+    assert_eq!(ids, vec![r.new, p.new, c2, c1], "history kept");
+}
+
+/// `add` without a model reuses the branch tip's model and revision; an orphan has none.
+#[test]
+fn add_defaults_to_the_branchs_model() {
+    let (_dir, store) = tmp_store();
+    checkout_orphan(&store, "model/b", false).unwrap();
+    let with_rev = AddOptions {
+        model: Some(Model {
+            name: "b".into(),
+            revision: Some("r1".into()),
+        }),
+        ..AddOptions::default()
+    };
+    add_one(&store, "a", &with_rev);
+    commit(&store, &CommitOptions::default()).unwrap();
+
+    let r = add(
+        &store,
+        &["c"],
+        vec![0.0, 1.0].into(),
+        2,
+        &AddOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(r.model, with_rev.model);
+    let id = commit(&store, &CommitOptions::default()).unwrap();
+    assert_eq!(
+        Commit::read(&store, id).unwrap().space.space.model,
+        with_rev.model
+    );
+
+    // An explicit other model is still refused; an orphan branch has no default.
+    let other = AddOptions {
+        model: Some(Model {
+            name: "b".into(),
+            revision: None,
+        }),
+        ..AddOptions::default()
+    };
+    let err = add(&store, &["d"], vec![0.0, 1.0].into(), 2, &other).unwrap_err();
+    assert!(matches!(err, Error::SpaceMismatch { .. }), "{err:?}");
+    checkout_orphan(&store, "fresh", false).unwrap();
+    let r = add(
+        &store,
+        &["d"],
+        vec![0.0, 1.0].into(),
+        2,
+        &AddOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(r.model, None);
 }
 
 #[test]
@@ -203,10 +271,12 @@ fn promote_fast_forwards_same_lineage_and_unborn_branches() {
     let p = promote(&store, "side", &at(3)).unwrap();
     assert!(p.fast_forward);
     assert_eq!((p.old, p.new), (Some(c1), c2));
+    assert_eq!((p.added, p.removed), (1, 0));
 
     checkout_orphan(&store, "fresh", false).unwrap();
     let p = promote(&store, "main", &at(4)).unwrap();
     assert!(p.fast_forward);
+    assert_eq!((p.added, p.removed), (2, 0), "unborn: every id is new");
     assert_eq!((p.old, store.read_ref("fresh").unwrap()), (None, Some(c2)));
 }
 

@@ -112,13 +112,14 @@ def test_promote_another_model_then_push_pull_and_delete(
     b.pull(progress=False)
 
     a.checkout("model/large", orphan=True)
-    a.add(ids(50), embeddings(50, dims=32, seed=1), model="large")
+    a.add(ids(48), embeddings(48, dims=32, seed=1), model="large")  # from an older corpus
     large = a.commit("large")
     a.push("origin", "model/large", progress=False)
     a.checkout("main")
 
     promoted = a.promote("model/large")
     assert (promoted.branch, promoted.old, promoted.fast_forward) == ("main", old, False)
+    assert (promoted.added, promoted.removed) == (0, 2)
     info = a.show("main")
     assert info.parents == [old, large]
     assert (info.model, info.dims) == ("large", 32)

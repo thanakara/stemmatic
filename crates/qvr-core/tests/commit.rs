@@ -1,8 +1,8 @@
 use arrow_buffer::ScalarBuffer;
 use qvr_core::manifest::{self, SEG_MAX, SEG_MIN};
 use qvr_core::{
-    AddOptions, Commit, CommitOptions, Error, Head, Index, Location, ObjectId, ObjectKind, Record,
-    Store, add, commit, rm,
+    AddOptions, Commit, CommitOptions, Error, Head, Index, Lineage, Location, ObjectId, ObjectKind,
+    Record, Store, add, add_with_lineage, commit, gc, rm,
 };
 
 fn tmp_store() -> (tempfile::TempDir, Store) {
@@ -428,4 +428,75 @@ fn shard_list_stays_exact_when_shards_are_superseded() {
     assert_eq!(c2.shards, referenced.into_iter().collect::<Vec<_>>());
     assert_eq!(c2.shards.len(), 2, "A + C, not B");
     assert_matches_full_segmentation(&store, &c2);
+}
+
+/// Re-adding identical vector bytes keeps the old location, so nothing is stored twice; a
+/// changed vector and new lineage still land. Snapshot adds behave the same.
+#[test]
+fn identical_readd_keeps_the_old_location() {
+    let (_dir, store) = tmp_store();
+    let opts = AddOptions::default();
+    add(&store, &ids(0..10), vecs(10, 4, 0.0), 4, &opts).unwrap();
+    commit(&store, &at(1, "initial")).unwrap();
+    let (_, c1) = head_commit(&store);
+    let before = c1.records(&store).unwrap();
+
+    // The same ten rows, except doc-000003's vector; doc-000005 gains lineage.
+    let mut values = vecs(10, 4, 0.0).to_vec();
+    values[3 * 4] += 1.0;
+    let mut lineage = vec![Lineage::default(); 10];
+    lineage[5].text = Some("five".into());
+    let readd = add_with_lineage(
+        &store,
+        &ids(0..10),
+        values.clone().into(),
+        4,
+        lineage,
+        &opts,
+    )
+    .unwrap();
+    commit(&store, &at(2, "re-add")).unwrap();
+    let (_, c2) = head_commit(&store);
+    let after = c2.records(&store).unwrap();
+    for (i, (a, b)) in before.iter().zip(&after).enumerate() {
+        let want = match i {
+            3 => Location {
+                shard: readd.shards[0],
+                row: 3,
+            },
+            _ => a.location,
+        };
+        assert_eq!(b.location, want, "{}", b.chunk_id);
+    }
+    assert!(after[5].text_hash.is_some(), "lineage comes from the add");
+    assert_eq!(
+        c2.shards.len(),
+        2,
+        "the old shard, and the new one for doc-000003"
+    );
+
+    // A snapshot of the first eight, unchanged: every location stays, and its shard is garbage.
+    let snap = AddOptions {
+        snapshot: true,
+        ..AddOptions::default()
+    };
+    let r = add(&store, &ids(0..8), values[..32].to_vec().into(), 4, &snap).unwrap();
+    commit(&store, &at(3, "snapshot")).unwrap();
+    let (_, c3) = head_commit(&store);
+    let kept: Vec<Location> = c3
+        .records(&store)
+        .unwrap()
+        .iter()
+        .map(|r| r.location)
+        .collect();
+    let want: Vec<Location> = after[..8].iter().map(|r| r.location).collect();
+    assert_eq!(kept, want);
+    assert_eq!(c3.shards, c2.shards);
+    let garbage = gc(&store, true).unwrap();
+    assert!(
+        garbage
+            .objects
+            .iter()
+            .any(|((id, _), _)| *id == r.shards[0])
+    );
 }

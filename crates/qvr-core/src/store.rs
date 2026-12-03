@@ -36,7 +36,8 @@ pub struct Store {
 }
 
 impl Store {
-    /// Create `.qvr/` in `workdir`, with HEAD on an unborn `main` branch.
+    /// Create `.qvr/` in `workdir`, with HEAD on an unborn `main` branch. A `.gitignore` of
+    /// `*` keeps the store out of a git repository around it (it is not part of the format).
     #[tracing::instrument(level = "debug")]
     pub fn init(workdir: &Path) -> Result<Self> {
         let root = workdir.join(DIR);
@@ -56,6 +57,7 @@ impl Store {
             &store.root.join("HEAD"),
             format!("ref: refs/heads/{DEFAULT_BRANCH}\n").as_bytes(),
         )?;
+        store.write_atomic(&store.root.join(".gitignore"), b"*\n")?;
         Ok(store)
     }
 

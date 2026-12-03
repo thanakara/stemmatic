@@ -68,8 +68,12 @@ def test_promote_push_pull_and_push_delete(tmp_path: Path) -> None:
     np.save(a / "large.npy", np.ones((3, 5), dtype=np.float32))
     for stem in ("small", "large"):
         (a / f"{stem}.ids.txt").write_text("a\nb\nc\n")
+    assert (a / ".qvr" / ".gitignore").read_text() == "*\n"
     assert qvr(a, "add", "small.npy", "--model", "small").returncode == 0
     assert qvr(a, "commit", "-m", "small").returncode == 0
+    out = qvr(a, "add", "small.npy")  # no --model: the branch's
+    assert "model: small (the branch's)" in out.stdout
+    assert qvr(a, "commit", "-m", "small again").returncode == 0
     assert qvr(a, "push").returncode == 0
     assert qvr(b, "pull").returncode == 0
 
@@ -85,7 +89,7 @@ def test_promote_push_pull_and_push_delete(tmp_path: Path) -> None:
 
     out = qvr(a, "promote", "model/large")
     assert out.returncode == 0, out.stderr
-    assert "(promoted model/large; now large)" in out.stdout
+    assert "(promoted model/large; now large; +0 / -0 ids vs main)" in out.stdout
     assert "already has model/large's vectors" in qvr(a, "promote", "model/large").stdout
     assert qvr(a, "push").returncode == 0  # no -f
     out = qvr(b, "pull")

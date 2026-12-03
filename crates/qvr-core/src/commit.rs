@@ -3,7 +3,7 @@
 //! The commit id is the blake3 of its canonical JSON: object keys sorted byte-wise, no
 //! whitespace, UTF-8. Canonicalisation is done here, not left to `serde_json`'s map order.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -12,10 +12,11 @@ use serde_json::Value;
 use crate::FORMAT_VERSION;
 use crate::error::{Error, Result};
 use crate::id::ObjectId;
-use crate::index::{Index, Space, Staged};
+use crate::index::{Index, Location, Space, Staged};
 use crate::manifest::{self, ManifestEntry, Record};
 use crate::object::ObjectKind;
 use crate::refs::Head;
+use crate::shard::Shard;
 use crate::store::Store;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -131,10 +132,16 @@ pub fn commit(store: &Store, opts: &CommitOptions) -> Result<ObjectId> {
     };
 
     let snapshot = index.snapshot;
-    let staged = index.into_entries();
+    let mut staged = index.into_entries();
     let (manifest, shards) = match &parent {
         Some(p) if !snapshot && !p.manifest.is_empty() => incremental(store, p, staged)?,
-        _ => full(store, merge(Vec::new(), staged))?,
+        Some(p) => {
+            let mut pairs = Vec::new();
+            replaced(&p.records(store)?, &mut staged, &mut pairs);
+            keep_identical(store, pairs)?;
+            full(store, merge(Vec::new(), staged))?
+        }
+        None => full(store, merge(Vec::new(), staged))?,
     };
     let count = manifest.iter().map(|m| m.count).sum::<u64>();
 
@@ -221,6 +228,13 @@ fn incremental(
                 .transpose()
         })
         .collect::<Result<_>>()?;
+    let mut pairs = Vec::new();
+    for (mine, old) in per_seg.iter_mut().zip(&decoded) {
+        if let Some(old) = old {
+            replaced(old, mine, &mut pairs);
+        }
+    }
+    keep_identical(store, pairs)?;
 
     let mut slots: Vec<Slot> = Vec::with_capacity(segs.len() + 1);
     let mut fresh: Vec<Vec<Record>> = Vec::new(); // new segments, written in parallel below
@@ -299,6 +313,56 @@ fn incremental(
     shards.sort_unstable();
     shards.dedup();
     Ok((out, shards))
+}
+
+/// Collect the staged adds that replace a `base` record at another location, as (staged
+/// location, base location). Both lists are sorted by `chunk_id`.
+fn replaced<'a>(
+    base: &[Record],
+    staged: &'a mut [Staged],
+    out: &mut Vec<(&'a mut Location, Location)>,
+) {
+    let mut base = base.iter().peekable();
+    for s in staged {
+        while base.next_if(|b| b.chunk_id < s.chunk_id).is_some() {}
+        if let (Some(b), Some(location)) = (base.peek(), s.location.as_mut())
+            && b.chunk_id == s.chunk_id
+            && b.location != *location
+        {
+            out.push((location, b.location));
+        }
+    }
+}
+
+/// Re-adding a chunk with identical vector bytes keeps its old location, so an unchanged
+/// re-add stores nothing new: the fresh shard's copy goes unreferenced (`gc` removes it once no
+/// row of that shard is used). Lineage still comes from the add.
+fn keep_identical(store: &Store, pairs: Vec<(&mut Location, Location)>) -> Result<()> {
+    if pairs.is_empty() {
+        return Ok(());
+    }
+    let ids: HashSet<ObjectId> = pairs.iter().flat_map(|(n, o)| [n.shard, o.shard]).collect();
+    let shards: HashMap<ObjectId, Shard> = ids
+        .into_par_iter()
+        .map(|id| Ok((id, Shard::open(store, id)?)))
+        .collect::<Result<_>>()?;
+    let vector = |loc: Location| -> Result<&[f32]> {
+        let shard = &shards[&loc.shard];
+        if loc.row as usize >= shard.rows() {
+            return Err(Error::Corrupt {
+                path: store.object_path(loc.shard, ObjectKind::Arrow),
+                message: format!("no row {}", loc.row),
+            });
+        }
+        Ok(shard.vector(loc.row as usize))
+    };
+    pairs.into_par_iter().try_for_each(|(new, old)| {
+        let (x, y) = (vector(*new)?, vector(old)?);
+        if x.len() == y.len() && x.iter().zip(y).all(|(p, q)| p.to_bits() == q.to_bits()) {
+            *new = old;
+        }
+        Ok(())
+    })
 }
 
 /// Apply staged entries to records (both sorted by `chunk_id`), moving strings, not cloning.

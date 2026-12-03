@@ -24,6 +24,8 @@ fn init_creates_layout_and_unborn_main() {
     }
     assert_eq!(store.head().unwrap(), Head::Branch("main".into()));
     assert_eq!(store.read_ref("main").unwrap(), None);
+    // Keeps the store out of a surrounding git repository.
+    assert_eq!(fs::read(store.root().join(".gitignore")).unwrap(), b"*\n");
     assert!(Store::open(dir.path()).is_ok());
 }
 

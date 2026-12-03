@@ -36,7 +36,7 @@ enum Command {
         /// The added rows are the whole set; on commit, all other rows are deleted.
         #[arg(long)]
         snapshot: bool,
-        /// Model that produced the vectors, as NAME or NAME@REVISION.
+        /// Model that produced the vectors, as NAME or NAME@REVISION (default: the branch's).
         #[arg(long)]
         model: Option<String>,
         /// The vectors are L2-normalised.
@@ -432,14 +432,23 @@ fn execute(command: Command) -> qvr_core::Result<()> {
                 ..Default::default()
             };
             let p = qvr_core::promote(&store, &revision, &opts)?;
+            // Promote replaces the whole set: say which ids that cost or brought.
+            let delta = match p.old {
+                Some(_) => format!("; +{} / -{} ids vs {}", p.added, p.removed, p.branch),
+                None => String::new(),
+            };
             if p.up_to_date() {
                 println!("{}: already has {revision}'s vectors", p.branch);
             } else if p.fast_forward {
-                println!("{}: {} (fast-forward)", p.branch, moved(p.old, p.new));
+                println!(
+                    "{}: {} (fast-forward{delta})",
+                    p.branch,
+                    moved(p.old, p.new)
+                );
             } else {
                 let model = model_name(&Commit::read(&store, p.new)?);
                 println!(
-                    "{}: {} (promoted {revision}; now {model})",
+                    "{}: {} (promoted {revision}; now {model}{delta})",
                     p.branch,
                     moved(p.old, p.new)
                 );
@@ -579,6 +588,7 @@ fn execute(command: Command) -> qvr_core::Result<()> {
             threads,
         } => {
             let store = open()?;
+            let given = model.is_some();
             let mut opts = AddOptions {
                 model: model.as_deref().map(parse_model),
                 normalized,
@@ -600,6 +610,9 @@ fn execute(command: Command) -> qvr_core::Result<()> {
                 report.shards.len(),
                 gb / secs.max(1e-9)
             );
+            if !given && let Some(m) = &report.model {
+                println!("model: {} (the branch's)", describe_model(m));
+            }
         }
         Command::Rm { mut ids, from } => {
             if let Some(path) = from {

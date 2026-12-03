@@ -618,6 +618,8 @@ impl Repo {
         d.set_item("old", hex(p.old))?;
         d.set_item("new", p.new.to_hex())?;
         d.set_item("fast_forward", p.fast_forward)?;
+        d.set_item("added", p.added)?;
+        d.set_item("removed", p.removed)?;
         Ok(d)
     }
 
