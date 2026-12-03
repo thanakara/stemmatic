@@ -134,6 +134,12 @@ fn fetch_dict<'py>(py: Python<'py>, r: &qvr_core::FetchReport) -> PyResult<Bound
         .map(|(b, old, new)| (b.clone(), hex(*old), new.to_hex()))
         .collect();
     d.set_item("updated", updated)?;
+    let gone: Vec<(String, String)> = r
+        .gone
+        .iter()
+        .map(|(b, id)| (b.clone(), id.to_hex()))
+        .collect();
+    d.set_item("gone", gone)?;
     d.set_item("objects", r.objects)?;
     d.set_item("bytes", r.bytes)?;
     Ok(d)
@@ -503,19 +509,21 @@ impl Repo {
         Ok(d)
     }
 
-    /// Fetch everything on `remote`'s branches; returns a report dict.
-    #[pyo3(signature = (remote="origin", progress=None))]
+    /// Fetch everything on `remote`'s branches (with `prune`, also delete tracking refs of
+    /// branches gone from the remote); returns a report dict.
+    #[pyo3(signature = (remote="origin", progress=None, prune=false))]
     fn fetch<'py>(
         &self,
         py: Python<'py>,
         remote: &str,
         progress: Option<Py<PyAny>>,
+        prune: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
         let store = &self.store;
         let source = connect(store, remote)?;
         let progress = progress.map(PyProgress::new);
         let r = py
-            .detach(|| qvr_core::fetch(store, remote, &*source, or_none(&progress)))
+            .detach(|| qvr_core::fetch(store, remote, &*source, prune, or_none(&progress)))
             .map_err(to_py)?;
         fetch_dict(py, &r)
     }

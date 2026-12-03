@@ -39,6 +39,9 @@ impl PushReport {
 pub struct FetchReport {
     /// Remote branches whose tracking ref moved: `(branch, old, new)`.
     pub updated: Vec<(String, Option<ObjectId>, ObjectId)>,
+    /// Tracking refs whose branch is gone from the remote: `(branch, last known commit)`.
+    /// Deleted when fetching with `prune`, kept otherwise.
+    pub gone: Vec<(String, ObjectId)>,
     pub objects: usize,
     pub bytes: u64,
 }
@@ -112,7 +115,7 @@ pub fn push(
 
 /// Delete `branch` on `remote` (named `name`) and its tracking ref `<name>/<branch>`; returns the
 /// commit it pointed to. Objects stay on the remote. Other clones keep their tracking ref until
-/// they delete it themselves (fetch doesn't prune).
+/// they fetch with `prune`.
 #[tracing::instrument(level = "debug", skip(store, remote))]
 pub fn push_delete(
     store: &Store,
@@ -130,6 +133,8 @@ pub fn push_delete(
 }
 
 /// Download everything reachable from the remote's branches and update `refs/remotes/<name>/*`.
+/// With `prune`, also delete the tracking refs of branches gone from the remote (local branches
+/// are never touched); without it they are kept and listed in [`FetchReport::gone`].
 ///
 /// Holds the writer lock: downloaded objects stay unreferenced until the tracking refs move at
 /// the end, and `gc` (which takes the same lock) must not see them in between.
@@ -138,10 +143,11 @@ pub fn fetch(
     store: &Store,
     name: &str,
     remote: &dyn Remote,
+    prune: bool,
     progress: &dyn Progress,
 ) -> Result<FetchReport> {
     let _lock = store.lock()?;
-    fetch_locked(store, name, remote, progress)
+    fetch_locked(store, name, remote, prune, progress)
 }
 
 /// [`fetch`] for a caller that already holds the writer lock.
@@ -149,10 +155,20 @@ fn fetch_locked(
     store: &Store,
     name: &str,
     remote: &dyn Remote,
+    prune: bool,
     progress: &dyn Progress,
 ) -> Result<FetchReport> {
     let refs = remote.list_refs()?;
     let mut report = FetchReport::default();
+    // Prune first: it also frees a name like `model/` for a new remote branch `model`.
+    for (branch, id) in store.remote_refs(name)? {
+        if !refs.iter().any(|(b, _)| *b == branch) {
+            if prune {
+                store.delete_remote_ref(name, &branch)?;
+            }
+            report.gone.push((branch, id));
+        }
+    }
     if refs.is_empty() {
         return Ok(report);
     }
@@ -202,7 +218,7 @@ pub fn pull(
         return Err(Error::DetachedHead);
     };
     let _lock = store.lock()?;
-    let fetch = fetch_locked(store, name, remote, progress)?;
+    let fetch = fetch_locked(store, name, remote, false, progress)?;
     let theirs_name = branch.unwrap_or(&local).to_owned();
     let theirs = store
         .read_remote_ref(name, &theirs_name)?

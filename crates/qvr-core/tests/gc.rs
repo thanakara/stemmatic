@@ -134,7 +134,7 @@ fn tracking_refs_and_detached_head_are_roots() {
     assert!(vectors(&store, side).is_err());
 
     // A fresh fetch brings it all back.
-    fetch(&store, "origin", &remote, &NoProgress).unwrap();
+    fetch(&store, "origin", &remote, false, &NoProgress).unwrap();
     assert_eq!(vectors(&store, side).unwrap().values[0], 9.0);
 }
 

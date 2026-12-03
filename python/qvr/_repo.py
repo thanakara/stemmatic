@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -230,6 +230,9 @@ class FetchResult:
     """Remote branches whose tracking ref moved: (branch, old, new)."""
     objects: int
     bytes: int
+    gone: list[tuple[str, str]] = field(default_factory=list)
+    """Tracking refs whose branch is gone from the remote: (branch, last known commit).
+    Deleted by `fetch(prune=True)`, kept otherwise."""
 
 
 @dataclass(frozen=True)
@@ -246,7 +249,10 @@ class PullResult:
 
 def _fetch_result(d: dict) -> FetchResult:
     return FetchResult(
-        updated=[tuple(u) for u in d["updated"]], objects=d["objects"], bytes=d["bytes"]
+        updated=[tuple(u) for u in d["updated"]],
+        objects=d["objects"],
+        bytes=d["bytes"],
+        gone=[tuple(g) for g in d["gone"]],
     )
 
 
@@ -424,9 +430,17 @@ class Repo:
         logger.info("deleted %s/%s (was %s)", remote, branch, old[:12])
         return old
 
-    def fetch(self, remote: str = "origin", *, progress: bool = True) -> FetchResult:
-        """Download everything on `remote`'s branches and update `<remote>/<branch>`."""
-        return _fetch_result(self._inner.fetch(remote, _Tqdm() if progress else None))
+    def fetch(
+        self, remote: str = "origin", *, prune: bool = False, progress: bool = True
+    ) -> FetchResult:
+        """Download everything on `remote`'s branches and update `<remote>/<branch>`. With
+        `prune`, also delete the tracking refs of branches gone from the remote (local branches
+        stay); without it they are kept and listed in `gone`."""
+        d = self._inner.fetch(remote, _Tqdm() if progress else None, prune)
+        if prune:
+            for branch, _ in d["gone"]:
+                logger.info("deleted %s/%s (gone from the remote)", remote, branch)
+        return _fetch_result(d)
 
     def pull(
         self, remote: str = "origin", branch: str | None = None, *, progress: bool = True

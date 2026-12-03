@@ -7,7 +7,7 @@ use arrow_buffer::ScalarBuffer;
 use qvr_core::{
     AddOptions, Commit, CommitOptions, Error, LocalRemote, Model, NoProgress, ObjectId, ObjectKind,
     ObjectRef, Progress, PromoteOptions, Remote, Store, add, checkout, checkout_orphan, commit,
-    delete_branch, fetch, log, promote, pull, push, push_delete, vectors,
+    create_branch, delete_branch, fetch, gc, log, promote, pull, push, push_delete, vectors,
 };
 
 /// Wraps a remote, recording each call; can fail the ref update to simulate a crash between
@@ -192,6 +192,51 @@ fn promoted_main_pushes_and_pulls_as_a_fast_forward_and_push_delete_removes_the_
     assert_eq!(vectors(&c, p).unwrap().ids.len(), 100);
 }
 
+/// `push --delete` in one clone reaches another only through a pruning fetch. Local branches
+/// are never pruned, and once nothing else holds them the branch's objects become gc garbage.
+#[test]
+fn fetch_prune_drops_tracking_refs_of_branches_deleted_on_the_remote() {
+    let s = setup();
+    let main = add_commit(&s.a, 0..100, 0.0, 1);
+    push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap();
+    checkout_orphan(&s.a, "model/exp", false).unwrap();
+    let exp = add_commit(&s.a, 1000..1100, 9.0, 2);
+    push(&s.a, "origin", &s.remote, "model/exp", false, &NoProgress).unwrap();
+
+    fetch(&s.b, "origin", &s.remote, false, &NoProgress).unwrap();
+    create_branch(&s.b, "model/exp", "origin/model/exp").unwrap();
+    push_delete(&s.a, "origin", &s.remote, "model/exp").unwrap();
+
+    // Without prune the tracking ref stays, and the report says it's gone.
+    let r = fetch(&s.b, "origin", &s.remote, false, &NoProgress).unwrap();
+    assert_eq!(r.gone, [("model/exp".to_owned(), exp)]);
+    assert!(r.updated.is_empty());
+    assert_eq!(
+        s.b.read_remote_ref("origin", "model/exp").unwrap(),
+        Some(exp)
+    );
+
+    let r = fetch(&s.b, "origin", &s.remote, true, &NoProgress).unwrap();
+    assert_eq!(r.gone, [("model/exp".to_owned(), exp)]);
+    assert_eq!(s.b.read_remote_ref("origin", "model/exp").unwrap(), None);
+    assert!(!s.b.root().join("refs/remotes/origin/model").exists());
+    assert_eq!(s.b.read_remote_ref("origin", "main").unwrap(), Some(main));
+    assert_eq!(s.b.read_ref("model/exp").unwrap(), Some(exp));
+    let again = fetch(&s.b, "origin", &s.remote, true, &NoProgress).unwrap();
+    assert!(again.gone.is_empty() && again.updated.is_empty());
+
+    // The local branch still holds exp's objects; deleting it makes them garbage.
+    assert!(gc(&s.b, true).unwrap().objects.is_empty());
+    delete_branch(&s.b, "model/exp", true).unwrap();
+    assert!(!gc(&s.b, true).unwrap().objects.is_empty());
+
+    // A remote with no branches left prunes everything.
+    push_delete(&s.a, "origin", &s.remote, "main").unwrap();
+    let r = fetch(&s.b, "origin", &s.remote, true, &NoProgress).unwrap();
+    assert_eq!(r.gone, [("main".to_owned(), main)]);
+    assert!(s.b.remote_refs("origin").unwrap().is_empty());
+}
+
 #[test]
 fn push_then_fresh_pull_gives_identical_log_and_vectors() {
     let s = setup();
@@ -329,7 +374,7 @@ fn corrupt_remote_object_is_rejected_on_fetch() {
     bytes[100] ^= 0xff;
     std::fs::write(&path, bytes).unwrap();
 
-    let err = fetch(&s.b, "origin", &s.remote, &NoProgress).unwrap_err();
+    let err = fetch(&s.b, "origin", &s.remote, false, &NoProgress).unwrap_err();
     assert!(matches!(err, Error::Corrupt { .. }), "{err}");
     assert!(!s.b.has(shard, ObjectKind::Arrow));
     assert_eq!(s.b.read_remote_ref("origin", "main").unwrap(), None);
@@ -341,7 +386,7 @@ fn errors_for_unborn_branches_missing_remote_branches_and_empty_remotes() {
     let err = push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap_err();
     assert!(matches!(err, Error::UnbornBranch(_)), "{err}");
     assert_eq!(
-        fetch(&s.b, "origin", &s.remote, &NoProgress).unwrap(),
+        fetch(&s.b, "origin", &s.remote, false, &NoProgress).unwrap(),
         Default::default()
     );
     let err = pull(&s.b, "origin", &s.remote, None, &NoProgress).unwrap_err();

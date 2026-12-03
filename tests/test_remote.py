@@ -131,8 +131,17 @@ def test_promote_another_model_then_push_pull_and_delete(
     assert (pulled.old, pulled.new) == (old, promoted.new)
     np.testing.assert_array_equal(b.vectors("main")[1], a.vectors("model/large")[1])
 
+    b.fetch(progress=False)
     a.delete_branch("model/large")
     assert a.push_delete("model/large") == large
+    # b keeps origin/model/large until it fetches with prune.
+    assert b.fetch(progress=False).gone == [("model/large", large)]
+    assert b.resolve("origin/model/large") == large
+    pruned = b.fetch(prune=True, progress=False)
+    assert pruned == qvr.FetchResult(updated=[], objects=0, bytes=0, gone=[("model/large", large)])
+    with pytest.raises(qvr.RevisionError):
+        b.resolve("origin/model/large")
+    assert b.fetch(prune=True, progress=False).gone == []
     with pytest.raises(qvr.RevisionError):
         a.resolve("origin/model/large")
     with pytest.raises(qvr.RemoteError, match="no branch"):

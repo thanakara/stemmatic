@@ -74,6 +74,12 @@ impl Store {
         self.write_atomic(&path, format!("{id}\n").as_bytes())
     }
 
+    /// Every tracking ref of `remote` as (branch, last known commit), sorted by branch.
+    pub fn remote_refs(&self, remote: &str) -> Result<Vec<(String, ObjectId)>> {
+        validate_remote(remote)?;
+        crate::branch::scan_refs(&self.root().join("refs/remotes").join(remote))
+    }
+
     /// Forget `<remote>/<branch>`, e.g. after the branch was deleted on the remote.
     pub fn delete_remote_ref(&self, remote: &str, branch: &str) -> Result<()> {
         validate_remote(remote)?;

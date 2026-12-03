@@ -236,6 +236,36 @@ fn push_pull_fetch_through_a_directory_remote() {
 }
 
 #[test]
+fn fetch_prune_deletes_tracking_refs_of_branches_gone_from_the_remote() {
+    let (a, b) = (workspace(), workspace());
+    let remote = tempfile::tempdir().unwrap();
+    let url = remote.path().join("origin").display().to_string();
+    for w in [a.path(), b.path()] {
+        ok(w, &["remote", "add", "origin", &url]);
+    }
+    ok(a.path(), &["add", "vectors.npy"]);
+    ok(a.path(), &["commit", "-m", "first"]);
+    let short = ok(a.path(), &["log", "--oneline"])[..12].to_owned();
+    ok(a.path(), &["branch", "side"]);
+    ok(a.path(), &["push"]);
+    ok(a.path(), &["push", "origin", "side"]);
+    ok(b.path(), &["fetch"]);
+    ok(a.path(), &["push", "origin", "side", "--delete"]);
+
+    assert_eq!(
+        ok(b.path(), &["fetch"]),
+        "origin/side: gone from the remote (qvr fetch --prune deletes it)\norigin: up to date\n"
+    );
+    assert_eq!(
+        ok(b.path(), &["fetch", "--prune"]),
+        format!("origin/side: deleted (gone from the remote; was {short})\n")
+    );
+    assert_eq!(ok(b.path(), &["fetch", "-p"]), "origin: up to date\n");
+    fails(b.path(), &["log", "origin/side"], 1);
+    ok(b.path(), &["log", "origin/main"]);
+}
+
+#[test]
 fn branch_checkout_merge() {
     let dir = workspace();
     let d = dir.path();

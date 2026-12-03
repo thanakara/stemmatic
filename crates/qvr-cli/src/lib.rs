@@ -200,6 +200,10 @@ enum Command {
     Fetch {
         #[arg(default_value = "origin")]
         remote: String,
+        /// Also delete `<remote>/<branch>` for branches gone from the remote (local branches
+        /// stay).
+        #[arg(short, long)]
+        prune: bool,
     },
     /// Fetch, then fast-forward the current branch to `<remote>/<branch>`.
     Pull {
@@ -390,17 +394,29 @@ fn execute(command: Command) -> qvr_core::Result<()> {
                 );
             }
         }
-        Command::Fetch { remote } => {
+        Command::Fetch { remote, prune } => {
             let store = open()?;
             let source = connect(&store, &remote)?;
-            let r = qvr_core::fetch(&store, &remote, &*source, &Bar::new())?;
+            let r = qvr_core::fetch(&store, &remote, &*source, prune, &Bar::new())?;
             for (branch, old, new) in &r.updated {
                 println!("{remote}/{branch}: {}", moved(*old, *new));
             }
-            if r.updated.is_empty() {
-                println!("{remote}: up to date");
-            } else {
+            for (branch, id) in &r.gone {
+                if prune {
+                    println!(
+                        "{remote}/{branch}: deleted (gone from the remote; was {})",
+                        id.short()
+                    );
+                } else {
+                    println!(
+                        "{remote}/{branch}: gone from the remote (qvr fetch --prune deletes it)"
+                    );
+                }
+            }
+            if !r.updated.is_empty() {
                 println!("fetched {} objects ({})", r.objects, size(r.bytes));
+            } else if !prune || r.gone.is_empty() {
+                println!("{remote}: up to date");
             }
         }
         Command::Pull { remote, branch } => {
