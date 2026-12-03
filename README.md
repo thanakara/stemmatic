@@ -4,8 +4,9 @@ Version control for embeddings: a fast, minimal, DVC-style CLI (Rust core, Pytho
 versions embedding sets locally and on [Hugging Face Storage Buckets](https://huggingface.co/docs/hub/storage-buckets),
 for any model.
 
-> **Status: pre-alpha.** The local store works end to end (`qvr` CLI and `import qvr`); pushing to
-> Hugging Face buckets (M2) is next. The on-disk format (v1) is pinned by golden fixtures.
+> **Status: pre-alpha.** The local store, branches (`promote`, rollback) and remotes (local directories and
+> Hugging Face buckets: `push` / `fetch` / `pull`) work end to end, in the `qvr` CLI and `import qvr`. The
+> on-disk format (v1) is pinned by golden fixtures.
 
 ## What it's for
 
@@ -13,11 +14,13 @@ for any model.
 - **Lineage**: every vector records the source content, chunker config and model that produced it.
 - **Incremental re-embedding**: find exactly which chunks are new or stale.
 - **Diff**: which chunks were added, removed or re-embedded between two versions, and how far they moved.
-- **Model migration**: one branch per embedding model, compared side by side, then promoted.
+- **Model migration**: one branch per embedding model; promote one to `main` when you decide, roll back with
+  `promote main~1`.
 
-qvr never runs models or chunks text: you embed however you like and hand it the arrays, or a
-`.npy` / `.safetensors` file (+ ids), or a `.parquet` / `.arrow` table with `id`, `vector` and optional
-`text` / `source_hash` lineage columns.
+qvr never runs models, chunks text or judges which model is better: you embed and evaluate however you like.
+Hand it the arrays, or a `.npy` / `.safetensors` file (+ ids), or a `.parquet` / `.arrow` table with `id`,
+`vector` and optional `text` / `text_hash` / `source_hash` lineage columns. The vectors can come from any
+modality: text, images, audio.
 
 ```sh
 qvr init
@@ -25,6 +28,9 @@ qvr add emb.npy --model BAAI/bge-m3 --normalized   # ids from emb.ids.txt
 qvr commit -m "first embeddings"
 qvr log --oneline
 qvr export HEAD~1 -o before.npy
+
+qvr remote add origin hf://buckets/<user>/<bucket>   # or a local directory
+qvr push                                             # fetch / pull later, fast-forward only
 ```
 
 ```python
