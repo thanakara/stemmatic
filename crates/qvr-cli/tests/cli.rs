@@ -220,6 +220,17 @@ fn push_pull_fetch_through_a_directory_remote() {
     assert!(ok(a.path(), &["push", "--force"]).contains("(forced)"));
     let err = fails(b.path(), &["pull"], 1);
     assert!(err.contains("have diverged"), "{err}");
+    assert!(
+        err.contains("To take theirs: qvr promote origin/main, then redo your changes and push."),
+        "{err}"
+    );
+    assert!(!err.contains("--force"), "no force hint on pull: {err}");
+    // status compares with the tracking ref, and says so.
+    let s = ok(b.path(), &["status"]);
+    assert!(
+        s.contains("origin/main (as of last fetch): 1 ahead, 1 behind (diverged)"),
+        "{s}"
+    );
     let err = fails(a.path(), &["push", "nope"], 1);
     assert!(err.contains("unknown remote"), "{err}");
 }
@@ -302,6 +313,8 @@ fn show_commit_and_chunk_lineage() {
         b.contains("[4.0000, 4.5000, 5.0000, 5.5000] (4 dims"),
         "{b}"
     );
+    // A .npy carries no lineage: no hash lines at all, rather than "-" placeholders.
+    assert!(!b.contains("hash"), "{b}");
 
     let a = ok(d, &["show", "a", "--history"]);
     assert!(a.contains("chunk a: not in"), "{a}");
@@ -316,6 +329,15 @@ fn show_commit_and_chunk_lineage() {
         "{a}"
     );
     assert!(ok(d, &["show", "a", "--at", "HEAD~1"]).contains("row 1"));
+
+    // An id that was never committed says so, with no empty History heading.
+    let never = ok(d, &["show", "zzz", "--history"]);
+    assert!(
+        never.contains("chunk zzz: not in ")
+            && never.ends_with("(HEAD), and in no commit before it\n"),
+        "{never}"
+    );
+    assert!(!never.contains("History"), "{never}");
 
     assert!(fails(d, &["show", "nope"], 1).contains("neither a revision nor a chunk id"));
     assert!(fails(d, &["show", "a", "--chunk"], 1).contains("no chunk \"a\" in HEAD"));
@@ -359,7 +381,13 @@ fn status_and_plan() {
     let s = ok(d, &["status"]);
     assert!(s.contains("Staged: 3 new, 0 updated, 0 deleted") && s.contains("space: m, 4 x f32"));
     ok(d, &["commit", "-m", "first", "--chunker-fp", "fp-1"]);
-    assert!(ok(d, &["status"]).contains("Nothing staged"));
+    let s = ok(d, &["status"]);
+    let tip = &ok(d, &["log", "--oneline"])[..12];
+    assert!(
+        s.starts_with(&format!("On branch main, commit {tip}\n")),
+        "{s}"
+    );
+    assert!(s.contains("Nothing staged"), "{s}");
 
     // The .npy carries no text hashes, so every kept chunk can't be verified: stale.
     let p = ok(d, &["plan", "chunks.arrow"]);

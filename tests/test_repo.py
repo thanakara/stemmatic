@@ -231,6 +231,9 @@ def test_status_and_plan(repo: qvr.Repo) -> None:
     assert repo.plan(ids(6), text_hashes=stored).unchanged == 6
     assert repo.plan(ids(6), text_hashes=as_bytes).unchanged == 6
     assert repo.plan(names, texts=edited, model="other").all_stale == "model"
+    # Only source hashes, but the commit recorded text hashes: every kept chunk is stale.
+    no_text = repo.plan(ids(6), source_hashes=["ab" * 32] * 6)
+    assert (no_text.unchanged, no_text.all_stale) == (0, "text_hash")
 
     repo.rm(p.deleted)
     assert (repo.status().deleted, repo.status().new) == (1, 0)

@@ -3,9 +3,9 @@ use std::sync::Arc;
 use arrow_array::{ArrayRef, RecordBatch, StringArray};
 use qvr_core::table::Table;
 use qvr_core::{
-    AddOptions, Chunker, CommitOptions, Error, Head, Lineage, LocalRemote, Model, NoProgress,
-    ObjectId, PlanOptions, StagedCounts, StaleAll, Store, add_with_lineage, commit, plan, push, rm,
-    status,
+    AddOptions, Chunker, CommitOptions, Error, HashKind, Head, Lineage, LocalRemote, Model,
+    NoProgress, ObjectId, PlanOptions, StagedCounts, StaleAll, Store, add_with_lineage, commit,
+    plan, push, rm, status,
 };
 
 fn tmp_store() -> (tempfile::TempDir, Store) {
@@ -185,6 +185,45 @@ fn hashes_known_on_one_side_only_are_stale() {
             .unchanged,
         3
     );
+}
+
+/// An input that lacks a hash kind the commit records makes every kept chunk stale (the safe
+/// rule), and `all_stale` names the missing kind.
+#[test]
+fn a_missing_hash_kind_is_named() {
+    let (_dir, store) = tmp_store();
+    let (ids, lineage) = chunks(0..4); // text and source_hash
+    stage(&store, &ids, lineage.clone());
+    let c1 = commit_with(&store, 1, None);
+    let run = |l: Vec<Lineage>| plan(&store, Some(c1), ids.clone(), l, &PlanOptions::default());
+
+    let no_source: Vec<Lineage> = lineage
+        .iter()
+        .map(|l| Lineage {
+            source_hash: None,
+            ..l.clone()
+        })
+        .collect();
+    let p = run(no_source.clone()).unwrap();
+    assert_eq!((p.stale.len(), p.unchanged), (4, 0));
+    assert_eq!(p.all_stale, Some(StaleAll::MissingHash(HashKind::Source)));
+    assert_eq!(HashKind::Source.name(), "source_hash");
+
+    let no_text: Vec<Lineage> = lineage
+        .iter()
+        .map(|l| Lineage {
+            text: None,
+            ..l.clone()
+        })
+        .collect();
+    let p = run(no_text).unwrap();
+    assert_eq!(p.all_stale, Some(StaleAll::MissingHash(HashKind::Text)));
+
+    // One row keeping its source hash: the kind isn't missing, so no blanket reason.
+    let mut partly = no_source;
+    partly[0].source_hash = lineage[0].source_hash;
+    let p = run(partly).unwrap();
+    assert_eq!((p.stale.len(), p.unchanged, p.all_stale), (3, 1, None));
 }
 
 #[test]

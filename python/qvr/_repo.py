@@ -85,7 +85,8 @@ class Plan:
     deleted: list[str]
     unchanged: int
     all_stale: str | None
-    """Set to "model" or "chunker" when that change makes every chunk stale."""
+    """Why every kept chunk is stale: "model" or "chunker" (it changed), or "text_hash" /
+    "source_hash" (the input has none of that hash, but the commit records it)."""
 
 
 @dataclass(frozen=True)

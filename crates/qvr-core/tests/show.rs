@@ -148,3 +148,45 @@ fn history_reports_real_changes_only() {
     assert!(rec.text.is_none(), "text isn't stored by default");
     assert_eq!(chunk_history(&store, "a", c4).unwrap()[0].record, None);
 }
+
+/// Storing the text (`store_text`) on one side only isn't a text change: history compares
+/// `text_hash`, the same rule `plan` uses.
+#[test]
+fn stored_text_alone_is_not_a_text_change() {
+    let (_dir, store) = tmp_store();
+    stage(&store, &[("a", 1.0, "alpha"), ("b", 2.0, "beta")]);
+    commit_at(&store, 1);
+    let keep_text = AddOptions {
+        store_text: true,
+        ..AddOptions::default()
+    };
+    let lineage = ["alpha", "BETA"]
+        .map(|t| Lineage {
+            text: Some(t.into()),
+            ..Lineage::default()
+        })
+        .to_vec();
+    add_with_lineage(
+        &store,
+        &["a", "b"],
+        vec![1.0, 0.0, 2.0, 0.0].into(),
+        2,
+        lineage,
+        &keep_text,
+    )
+    .unwrap();
+    let c2 = commit_at(&store, 2);
+
+    let a = chunk_history(&store, "a", c2).unwrap();
+    assert_eq!(a.len(), 1, "only the add: {a:?}");
+    assert_eq!(a[0].kind, ChangeKind::Added);
+    let b = chunk_history(&store, "b", c2).unwrap();
+    assert_eq!(
+        b[0].kind,
+        ChangeKind::Modified {
+            vector: false,
+            text: true,
+            source: false
+        }
+    );
+}

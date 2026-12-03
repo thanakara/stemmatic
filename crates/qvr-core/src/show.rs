@@ -4,7 +4,8 @@
 //! search on `manifest[].first`). History walks first parents and skips a commit when its
 //! covering segment is the same object as its parent's, since identical segments hold
 //! identical records. A chunk counts as re-embedded only when its vector bytes changed: a new
-//! location with the same vector (re-adding unchanged data) isn't a change.
+//! location with the same vector (re-adding unchanged data) isn't a change. Text counts as
+//! changed only when `text_hash` does, whether or not the text itself was stored.
 
 use crate::commit::Commit;
 use crate::error::{Error, Result};
@@ -102,7 +103,8 @@ pub fn chunk_history(store: &Store, chunk_id: &str, start: ObjectId) -> Result<V
             (Some(_), None) => ChangeKind::Deleted,
             (Some(b), Some(n)) => {
                 let vector = b.location != n.location && !same_vector(store, b, n)?;
-                let text = b.text_hash != n.text_hash || b.text != n.text;
+                // The hash, not the stored text: `--store-text` on one side only isn't a change.
+                let text = b.text_hash != n.text_hash;
                 let source = b.source_hash != n.source_hash;
                 if !(vector || text || source) {
                     continue;

@@ -66,8 +66,8 @@ enum Command {
     },
     /// Show the current branch, staged changes and how it compares with each remote.
     Status,
-    /// Compare a chunk table (id + text or text_hash, optional source_hash; no vectors) with a
-    /// commit, and list which chunks are new, stale (need re-embedding) or deleted.
+    /// Compare a chunk table (id + text, text_hash or source_hash; no vectors) with a commit,
+    /// and list which chunks are new, stale (need re-embedding) or deleted.
     Plan {
         chunks: PathBuf,
         /// Revision to compare with (default: HEAD; nothing committed means all new).
@@ -240,6 +240,11 @@ where
             while let Some(cause) = source {
                 eprintln!("  caused by: {cause}");
                 source = cause.source();
+            }
+            if let Error::Diverged { upstream, .. } = &e {
+                eprintln!(
+                    "To take theirs: qvr promote {upstream}, then redo your changes and push."
+                );
             }
             1
         }
@@ -677,7 +682,7 @@ fn execute(command: Command) -> qvr_core::Result<()> {
             let store = open()?;
             let s = qvr_core::status(&store)?;
             match (&s.head, s.commit) {
-                (Head::Branch(b), Some(id)) => println!("On branch {b} at {}", id.short()),
+                (Head::Branch(b), Some(id)) => println!("On branch {b}, commit {}", id.short()),
                 (Head::Branch(b), None) => println!("On branch {b} (no commits yet)"),
                 (Head::Detached(id), _) => println!("HEAD detached at {}", id.short()),
             }
@@ -689,7 +694,8 @@ fn execute(command: Command) -> qvr_core::Result<()> {
                         (0, b) => format!("{b} behind"),
                         (a, b) => format!("{a} ahead, {b} behind (diverged)"),
                     };
-                    println!("{}/{b}: {state}", up.remote);
+                    // status never contacts the remote: it compares with the tracking ref.
+                    println!("{}/{b} (as of last fetch): {state}", up.remote);
                 }
             }
             let st = &s.staged;
@@ -748,6 +754,11 @@ fn execute(command: Command) -> qvr_core::Result<()> {
                 Some(qvr_core::StaleAll::Chunker { was, now }) => {
                     println!("every chunk is stale: chunker {was} -> {now}");
                 }
+                Some(qvr_core::StaleAll::MissingHash(kind)) => println!(
+                    "all kept chunks are stale: the input has no {}, but {} records one",
+                    kind.name(),
+                    at.as_deref().unwrap_or("HEAD")
+                ),
                 None => {}
             }
             if let Some(dir) = output {
@@ -791,8 +802,21 @@ fn execute(command: Command) -> qvr_core::Result<()> {
             let rev = at.unwrap_or_else(|| "HEAD".into());
             let id = resolve(&store, &rev)?;
             let record = Commit::read(&store, id)?.lookup(&store, &target)?;
+            let changes = if history {
+                qvr_core::chunk_history(&store, &target, id)?
+            } else {
+                Vec::new()
+            };
             match &record {
                 Some(r) => show_record(&store, r, &id, &rev)?,
+                // Never committed: no history to show (often a typo, or a commit id).
+                None if history && changes.is_empty() => {
+                    println!(
+                        "chunk {target}: not in {} ({rev}), and in no commit before it",
+                        id.short()
+                    );
+                    return Ok(());
+                }
                 None if history => println!("chunk {target}: not in {} ({rev})", id.short()),
                 None if explicit => {
                     return Err(Error::UnknownChunk {
@@ -809,7 +833,7 @@ fn execute(command: Command) -> qvr_core::Result<()> {
             if history {
                 println!();
                 println!("History (newest first):");
-                for change in qvr_core::chunk_history(&store, &target, id)? {
+                for change in changes {
                     let c = Commit::read(&store, change.commit)?;
                     let first = c.message.lines().next().unwrap_or_default();
                     println!(
@@ -928,12 +952,7 @@ fn show_record(
     let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
     let head: Vec<String> = v.iter().take(4).map(|x| format!("{x:.4}")).collect();
     let more = if v.len() > 4 { ", …" } else { "" };
-    let hex = |h: &Option<[u8; 32]>| {
-        h.map_or_else(
-            || "-".to_owned(),
-            |h| qvr_core::ObjectId::from_bytes(h).to_hex(),
-        )
-    };
+    let hex = |h: &[u8; 32]| qvr_core::ObjectId::from_bytes(*h).to_hex();
     println!("chunk {} in {} ({rev})", r.chunk_id, commit.short());
     println!(
         "Shard:       {} row {}",
@@ -945,8 +964,13 @@ fn show_record(
         head.join(", "),
         v.len()
     );
-    println!("Text hash:   {}", hex(&r.text_hash));
-    println!("Source hash: {}", hex(&r.source_hash));
+    // Only the hash kinds this chunk has: any modality, so a source hash alone is normal.
+    if let Some(h) = &r.text_hash {
+        println!("Text hash:   {}", hex(h));
+    }
+    if let Some(h) = &r.source_hash {
+        println!("Source hash: {}", hex(h));
+    }
     if let Some(text) = &r.text {
         println!("Text:        {text}");
     }

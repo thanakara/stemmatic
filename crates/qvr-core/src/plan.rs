@@ -4,7 +4,8 @@
 //! commit. qvr stays out of chunking, so the caller runs their chunker and hands over the
 //! result. A chunk is new (id not in the commit), deleted (in the commit, not in the input) or
 //! stale (in both, but a hash differs or is known on one side only). If the model or chunker
-//! fingerprint changed (both sides known and different), every kept chunk is stale.
+//! fingerprint changed (both sides known and different), every kept chunk is stale; so it is
+//! when the input lacks a hash kind the commit records, and `all_stale` then says which.
 
 use std::collections::{HashSet, VecDeque};
 
@@ -24,11 +25,38 @@ pub struct PlanOptions {
     pub chunker_fp: Option<String>,
 }
 
+/// A lineage hash `plan` compares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HashKind {
+    Text,
+    Source,
+}
+
+impl HashKind {
+    /// The column name: `text_hash` or `source_hash`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Text => "text_hash",
+            Self::Source => "source_hash",
+        }
+    }
+}
+
 /// Why every chunk is stale.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StaleAll {
-    Model { was: Model, now: Model },
-    Chunker { was: String, now: String },
+    Model {
+        was: Model,
+        now: Model,
+    },
+    Chunker {
+        was: String,
+        now: String,
+    },
+    /// The input has no hash of this kind at all, but the commit records one. A missing hash
+    /// never counts as unchanged, so every kept chunk is stale (e.g. a pipeline that stopped
+    /// emitting `source_hash`).
+    MissingHash(HashKind),
 }
 
 /// What to re-embed: ids sorted in each list.
@@ -83,6 +111,11 @@ pub fn plan(
     };
     let commit = Commit::read(store, at)?;
     out.all_stale = stale_all(&commit, opts);
+    let input_has = [
+        input.iter().any(|(_, l)| l.text_hash.is_some()),
+        input.iter().any(|(_, l)| l.source_hash.is_some()),
+    ];
+    let mut kept_has = [false; 2]; // the commit records the kind for some kept chunk
 
     let mut records = commit.records(store)?.into_iter().peekable();
     for (id, l) in input {
@@ -92,6 +125,8 @@ pub fn plan(
         match records.next_if(|r| r.chunk_id == id) {
             None => out.new.push(id),
             Some(r) => {
+                kept_has[0] |= r.text_hash.is_some();
+                kept_has[1] |= r.source_hash.is_some();
                 let same = r.text_hash == l.text_hash && r.source_hash == l.source_hash;
                 if same && out.all_stale.is_none() {
                     out.unchanged += 1;
@@ -102,6 +137,13 @@ pub fn plan(
         }
     }
     out.deleted.extend(records.map(|r| r.chunk_id));
+    if out.all_stale.is_none() && out.unchanged == 0 && !out.stale.is_empty() {
+        out.all_stale = [HashKind::Text, HashKind::Source]
+            .into_iter()
+            .zip(input_has.into_iter().zip(kept_has))
+            .find(|&(_, (input, kept))| !input && kept)
+            .map(|(kind, _)| StaleAll::MissingHash(kind));
+    }
     Ok(out)
 }
 

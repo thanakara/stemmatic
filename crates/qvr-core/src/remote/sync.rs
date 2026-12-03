@@ -189,7 +189,7 @@ fn fetch_locked(
 }
 
 /// Fetch, then fast-forward the current branch to `<name>/<branch>` (default: the same name).
-/// Diverged history is refused (merge comes later); the index is left alone.
+/// Diverged history is refused (no merges: `promote` takes theirs); the index is left alone.
 #[tracing::instrument(level = "debug", skip(store, remote, progress))]
 pub fn pull(
     store: &Store,

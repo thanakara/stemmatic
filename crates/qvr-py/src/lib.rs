@@ -709,6 +709,7 @@ impl Repo {
         let reason = match p.all_stale {
             Some(qvr_core::StaleAll::Model { .. }) => Some("model"),
             Some(qvr_core::StaleAll::Chunker { .. }) => Some("chunker"),
+            Some(qvr_core::StaleAll::MissingHash(kind)) => Some(kind.name()),
             None => None,
         };
         d.set_item("all_stale", reason)?;
