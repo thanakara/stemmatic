@@ -150,6 +150,33 @@ fn help_and_version_exit_zero() {
 }
 
 #[test]
+fn logs_only_with_qvr_log_and_v_is_not_global() {
+    let dir = workspace();
+    let d = dir.path();
+    let add = |log: Option<&str>| {
+        let mut cmd = Command::cargo_bin("qvr").unwrap();
+        cmd.current_dir(d)
+            .args(["add", "vectors.npy"])
+            .env_remove("QVR_LOG");
+        if let Some(log) = log {
+            cmd.env("QVR_LOG", log);
+        }
+        let out = cmd.output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stderr).unwrap()
+    };
+    assert!(!add(None).contains("added"));
+    let logged = add(Some("info"));
+    assert!(
+        logged.contains("INFO") && logged.contains("added"),
+        "{logged}"
+    );
+    assert!(!add(Some("qvr_core=warn")).contains("added"));
+    assert!(add(Some("qvr_core=nope")).contains("ignoring QVR_LOG"));
+    fails(d, &["-v", "status"], 2);
+}
+
+#[test]
 fn run_is_callable_without_exiting() {
     assert_eq!(qvr_cli::run(["qvr", "--version"]), 0);
     assert_eq!(qvr_cli::run(["qvr", "no-such-command"]), 2);

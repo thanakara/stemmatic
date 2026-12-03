@@ -13,11 +13,13 @@ use qvr_core::{
 };
 
 #[derive(Parser)]
-#[command(name = "qvr", version, about = "Version control for embeddings")]
+#[command(
+    name = "qvr",
+    version,
+    about = "Version control for embeddings",
+    after_help = "Logs go to stderr when QVR_LOG is set, e.g. QVR_LOG=debug or QVR_LOG=qvr_core=info."
+)]
 struct Cli {
-    /// More logging on stderr (-v info, -vv debug).
-    #[arg(short, long, global = true, action = clap::ArgAction::Count)]
-    verbose: u8,
     #[command(subcommand)]
     command: Command,
 }
@@ -235,7 +237,7 @@ where
             return e.exit_code();
         }
     };
-    init_logging(cli.verbose);
+    init_logging();
     match execute(cli.command) {
         Ok(()) => 0,
         Err(e) => {
@@ -255,17 +257,20 @@ where
     }
 }
 
-fn init_logging(verbose: u8) {
-    if verbose == 0 {
+/// Logs on stderr, filtered by `QVR_LOG` (tracing `EnvFilter` syntax); silent when unset.
+fn init_logging() {
+    let Some(spec) = std::env::var_os("QVR_LOG").filter(|s| !s.is_empty()) else {
         return;
-    }
-    let level = if verbose == 1 {
-        tracing_subscriber::filter::LevelFilter::INFO
-    } else {
-        tracing_subscriber::filter::LevelFilter::DEBUG
+    };
+    let filter = match tracing_subscriber::EnvFilter::try_new(spec.to_string_lossy()) {
+        Ok(filter) => filter,
+        Err(e) => {
+            eprintln!("warning: ignoring QVR_LOG: {e}");
+            return;
+        }
     };
     let _ = tracing_subscriber::fmt()
-        .with_max_level(level)
+        .with_env_filter(filter)
         .with_writer(std::io::stderr)
         .try_init();
 }
