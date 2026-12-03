@@ -149,7 +149,7 @@ pub fn run(dir: &Path, seed: u64, dims: usize, rows: usize, threads: usize) -> R
     })
 }
 
-fn dir_bytes(dir: &Path) -> Result<u64> {
+pub fn dir_bytes(dir: &Path) -> Result<u64> {
     let mut total = 0;
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -164,7 +164,7 @@ fn dir_bytes(dir: &Path) -> Result<u64> {
 }
 
 /// A v1 `.npy` header for a C-order `<f4` (rows, dims) array, padded to 64 bytes.
-fn write_npy(path: &Path, pool: &[u8], rows: usize, dims: usize) -> Result<()> {
+pub fn write_npy(path: &Path, pool: &[u8], rows: usize, dims: usize) -> Result<()> {
     let dict = format!("{{'descr': '<f4', 'fortran_order': False, 'shape': ({rows}, {dims}), }}");
     let pad = 64 - (10 + dict.len() + 1) % 64;
     let header = format!("{dict}{}\n", " ".repeat(pad % 64));

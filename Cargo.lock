@@ -2165,6 +2165,9 @@ name = "qvr-bench"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "arrow-array",
+ "arrow-ipc",
+ "arrow-schema",
  "blake3",
  "clap",
  "fs4",
@@ -2172,6 +2175,7 @@ dependencies = [
  "qvr-hf",
  "serde",
  "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

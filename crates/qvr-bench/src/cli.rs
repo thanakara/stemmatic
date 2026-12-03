@@ -1,0 +1,348 @@
+//! The `qvr` binary end to end: wall time and peak memory of each command in a realistic
+//! session, and what 5 versions (1% re-embedded each) cost on disk vs a copy per version.
+//!
+//! Every command is a fresh process, as a user runs it, so the numbers include startup and
+//! opening the store. Memory is read from the exited process (Windows only): peak working set
+//! (RAM touched, mapped file pages included) and peak private bytes (heap and other memory no
+//! file backs).
+
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::Instant;
+
+use anyhow::{Context, Result, ensure};
+use arrow_array::{
+    ArrayRef, FixedSizeBinaryArray, FixedSizeListArray, Float32Array, RecordBatch, StringArray,
+};
+use arrow_schema::{DataType, Field, Schema};
+use serde::Serialize;
+
+use crate::add::{dir_bytes, write_npy};
+use crate::data;
+
+const BATCH_ROWS: usize = 65_536;
+
+#[derive(Serialize)]
+pub struct Step {
+    pub name: String,
+    pub args: Vec<String>,
+    pub seconds: f64,
+    pub peak_working_set: Option<u64>,
+    pub peak_private: Option<u64>,
+    /// The command's last line of output.
+    pub output: String,
+}
+
+#[derive(Serialize)]
+pub struct Version {
+    pub version: usize,
+    /// `.qvr/` after this version's commit.
+    pub store_bytes: u64,
+    /// The same versions kept as one `.npy` + ids file each.
+    pub copies_bytes: u64,
+}
+
+#[derive(Serialize)]
+pub struct CliResult {
+    pub rows: usize,
+    pub dims: usize,
+    pub other_dims: usize,
+    pub qvr: PathBuf,
+    pub steps: Vec<Step>,
+    pub versions: Vec<Version>,
+}
+
+struct Session {
+    qvr: PathBuf,
+    repo: PathBuf,
+    steps: Vec<Step>,
+}
+
+impl Session {
+    /// Run `qvr args...` in the repo; fail on a non-zero exit.
+    fn run(&mut self, name: &str, args: &[&str]) -> Result<&Step> {
+        let out_path = self.repo.with_extension("out.txt");
+        let out = File::create(&out_path)?;
+        let start = Instant::now();
+        let mut child = Command::new(&self.qvr)
+            .args(args)
+            .current_dir(&self.repo)
+            .env_remove("QVR_LOG")
+            .stdout(out.try_clone()?)
+            .stderr(out)
+            .stdin(Stdio::null())
+            .spawn()
+            .with_context(|| format!("run {}", self.qvr.display()))?;
+        let status = child.wait()?;
+        let seconds = start.elapsed().as_secs_f64();
+        let (peak_working_set, peak_private) = peak_memory(&child);
+        let text = fs::read_to_string(&out_path)?;
+        ensure!(status.success(), "qvr {}: {status}\n{text}", args.join(" "));
+        let output = text.lines().last().unwrap_or_default().trim().to_owned();
+        let mb = |b: Option<u64>| b.map_or("-".into(), |b| format!("{:.0}", b as f64 / 1e6));
+        println!(
+            "{name:<34} {seconds:>8.2} {:>9} {:>9}  {output}",
+            mb(peak_working_set),
+            mb(peak_private)
+        );
+        self.steps.push(Step {
+            name: name.into(),
+            args: args.iter().map(|&a| a.into()).collect(),
+            seconds,
+            peak_working_set,
+            peak_private,
+            output,
+        });
+        Ok(self.steps.last().unwrap())
+    }
+}
+
+#[cfg(windows)]
+fn peak_memory(child: &std::process::Child) -> (Option<u64>, Option<u64>) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+    let cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    // SAFETY: an all-zero PROCESS_MEMORY_COUNTERS is valid; `child` still owns its handle, which
+    // stays queryable after the process exits.
+    let mut c: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+    let ok = unsafe { GetProcessMemoryInfo(child.as_raw_handle(), &mut c, cb) };
+    if ok == 0 {
+        return (None, None);
+    }
+    (
+        Some(c.PeakWorkingSetSize as u64),
+        Some(c.PeakPagefileUsage as u64),
+    )
+}
+
+#[cfg(not(windows))]
+fn peak_memory(_: &std::process::Child) -> (Option<u64>, Option<u64>) {
+    (None, None)
+}
+
+fn id(i: usize) -> String {
+    format!("doc{i:09}")
+}
+
+fn text_hash(i: usize, edited: bool) -> [u8; 32] {
+    let v = if edited { " (edited)" } else { "" };
+    *blake3::hash(format!("text of {i}{v}").as_bytes()).as_bytes()
+}
+
+fn write_ids(path: &Path, ids: impl Iterator<Item = usize>) -> Result<()> {
+    let mut f = BufWriter::new(File::create(path)?);
+    for i in ids {
+        writeln!(f, "{}", id(i))?;
+    }
+    f.into_inner()?.sync_all()?;
+    Ok(())
+}
+
+/// Arrow IPC table: `id`, optional `vector` (fixed-size list of f32), `text_hash`.
+fn write_table(
+    path: &Path,
+    rows: &[usize],
+    vectors: Option<(u64, usize)>,
+    hash: impl Fn(usize) -> [u8; 32],
+) -> Result<()> {
+    let item = Arc::new(Field::new("item", DataType::Float32, false));
+    let mut fields = vec![Field::new("id", DataType::Utf8, false)];
+    if let Some((_, dims)) = vectors {
+        fields.push(Field::new(
+            "vector",
+            DataType::FixedSizeList(item.clone(), i32::try_from(dims)?),
+            false,
+        ));
+    }
+    fields.push(Field::new(
+        "text_hash",
+        DataType::FixedSizeBinary(32),
+        false,
+    ));
+    let schema = Arc::new(Schema::new(fields));
+    let mut w = arrow_ipc::writer::FileWriter::try_new(File::create(path)?, &schema)?;
+    for (b, chunk) in rows.chunks(BATCH_ROWS).enumerate() {
+        let mut cols: Vec<ArrayRef> = vec![Arc::new(StringArray::from_iter_values(
+            chunk.iter().map(|&i| id(i)),
+        ))];
+        if let Some((seed, dims)) = vectors {
+            let values = Float32Array::from(data::vectors(seed + b as u64, chunk.len(), dims));
+            cols.push(Arc::new(FixedSizeListArray::try_new(
+                item.clone(),
+                i32::try_from(dims)?,
+                Arc::new(values),
+                None,
+            )?));
+        }
+        cols.push(Arc::new(FixedSizeBinaryArray::try_from_iter(
+            chunk.iter().map(|&i| hash(i)),
+        )?));
+        w.write(&RecordBatch::try_new(schema.clone(), cols)?)?;
+    }
+    w.finish()?;
+    w.into_inner()?.sync_all()?;
+    Ok(())
+}
+
+pub fn run(
+    dir: &Path,
+    qvr: &Path,
+    seed: u64,
+    dims: usize,
+    other_dims: usize,
+    rows: usize,
+) -> Result<CliResult> {
+    // Absolute: commands run inside the repo.
+    let work = std::path::absolute(dir.join(format!("cli-{rows}x{dims}")))?;
+    if work.exists() {
+        fs::remove_dir_all(&work)?;
+    }
+    let (inputs, repo) = (work.join("inputs"), work.join("repo"));
+    fs::create_dir_all(&inputs)?;
+    let inp = |name: &str| inputs.join(name).to_string_lossy().into_owned();
+
+    // Inputs (untimed). Re-embeds take every 100th id, a different offset per version, so
+    // each touches 1% of rows spread over the whole key range.
+    println!("inputs: {rows} x {dims} base, 5 x 1% re-embeds, {rows} x {other_dims} table");
+    let pool = data::vectors_le_bytes(seed, qvr_core::shard::rows_per_shard(dims), dims);
+    write_npy(&inputs.join("base.npy"), &pool, rows, dims)?;
+    write_ids(&inputs.join("base.ids.txt"), 0..rows)?;
+    drop(pool);
+    for k in 1..=5 {
+        let picked: Vec<usize> = (k - 1..rows).step_by(100).collect();
+        let bytes = data::vectors_le_bytes(seed + 100 + k as u64, picked.len(), dims);
+        write_npy(
+            &inputs.join(format!("v{k}.npy")),
+            &bytes,
+            picked.len(),
+            dims,
+        )?;
+        write_ids(&inputs.join(format!("v{k}.ids.txt")), picked.into_iter())?;
+    }
+    let all: Vec<usize> = (0..rows).collect();
+    write_table(
+        &inputs.join("model-b.arrow"),
+        &all,
+        Some((seed + 1000, other_dims)),
+        |i| text_hash(i, false),
+    )?;
+    // Chunks for `plan` vs model-b: 1% edited, the last 0.5% gone, 0.5% new ids.
+    let churn = rows / 200;
+    let chunk_rows: Vec<usize> = (0..rows - churn).chain(rows..rows + churn).collect();
+    write_table(&inputs.join("chunks.arrow"), &chunk_rows, None, |i| {
+        text_hash(i, i % 100 == 50)
+    })?;
+    let edited = (0..rows - churn).filter(|i| i % 100 == 50).count();
+    drop((all, chunk_rows));
+
+    fs::create_dir_all(&repo)?;
+    let mut s = Session {
+        qvr: qvr.to_path_buf(),
+        repo: repo.clone(),
+        steps: Vec::new(),
+    };
+    println!(
+        "{:<34} {:>8} {:>9} {:>9}",
+        "command", "seconds", "WS MB", "priv MB"
+    );
+    let copy_bytes = fs::metadata(inputs.join("base.npy"))?.len()
+        + fs::metadata(inputs.join("base.ids.txt"))?.len();
+    let mut versions = Vec::new();
+    let mut version = |n: usize| -> Result<()> {
+        versions.push(Version {
+            version: n,
+            store_bytes: dir_bytes(&repo.join(".qvr"))?,
+            copies_bytes: copy_bytes * n as u64,
+        });
+        Ok(())
+    };
+
+    s.run("init", &["init"])?;
+    let base = inp("base.npy");
+    s.run(
+        "add base .npy",
+        &["add", &base, "--model", "model-a", "--normalized"],
+    )?;
+    s.run("status (all rows staged)", &["status"])?;
+    s.run("commit v1", &["commit", "-m", "v1"])?;
+    version(1)?;
+    s.run("status (clean)", &["status"])?;
+    for k in 1..=4 {
+        s.run(
+            &format!("add 1% .npy (v{})", k + 1),
+            &["add", &inp(&format!("v{k}.npy")), "--normalized"],
+        )?;
+        if k == 1 {
+            s.run("status (1% staged)", &["status"])?;
+        }
+        s.run(
+            &format!("commit v{}", k + 1),
+            &["commit", "-m", &format!("v{}", k + 1)],
+        )?;
+        version(k + 1)?;
+    }
+    s.run("log", &["log", "--oneline"])?;
+    s.run("diff main~1 main (1%)", &["diff", "main~1", "main"])?;
+    s.run("diff main~4 main (4%)", &["diff", "main~4", "main"])?;
+    let export = work.join("export.npy").to_string_lossy().into_owned();
+    s.run("export main", &["export", "main", "-o", &export])?;
+    fs::remove_file(&export)?;
+    fs::remove_file(work.join("export.ids.txt"))?;
+
+    s.run(
+        "checkout --orphan model-b",
+        &["checkout", "--orphan", "model-b"],
+    )?;
+    s.run(
+        "add model-b .arrow (+text_hash)",
+        &[
+            "add",
+            &inp("model-b.arrow"),
+            "--model",
+            "model-b",
+            "--normalized",
+        ],
+    )?;
+    s.run("commit model-b", &["commit", "-m", "model-b"])?;
+    let p = s.run(
+        "plan (1% edit, 0.5% new/gone)",
+        &["plan", &inp("chunks.arrow")],
+    )?;
+    let want = format!("{churn} new, {edited} stale, {churn} deleted");
+    ensure!(
+        p.output.contains(&want),
+        "plan: want {want}, got {}",
+        p.output
+    );
+    s.run("checkout main", &["checkout", "main"])?;
+    s.run("branch", &["branch"])?;
+    s.run("promote model-b", &["promote", "model-b"])?;
+
+    // An abandoned 1% re-embed for gc to reclaim, on top of v5 (main~1 after promote).
+    s.run("branch scratch main~1", &["branch", "scratch", "main~1"])?;
+    s.run("checkout scratch", &["checkout", "scratch"])?;
+    s.run(
+        "add 1% .npy (scratch)",
+        &["add", &inp("v5.npy"), "--normalized"],
+    )?;
+    s.run("commit scratch", &["commit", "-m", "scratch"])?;
+    s.run("checkout main", &["checkout", "main"])?;
+    s.run("branch -D scratch", &["branch", "-D", "scratch"])?;
+    s.run("gc -n", &["gc", "-n"])?;
+    s.run("gc", &["gc"])?;
+
+    fs::remove_dir_all(&work)?;
+    Ok(CliResult {
+        rows,
+        dims,
+        other_dims,
+        qvr: s.qvr,
+        steps: s.steps,
+        versions,
+    })
+}

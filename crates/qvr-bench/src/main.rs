@@ -1,6 +1,7 @@
 //! `qvr-bench`: throughput benchmarks on synthetic embeddings shaped like SOTA models.
 
 mod add;
+mod cli;
 mod data;
 mod diff;
 mod raw;
@@ -34,6 +35,26 @@ enum Command {
     Remote(RemoteArgs),
     /// `diff` of two commits: self, a 1% re-embed and cross-model.
     Diff(DiffArgs),
+    /// The `qvr` binary end to end: time and peak memory per command, storage of 5 versions.
+    Cli(CliArgs),
+}
+
+#[derive(clap::Args)]
+struct CliArgs {
+    #[arg(long, default_value_t = 1024)]
+    dims: usize,
+    /// Width of the second model's table.
+    #[arg(long, default_value_t = 384)]
+    other_dims: usize,
+    #[arg(long, default_value_t = 1_000_000)]
+    rows: usize,
+    #[arg(long, default_value = "bench-data")]
+    dir: PathBuf,
+    #[arg(long, default_value_t = 42)]
+    seed: u64,
+    /// The `qvr` binary (default: the one next to this executable; build it in release).
+    #[arg(long)]
+    qvr: Option<PathBuf>,
 }
 
 #[derive(clap::Args)]
@@ -146,7 +167,53 @@ fn main() -> Result<()> {
         Command::Add(args) => run_add(&args),
         Command::Remote(args) => run_remote(&args),
         Command::Diff(args) => run_diff(&args),
+        Command::Cli(args) => run_cli(&args),
     }
+}
+
+fn run_cli(args: &CliArgs) -> Result<()> {
+    let qvr = match &args.qvr {
+        Some(p) => p.clone(),
+        None => {
+            std::env::current_exe()?.with_file_name(format!("qvr{}", std::env::consts::EXE_SUFFIX))
+        }
+    };
+    anyhow::ensure!(
+        qvr.exists(),
+        "{} not found: build it with `cargo build --release -p qvr-cli`",
+        qvr.display()
+    );
+    fs::create_dir_all(&args.dir)?;
+    let r = cli::run(
+        &args.dir,
+        &qvr,
+        args.seed,
+        args.dims,
+        args.other_dims,
+        args.rows,
+    )?;
+    println!(
+        "{:>8} {:>12} {:>12} {:>7}",
+        "versions", "qvr GB", "copies GB", "ratio"
+    );
+    for v in &r.versions {
+        println!(
+            "{:>8} {:>12.2} {:>12.2} {:>6.1}%",
+            v.version,
+            v.store_bytes as f64 / 1e9,
+            v.copies_bytes as f64 / 1e9,
+            100.0 * v.store_bytes as f64 / v.copies_bytes as f64
+        );
+    }
+    let created_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let out = args
+        .dir
+        .join("results")
+        .join(format!("cli-{created_unix}.json"));
+    fs::create_dir_all(out.parent().unwrap())?;
+    fs::write(&out, serde_json::to_string_pretty(&r)?)?;
+    println!("results: {}", out.display());
+    Ok(())
 }
 
 fn run_diff(args: &DiffArgs) -> Result<()> {
