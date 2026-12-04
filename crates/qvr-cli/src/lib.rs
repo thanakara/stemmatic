@@ -645,7 +645,7 @@ fn execute(command: Command) -> qvr_core::Result<()> {
                 gb / secs.max(1e-9)
             );
             if !given && let Some(m) = &report.model {
-                println!("model: {} (the branch's)", describe_model(m));
+                println!("model: {}", describe_model(m));
             }
         }
         Command::Rm { mut ids, from } => {

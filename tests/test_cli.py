@@ -72,7 +72,7 @@ def test_promote_push_pull_and_push_delete(tmp_path: Path) -> None:
     assert qvr(a, "add", "small.npy", "--model", "small").returncode == 0
     assert qvr(a, "commit", "-m", "small").returncode == 0
     out = qvr(a, "add", "small.npy")  # no --model: the branch's
-    assert "model: small (the branch's)" in out.stdout
+    assert out.stdout.splitlines()[-1] == "model: small"
     assert qvr(a, "commit", "-m", "small again").returncode == 0
     assert qvr(a, "push").returncode == 0
     assert qvr(b, "pull").returncode == 0
