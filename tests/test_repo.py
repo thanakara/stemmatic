@@ -240,3 +240,8 @@ def test_status_and_plan(repo: qvr.Repo) -> None:
 
     repo.rm(p.deleted)
     assert (repo.status().deleted, repo.status().new) == (1, 0)
+
+    # The other way round: vectors added without lineage record no text hash.
+    repo.add(ids(6), embeddings(6, seed=9))
+    repo.commit("no lineage")
+    assert repo.plan(ids(6), texts=texts).all_stale == "unrecorded_text_hash"

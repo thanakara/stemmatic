@@ -486,6 +486,52 @@ fn chunk_table(path: &Path, rows: &[(&str, &str)]) {
     w.finish().unwrap();
 }
 
+/// An Arrow IPC table of `(id, text, vector)` rows with 2-d vectors: vectors with lineage.
+fn vector_table(path: &Path, rows: &[(&str, &str)]) {
+    use arrow_schema::{DataType, Field};
+    use std::sync::Arc;
+    let item = Arc::new(Field::new("item", DataType::Float32, false));
+    let schema = Arc::new(arrow_schema::Schema::new(vec![
+        Field::new("id", DataType::Utf8, false),
+        Field::new("text", DataType::Utf8, false),
+        Field::new("vector", DataType::FixedSizeList(item.clone(), 2), false),
+    ]));
+    let ids = arrow_array::StringArray::from_iter_values(rows.iter().map(|r| r.0));
+    let texts = arrow_array::StringArray::from_iter_values(rows.iter().map(|r| r.1));
+    let values = arrow_array::Float32Array::from_iter_values((0..rows.len() * 2).map(|i| i as f32));
+    let vectors = arrow_array::FixedSizeListArray::new(item, 2, Arc::new(values), None);
+    let batch = arrow_array::RecordBatch::try_new(
+        schema.clone(),
+        vec![Arc::new(ids), Arc::new(texts), Arc::new(vectors)],
+    )
+    .unwrap();
+    let mut w =
+        arrow_ipc::writer::FileWriter::try_new(fs::File::create(path).unwrap(), &schema).unwrap();
+    w.write(&batch).unwrap();
+    w.finish().unwrap();
+}
+
+#[test]
+fn promote_notes_lineage_the_candidate_lacks() {
+    let dir = workspace();
+    let d = dir.path();
+    vector_table(&d.join("chunks.arrow"), &[("a", "A"), ("b", "B")]);
+    ok(d, &["add", "chunks.arrow", "--model", "m1"]);
+    ok(d, &["commit", "-m", "with lineage"]);
+    ok(d, &["checkout", "--orphan", "cand"]);
+    ok(d, &["add", "vectors.npy", "--model", "m2"]); // a .npy: no lineage
+    ok(d, &["commit", "-m", "cand"]);
+    ok(d, &["checkout", "main"]);
+    let out = ok(d, &["promote", "cand"]);
+    assert!(
+        out.ends_with(")\nnote: cand records no text_hash\n"),
+        "{out}"
+    );
+    // Rolling back restores the lineage: nothing to note.
+    let out = ok(d, &["promote", "main~1"]);
+    assert!(!out.contains("note:"), "{out}");
+}
+
 #[test]
 fn status_and_plan() {
     let dir = workspace();
@@ -517,6 +563,10 @@ fn status_and_plan() {
     // The .npy carries no text hashes, so every kept chunk can't be verified: stale.
     let p = ok(d, &["plan", "chunks.arrow"]);
     assert!(p.contains("0 new, 3 stale, 0 deleted, 0 unchanged"), "{p}");
+    assert!(
+        p.contains("all kept chunks are stale: HEAD records no text_hash (added without lineage)"),
+        "{p}"
+    );
 
     chunk_table(&d.join("edit.arrow"), &[("a", "A"), ("d", "D")]);
     let p = ok(d, &["plan", "edit.arrow", "--model", "other", "-o", "plan"]);

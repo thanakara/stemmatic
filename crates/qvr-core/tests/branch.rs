@@ -1,8 +1,9 @@
 use arrow_buffer::ScalarBuffer;
 use qvr_core::{
-    AddOptions, Commit, CommitOptions, Error, Head, Model, ObjectId, PromoteOptions, Relation,
-    Store, add, branch_list, branches, checkout, checkout_orphan, commit, create_branch,
-    current_branch, delete_branch, log, merge_ff_only, promote, resolve,
+    AddOptions, Commit, CommitOptions, Error, HashKind, Head, Lineage, Model, ObjectId,
+    PromoteOptions, Relation, Store, add, add_with_lineage, branch_list, branches, checkout,
+    checkout_orphan, commit, create_branch, current_branch, delete_branch, log, merge_ff_only,
+    promote, resolve,
 };
 
 fn tmp_store() -> (tempfile::TempDir, Store) {
@@ -288,6 +289,36 @@ fn commit_names_the_branchs_space_on_mismatch() {
         err.to_string(),
         "embedding space mismatch: branch fresh is not normalized"
     );
+}
+
+/// Promoting a candidate added without lineage names the hash kinds main loses.
+#[test]
+fn promote_reports_lost_hash_kinds() {
+    let (_dir, store) = tmp_store();
+    let lineage = vec![Lineage {
+        text: Some("A".into()),
+        source_hash: Some([7; 32]),
+        ..Lineage::default()
+    }];
+    add_with_lineage(
+        &store,
+        &["a"],
+        vec![1.0, 0.0].into(),
+        2,
+        lineage,
+        &AddOptions::default(),
+    )
+    .unwrap();
+    commit(&store, &CommitOptions::default()).unwrap();
+    checkout_orphan(&store, "model/b", false).unwrap();
+    commit_model_b(&store, &["a"], 2);
+    checkout(&store, "main", false, false).unwrap();
+
+    let p = promote(&store, "model/b", &at(3)).unwrap();
+    assert_eq!(p.lost_hashes, [HashKind::Text, HashKind::Source]);
+    // Back to main~1: model/b recorded nothing, so nothing is lost.
+    let r = promote(&store, "main~1", &at(4)).unwrap();
+    assert!(r.lost_hashes.is_empty());
 }
 
 #[test]

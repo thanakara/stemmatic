@@ -119,7 +119,7 @@ def test_promote_another_model_then_push_pull_and_delete(
 
     promoted = a.promote("model/large")
     assert (promoted.branch, promoted.old, promoted.fast_forward) == ("main", old, False)
-    assert (promoted.added, promoted.removed) == (0, 2)
+    assert (promoted.added, promoted.removed, promoted.lost_hashes) == (0, 2, [])
     info = a.show("main")
     assert info.parents == [old, large]
     assert (info.model, info.dims) == ("large", 32)

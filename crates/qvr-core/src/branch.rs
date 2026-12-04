@@ -12,8 +12,9 @@ use crate::error::{Error, IoContext, Result};
 use crate::history::History;
 use crate::id::ObjectId;
 use crate::index::Index;
+use crate::manifest::Record;
 use crate::object::ObjectKind;
-use crate::plan::Upstream;
+use crate::plan::{HashKind, Upstream};
 use crate::refs::{Head, remove_ref_file, validate_branch};
 use crate::remote::is_ancestor;
 use crate::rev::resolve;
@@ -322,6 +323,9 @@ pub struct Promote {
     pub added: usize,
     /// Chunk ids the branch lost: in `old`, not in `new`. Promote replaces the whole set.
     pub removed: usize,
+    /// Hash kinds `old` records (for some chunk) and `new` doesn't (for any): promoting a
+    /// candidate added without lineage costs the branch its lineage.
+    pub lost_hashes: Vec<HashKind>,
 }
 
 impl Promote {
@@ -355,7 +359,7 @@ pub fn promote(store: &Store, rev: &str, opts: &PromoteOptions) -> Result<Promot
         _ => {
             let fast_forward = old != Some(theirs);
             let a = old.map(|id| Commit::read(store, id)).transpose()?;
-            let (added, removed) = id_delta(store, a.as_ref(), &b)?;
+            let (added, removed, lost_hashes) = compare(store, a.as_ref(), &b)?;
             if fast_forward {
                 store.write_ref(&branch, theirs)?;
             }
@@ -366,6 +370,7 @@ pub fn promote(store: &Store, rev: &str, opts: &PromoteOptions) -> Result<Promot
                 fast_forward,
                 added,
                 removed,
+                lost_hashes,
             });
         }
     };
@@ -379,9 +384,10 @@ pub fn promote(store: &Store, rev: &str, opts: &PromoteOptions) -> Result<Promot
             fast_forward: false,
             added: 0,
             removed: 0,
+            lost_hashes: Vec::new(),
         });
     }
-    let (added, removed) = id_delta(store, Some(&a), &b)?;
+    let (added, removed, lost_hashes) = compare(store, Some(&a), &b)?;
     let mut parents = vec![ours];
     if !is_ancestor(store, theirs, ours)? {
         parents.push(theirs);
@@ -415,19 +421,35 @@ pub fn promote(store: &Store, rev: &str, opts: &PromoteOptions) -> Result<Promot
         fast_forward: false,
         added,
         removed,
+        lost_hashes,
     })
 }
 
-/// (ids only in `new`, ids only in `old`): one merge-join over the two sorted manifests.
-fn id_delta(store: &Store, old: Option<&Commit>, new: &Commit) -> Result<(usize, usize)> {
+/// (ids only in `new`, ids only in `old`, hash kinds only `old` records): one merge-join over
+/// the two sorted manifests.
+fn compare(
+    store: &Store,
+    old: Option<&Commit>,
+    new: &Commit,
+) -> Result<(usize, usize, Vec<HashKind>)> {
     let Some(old) = old else {
-        return Ok((new.stats.count as usize, 0));
+        return Ok((new.stats.count as usize, 0, Vec::new()));
     };
     if old.manifest == new.manifest {
-        return Ok((0, 0));
+        return Ok((0, 0, Vec::new()));
     }
     let (a, b) = rayon::join(|| old.records(store), || new.records(store));
     let (a, b) = (a?, b?);
+    let records = |rs: &[Record], kind| {
+        rs.iter().any(|r| match kind {
+            HashKind::Text => r.text_hash.is_some(),
+            HashKind::Source => r.source_hash.is_some(),
+        })
+    };
+    let lost = [HashKind::Text, HashKind::Source]
+        .into_iter()
+        .filter(|&kind| records(&a, kind) && !records(&b, kind))
+        .collect();
     let (mut i, mut j, mut common) = (0, 0, 0);
     while i < a.len() && j < b.len() {
         match a[i].chunk_id.cmp(&b[j].chunk_id) {
@@ -440,5 +462,5 @@ fn id_delta(store: &Store, old: Option<&Commit>, new: &Commit) -> Result<(usize,
             }
         }
     }
-    Ok((b.len() - common, a.len() - common))
+    Ok((b.len() - common, a.len() - common, lost))
 }

@@ -628,6 +628,8 @@ impl Repo {
         d.set_item("fast_forward", p.fast_forward)?;
         d.set_item("added", p.added)?;
         d.set_item("removed", p.removed)?;
+        let lost: Vec<&str> = p.lost_hashes.iter().map(|k| k.name()).collect();
+        d.set_item("lost_hashes", lost)?;
         Ok(d)
     }
 
@@ -715,9 +717,12 @@ impl Repo {
         d.set_item("deleted", p.deleted)?;
         d.set_item("unchanged", p.unchanged)?;
         let reason = match p.all_stale {
-            Some(qvr_core::StaleAll::Model { .. }) => Some("model"),
-            Some(qvr_core::StaleAll::Chunker { .. }) => Some("chunker"),
-            Some(qvr_core::StaleAll::MissingHash(kind)) => Some(kind.name()),
+            Some(qvr_core::StaleAll::Model { .. }) => Some("model".to_owned()),
+            Some(qvr_core::StaleAll::Chunker { .. }) => Some("chunker".to_owned()),
+            Some(qvr_core::StaleAll::MissingHash(kind)) => Some(kind.name().to_owned()),
+            Some(qvr_core::StaleAll::Unrecorded(kind)) => {
+                Some(format!("unrecorded_{}", kind.name()))
+            }
             None => None,
         };
         d.set_item("all_stale", reason)?;

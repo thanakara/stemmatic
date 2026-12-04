@@ -86,8 +86,10 @@ class Plan:
     deleted: list[str]
     unchanged: int
     all_stale: str | None
-    """Why every kept chunk is stale: "model" or "chunker" (it changed), or "text_hash" /
-    "source_hash" (the input has none of that hash, but the commit records it)."""
+    """Why every kept chunk is stale: "model" or "chunker" (it changed), "text_hash" /
+    "source_hash" (the input has none of that hash, but the commit records it), or
+    "unrecorded_text_hash" / "unrecorded_source_hash" (the input has that hash, but the commit
+    records none: its vectors were added without lineage)."""
 
 
 @dataclass(frozen=True)
@@ -189,6 +191,8 @@ class PromoteResult:
     """Chunk ids the branch gained (all of them on a branch with no commits)."""
     removed: int
     """Chunk ids the branch lost: promote replaces the whole set."""
+    lost_hashes: list[str]
+    """Hash kinds ("text_hash", "source_hash") the branch recorded and the revision doesn't."""
 
     @property
     def up_to_date(self) -> bool:

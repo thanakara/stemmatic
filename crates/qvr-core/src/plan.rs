@@ -5,7 +5,8 @@
 //! result. A chunk is new (id not in the commit), deleted (in the commit, not in the input) or
 //! stale (in both, but a hash differs or is known on one side only). If the model or chunker
 //! fingerprint changed (both sides known and different), every kept chunk is stale; so it is
-//! when the input lacks a hash kind the commit records, and `all_stale` then says which.
+//! when the input lacks a hash kind the commit records (or the other way round), and
+//! `all_stale` then says which.
 
 use crate::commit::Commit;
 use crate::error::{Error, Result};
@@ -56,6 +57,9 @@ pub enum StaleAll {
     /// never counts as unchanged, so every kept chunk is stale (e.g. a pipeline that stopped
     /// emitting `source_hash`).
     MissingHash(HashKind),
+    /// The other way round: the input has hashes of this kind, but the commit records none
+    /// for any kept chunk (its vectors were added without lineage).
+    Unrecorded(HashKind),
 }
 
 /// What to re-embed: ids sorted in each list.
@@ -137,11 +141,19 @@ pub fn plan(
     }
     out.deleted.extend(records.map(|r| r.chunk_id));
     if out.all_stale.is_none() && out.unchanged == 0 && !out.stale.is_empty() {
-        out.all_stale = [HashKind::Text, HashKind::Source]
-            .into_iter()
-            .zip(input_has.into_iter().zip(kept_has))
+        let kinds = || {
+            [HashKind::Text, HashKind::Source]
+                .into_iter()
+                .zip(input_has.into_iter().zip(kept_has))
+        };
+        out.all_stale = kinds()
             .find(|&(_, (input, kept))| !input && kept)
-            .map(|(kind, _)| StaleAll::MissingHash(kind));
+            .map(|(kind, _)| StaleAll::MissingHash(kind))
+            .or_else(|| {
+                kinds()
+                    .find(|&(_, (input, kept))| input && !kept)
+                    .map(|(kind, _)| StaleAll::Unrecorded(kind))
+            });
     }
     Ok(out)
 }

@@ -226,6 +226,26 @@ fn a_missing_hash_kind_is_named() {
     assert_eq!((p.stale.len(), p.unchanged, p.all_stale), (3, 1, None));
 }
 
+/// The other direction: the commit was added without lineage, the input has text, so every
+/// kept chunk is stale and `all_stale` says the commit records no `text_hash`.
+#[test]
+fn a_hash_kind_the_commit_lacks_is_named() {
+    let (_dir, store) = tmp_store();
+    let (ids, lineage) = chunks(0..4);
+    stage(&store, &ids, Vec::new());
+    let c1 = commit_with(&store, 1, None);
+    let text_only: Vec<Lineage> = lineage
+        .into_iter()
+        .map(|l| Lineage {
+            source_hash: None,
+            ..l
+        })
+        .collect();
+    let p = plan(&store, Some(c1), ids, text_only, &PlanOptions::default()).unwrap();
+    assert_eq!((p.stale.len(), p.unchanged), (4, 0));
+    assert_eq!(p.all_stale, Some(StaleAll::Unrecorded(HashKind::Text)));
+}
+
 #[test]
 fn plan_edge_cases() {
     let (_dir, store) = tmp_store();

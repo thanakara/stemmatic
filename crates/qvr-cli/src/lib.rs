@@ -490,6 +490,9 @@ fn execute(command: Command) -> qvr_core::Result<()> {
                     moved(p.old, p.new)
                 );
             }
+            for kind in &p.lost_hashes {
+                println!("note: {revision} records no {}", kind.name());
+            }
         }
         Command::Branch {
             name,
@@ -781,6 +784,11 @@ fn execute(command: Command) -> qvr_core::Result<()> {
                     "all kept chunks are stale: the input has no {}, but {} records one",
                     kind.name(),
                     at.as_deref().unwrap_or("HEAD")
+                ),
+                Some(qvr_core::StaleAll::Unrecorded(kind)) => println!(
+                    "all kept chunks are stale: {} records no {} (added without lineage)",
+                    at.as_deref().unwrap_or("HEAD"),
+                    kind.name()
                 ),
                 None => {}
             }
