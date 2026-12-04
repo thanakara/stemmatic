@@ -67,6 +67,9 @@ enum Command {
         chunker_fp: Option<String>,
     },
     /// Show the current branch, staged changes and how it compares with each remote.
+    ///
+    /// Staged changes are counted by id: re-added ids are ones HEAD already has, and their
+    /// vectors are compared with HEAD's at commit.
     Status,
     /// Compare a chunk table (id + text, text_hash or source_hash; no vectors) with a commit,
     /// and list which chunks are new, stale (need re-embedding) or deleted.
@@ -724,8 +727,8 @@ fn execute(command: Command) -> qvr_core::Result<()> {
             } else {
                 let snapshot = if s.snapshot { " (snapshot)" } else { "" };
                 println!(
-                    "Staged{snapshot}: {} new, {} updated, {} deleted",
-                    st.new, st.updated, st.deleted
+                    "Staged{snapshot}: {} new, {} re-added, {} deleted",
+                    st.new, st.re_added, st.deleted
                 );
                 if let Some(space) = &s.space {
                     println!("  space: {}", describe_space(space));

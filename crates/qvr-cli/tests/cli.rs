@@ -96,8 +96,11 @@ fn add_commit_log_export_round_trip() {
         .collect();
     assert_eq!(floats(&d.join("out.npy")), want);
 
-    // Neither --model nor --normalized: both are the branch's.
+    // Neither --model nor --normalized: both are the branch's. Unchanged vectors still count
+    // as re-added: status goes by id.
     ok(d, &["add", "vectors.npy"]);
+    let s = ok(d, &["status"]);
+    assert!(s.contains("Staged: 0 new, 3 re-added, 0 deleted"), "{s}");
 }
 
 #[test]
@@ -501,7 +504,7 @@ fn status_and_plan() {
     // Commit the vectors for a, b, c (from a .npy, so with no lineage).
     ok(d, &["add", "vectors.npy", "--model", "m"]);
     let s = ok(d, &["status"]);
-    assert!(s.contains("Staged: 3 new, 0 updated, 0 deleted") && s.contains("space: m, 4 x f32"));
+    assert!(s.contains("Staged: 3 new, 0 re-added, 0 deleted") && s.contains("space: m, 4 x f32"));
     ok(d, &["commit", "-m", "first", "--chunker-fp", "fp-1"]);
     let s = ok(d, &["status"]);
     let tip = &ok(d, &["log", "--oneline"])[..12];
@@ -528,7 +531,7 @@ fn status_and_plan() {
 
     // The lists feed straight back into rm.
     ok(d, &["rm", "--from", "plan/deleted.txt"]);
-    assert!(ok(d, &["status"]).contains("Staged: 0 new, 0 updated, 2 deleted"));
+    assert!(ok(d, &["status"]).contains("Staged: 0 new, 0 re-added, 2 deleted"));
     let p = fails(d, &["plan", "vectors.npy"], 1);
     assert!(p.contains("expected .parquet, .arrow"), "{p}");
 }

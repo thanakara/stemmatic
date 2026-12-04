@@ -305,7 +305,7 @@ fn status_counts_staged_changes_and_upstreams() {
     rm(&store, &["doc-00", "nope"]).unwrap();
     let want = StagedCounts {
         new: 1,
-        updated: 2,
+        re_added: 2,
         deleted: 1,
     };
     assert_eq!(status(&store).unwrap().staged, want);
@@ -326,7 +326,7 @@ fn status_counts_staged_changes_and_upstreams() {
         s.staged,
         StagedCounts {
             new: 1,
-            updated: 4,
+            re_added: 4,
             deleted: 2,
         }
     );
@@ -373,7 +373,7 @@ fn status_across_segments() {
     qvr_core::add(&store, &staged, values.into(), 2, &AddOptions::default()).unwrap();
     let s = status(&store).unwrap().staged;
     assert_eq!(
-        (s.updated, s.new, s.deleted),
+        (s.re_added, s.new, s.deleted),
         (existing.len(), missing.len(), 0)
     );
 }

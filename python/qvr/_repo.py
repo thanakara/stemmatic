@@ -63,16 +63,17 @@ class Status:
     commit: str | None
     """The commit HEAD points to (None on a branch with no commits)."""
     new: int
-    updated: int
+    re_added: int
+    """Staged ids HEAD already has; their vectors are compared with HEAD's at commit."""
     deleted: int
-    """What committing the staged changes would do, relative to HEAD."""
+    """What committing the staged changes would do, relative to HEAD, counted by id."""
     snapshot: bool
     upstreams: list[Upstream]
 
     @property
     def clean(self) -> bool:
         """Nothing is staged."""
-        return not (self.new or self.updated or self.deleted or self.snapshot)
+        return not (self.new or self.re_added or self.deleted or self.snapshot)
 
 
 @dataclass(frozen=True)
