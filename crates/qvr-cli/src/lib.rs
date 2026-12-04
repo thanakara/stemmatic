@@ -288,8 +288,10 @@ fn init_logging() {
             return;
         }
     };
+    // Span close events carry the span's duration (e.g. commit phases at debug level).
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
+        .with_span_events(tracing_subscriber::fmt::format::FmtSpan::CLOSE)
         .with_writer(std::io::stderr)
         .try_init();
 }

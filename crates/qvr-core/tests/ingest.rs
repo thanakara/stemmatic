@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use qvr_core::Error;
-use qvr_core::ingest::{Ids, MappedMatrix};
+use qvr_core::ingest::{Ids, MatrixFile};
 
 /// Real files written by numpy (see tests/data); values are `arange(12) * 0.5` as (3, 4).
 fn data(name: &str) -> PathBuf {
@@ -25,20 +25,28 @@ fn bad_file(r: qvr_core::Result<impl std::fmt::Debug>) -> String {
 #[test]
 fn reads_numpy_files_v1_v2_v3() {
     for v in 1..=3 {
-        let npy = MappedMatrix::open(&data(&format!("f32_3x4_v{v}.npy"))).unwrap();
+        let npy = MatrixFile::open(&data(&format!("f32_3x4_v{v}.npy"))).unwrap();
         assert_eq!((npy.rows(), npy.dims()), (3, 4), "v{v}");
-        assert_eq!(npy.values(), expected().as_slice(), "v{v}");
-        assert_eq!(&npy.rows_buffer(1, 2)[..], &expected()[4..12], "v{v}");
+        assert_eq!(
+            &npy.read_rows(0, 3).unwrap()[..],
+            expected().as_slice(),
+            "v{v}"
+        );
+        assert_eq!(
+            &npy.read_rows(1, 2).unwrap()[..],
+            &expected()[4..12],
+            "v{v}"
+        );
     }
 }
 
 #[test]
 fn rejects_unsupported_arrays() {
-    let m = bad_file(MappedMatrix::open(&data("f64_3x4.npy")));
+    let m = bad_file(MatrixFile::open(&data("f64_3x4.npy")));
     assert!(m.contains("float32") && m.contains("<f8"), "{m}");
-    let m = bad_file(MappedMatrix::open(&data("f32_3x4_fortran.npy")));
+    let m = bad_file(MatrixFile::open(&data("f32_3x4_fortran.npy")));
     assert!(m.contains("Fortran"), "{m}");
-    let m = bad_file(MappedMatrix::open(&data("f32_12_1d.npy")));
+    let m = bad_file(MatrixFile::open(&data("f32_12_1d.npy")));
     assert!(m.contains("2-D"), "{m}");
 }
 
@@ -52,34 +60,34 @@ fn rejects_damaged_files() {
         p
     };
 
-    let m = bad_file(MappedMatrix::open(&write(
+    let m = bad_file(MatrixFile::open(&write(
         "magic.npy",
         b"PK\x03\x04 not numpy",
     )));
     assert!(m.contains("magic"), "{m}");
-    let m = bad_file(MappedMatrix::open(&write(
+    let m = bad_file(MatrixFile::open(&write(
         "short.npy",
         &good[..good.len() - 4],
     )));
     assert!(m.contains("data bytes"), "{m}");
-    let m = bad_file(MappedMatrix::open(&write(
+    let m = bad_file(MatrixFile::open(&write(
         "long.npy",
         &[good.as_slice(), &[0; 4]].concat(),
     )));
     assert!(m.contains("data bytes"), "{m}");
-    let m = bad_file(MappedMatrix::open(&write("header.npy", &good[..40])));
+    let m = bad_file(MatrixFile::open(&write("header.npy", &good[..40])));
     assert!(m.contains("truncated"), "{m}");
 
     let mut v9 = good.clone();
     v9[6] = 9;
-    let m = bad_file(MappedMatrix::open(&write("v9.npy", &v9)));
+    let m = bad_file(MatrixFile::open(&write("v9.npy", &v9)));
     assert!(m.contains("version"), "{m}");
 
     // Edit the shape in place at the byte level (the magic byte \x93 isn't valid UTF-8).
     let at = good.windows(6).position(|w| w == b"(3, 4)").unwrap();
     let mut empty = good[..128].to_vec();
     empty[at..at + 6].copy_from_slice(b"(0, 4)");
-    let m = bad_file(MappedMatrix::open(&write("empty.npy", &empty)));
+    let m = bad_file(MatrixFile::open(&write("empty.npy", &empty)));
     assert!(m.contains("empty"), "{m}");
 }
 

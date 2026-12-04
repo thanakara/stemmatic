@@ -7,7 +7,7 @@ use std::sync::Arc;
 use arrow_array::builder::{FixedSizeListBuilder, Float32Builder, ListBuilder};
 use arrow_array::{ArrayRef, Float64Array, LargeStringArray, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
-use qvr_core::ingest::MappedMatrix;
+use qvr_core::ingest::MatrixFile;
 use qvr_core::table::Table;
 use qvr_core::{
     AddOptions, CommitOptions, Error, Lineage, Store, add, add_with_lineage, commit, resolve,
@@ -206,13 +206,16 @@ fn safetensors_embeddings_tensor() {
             ("embeddings", "F32", [3, 4], f32_bytes()),
         ],
     );
-    let m = MappedMatrix::open(&path).unwrap();
+    let m = MatrixFile::open(&path).unwrap();
     assert_eq!((m.rows(), m.dims()), (3, 4));
-    assert_eq!(m.values(), rows().concat().as_slice());
+    assert_eq!(
+        &m.read_rows(0, m.rows()).unwrap()[..],
+        rows().concat().as_slice()
+    );
 
     let only = dir.path().join("only.safetensors");
     safetensors(&only, &[("vecs", "F32", [3, 4], f32_bytes())]);
-    assert_eq!(MappedMatrix::open(&only).unwrap().rows(), 3);
+    assert_eq!(MatrixFile::open(&only).unwrap().rows(), 3);
 }
 
 #[test]
@@ -226,19 +229,19 @@ fn safetensors_rejections() {
             ("b", "F32", [3, 4], f32_bytes()),
         ],
     );
-    assert!(bad_file(MappedMatrix::open(&p("two.safetensors"))).contains("embeddings"));
+    assert!(bad_file(MatrixFile::open(&p("two.safetensors"))).contains("embeddings"));
     safetensors(
         &p("f16.safetensors"),
         &[("embeddings", "F16", [3, 4], vec![0; 24])],
     );
-    assert!(bad_file(MappedMatrix::open(&p("f16.safetensors"))).contains("F16"));
+    assert!(bad_file(MatrixFile::open(&p("f16.safetensors"))).contains("F16"));
     safetensors(
         &p("short.safetensors"),
         &[("embeddings", "F32", [3, 4], vec![0; 40])],
     );
-    assert!(bad_file(MappedMatrix::open(&p("short.safetensors"))).contains("does not match"));
+    assert!(bad_file(MatrixFile::open(&p("short.safetensors"))).contains("does not match"));
     fs::write(p("tiny.safetensors"), b"abc").unwrap();
-    assert!(bad_file(MappedMatrix::open(&p("tiny.safetensors"))).contains("too short"));
+    assert!(bad_file(MatrixFile::open(&p("tiny.safetensors"))).contains("too short"));
 }
 
 #[test]
@@ -296,4 +299,58 @@ fn lineage_flows_through_add_and_commit() {
 
     let wrong = add_with_lineage(&store, &["z"], vec![0.0f32; 2].into(), 2, lineage, &opts);
     assert!(matches!(wrong, Err(Error::InvalidInput(m)) if m.contains("lineage")));
+}
+
+/// Tables stream into shards a batch at a time: batch and shard boundaries don't line up
+/// (7 batches of 5 rows, 4-row shards, 3 writers), yet every row lands intact.
+#[test]
+fn multi_batch_tables_stream_into_shards() {
+    let dir = tempfile::tempdir().unwrap();
+    let row = |i: usize| [i as f32, i as f32 + 0.5, -(i as f32)];
+    let batches: Vec<RecordBatch> = (0..7)
+        .map(|b| {
+            let mut v = FixedSizeListBuilder::new(Float32Builder::new(), 3)
+                .with_field(Arc::new(Field::new("item", DataType::Float32, false)));
+            for i in b * 5..b * 5 + 5 {
+                v.values().append_slice(&row(i));
+                v.append(true);
+            }
+            let ids: ArrayRef = Arc::new(StringArray::from_iter_values(
+                (b * 5..b * 5 + 5).map(|i| format!("id{i:02}")),
+            ));
+            batch(vec![("id", ids), ("vector", Arc::new(v.finish()))])
+        })
+        .collect();
+    let schema = batches[0].schema();
+    let ipc = dir.path().join("t.arrow");
+    let mut w =
+        arrow_ipc::writer::FileWriter::try_new(File::create(&ipc).unwrap(), &schema).unwrap();
+    let parquet = dir.path().join("t.parquet");
+    let props = parquet::file::properties::WriterProperties::builder()
+        .set_max_row_group_row_count(Some(6))
+        .build();
+    let mut p =
+        parquet::arrow::ArrowWriter::try_new(File::create(&parquet).unwrap(), schema, Some(props))
+            .unwrap();
+    for b in &batches {
+        w.write(b).unwrap();
+        p.write(b).unwrap();
+    }
+    w.finish().unwrap();
+    p.close().unwrap();
+
+    let opts = AddOptions {
+        rows_per_shard: Some(4),
+        threads: 3,
+        ..AddOptions::default()
+    };
+    for path in [ipc, parquet] {
+        let store = Store::init(&dir.path().join(path.extension().unwrap())).unwrap();
+        let report = qvr_core::add_file(&store, &path, None, &opts).unwrap();
+        assert_eq!((report.rows, report.shards.len()), (35, 9));
+        commit(&store, &CommitOptions::default()).unwrap();
+        let v = qvr_core::vectors(&store, resolve(&store, "HEAD").unwrap()).unwrap();
+        let want: Vec<f32> = (0..35).flat_map(row).collect();
+        assert_eq!(v.values, want, "{}", path.display());
+    }
 }

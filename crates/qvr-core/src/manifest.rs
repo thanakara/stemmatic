@@ -273,11 +273,18 @@ pub fn read_segment(store: &Store, id: ObjectId) -> Result<Vec<Record>> {
     Ok(out)
 }
 
-/// All records of a manifest, in `chunk_id` order.
+/// All records of a manifest, in `chunk_id` order. Segments are decoded in parallel, a window
+/// at a time, so memory stays near the result's size.
 pub fn read_manifest(store: &Store, manifest: &[ManifestEntry]) -> Result<Vec<Record>> {
     let mut out = Vec::with_capacity(manifest.iter().map(|m| m.count as usize).sum());
-    for entry in manifest {
-        out.extend(read_segment(store, entry.id)?);
+    for window in manifest.chunks(2 * rayon::current_num_threads()) {
+        let parts: Vec<Vec<Record>> = window
+            .par_iter()
+            .map(|entry| read_segment(store, entry.id))
+            .collect::<Result<_>>()?;
+        for part in parts {
+            out.extend(part);
+        }
     }
     Ok(out)
 }

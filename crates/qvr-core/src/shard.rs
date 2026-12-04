@@ -128,6 +128,8 @@ pub fn write_values<S: AsRef<str>>(
 pub struct Shard {
     batch: RecordBatch,
     dims: usize,
+    /// File offset of row 0's vector.
+    data_offset: u64,
 }
 
 impl Shard {
@@ -142,7 +144,20 @@ impl Shard {
             path: path.clone(),
             message,
         })?;
-        Ok(Self { batch, dims })
+        let mut shard = Self {
+            batch,
+            dims,
+            data_offset: 0,
+        };
+        // Zero-copy decode: the vectors point into the mapping, so their offset is the file's.
+        shard.data_offset = (shard.vectors().as_ptr() as usize - buffer.as_ptr() as usize) as u64;
+        Ok(shard)
+    }
+
+    /// Where row 0's vector starts in the shard file (rows follow, `dims * 4` bytes each), for
+    /// reading a few rows with positioned reads instead of faulting the mapping in.
+    pub fn data_offset(&self) -> u64 {
+        self.data_offset
     }
 
     pub fn rows(&self) -> usize {

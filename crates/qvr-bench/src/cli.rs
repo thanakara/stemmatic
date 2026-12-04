@@ -100,6 +100,24 @@ impl Session {
     }
 }
 
+/// Run `cmd args...` here; print its wall time and peak working set / private memory.
+pub fn measure(cmd: &[String]) -> Result<()> {
+    let (exe, args) = cmd.split_first().context("no command given")?;
+    let start = Instant::now();
+    let mut child = Command::new(exe).args(args).spawn()?;
+    let status = child.wait()?;
+    let seconds = start.elapsed().as_secs_f64();
+    let (ws, private) = peak_memory(&child);
+    let mb = |b: Option<u64>| b.map_or("-".into(), |b| format!("{:.0} MB", b as f64 / 1e6));
+    println!(
+        "{status}: {seconds:.2} s, peak working set {}, peak private {}",
+        mb(ws),
+        mb(private)
+    );
+    ensure!(status.success(), "{exe} failed");
+    Ok(())
+}
+
 #[cfg(windows)]
 fn peak_memory(child: &std::process::Child) -> (Option<u64>, Option<u64>) {
     use std::os::windows::io::AsRawHandle;

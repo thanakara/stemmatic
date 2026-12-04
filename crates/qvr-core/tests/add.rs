@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use arrow_buffer::ScalarBuffer;
-use qvr_core::ingest::{Ids, MappedMatrix};
-use qvr_core::{AddOptions, Error, Index, Model, Shard, Store, add, add_mapped, rm, shard};
+use qvr_core::ingest::{Ids, MatrixFile};
+use qvr_core::{AddOptions, Error, Index, Model, Shard, Store, add, add_matrix, rm, shard};
 
 fn tmp_store() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
@@ -209,8 +209,8 @@ fn add_npy_end_to_end() {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/f32_3x4_v1.npy");
     let ids_path = dir.path().join("ids.txt");
     std::fs::write(&ids_path, "c\na\nb\n").unwrap();
-    let npy = MappedMatrix::open(&data).unwrap();
+    let npy = MatrixFile::open(&data).unwrap();
     let ids = Ids::read(&ids_path, npy.rows()).unwrap();
-    add_mapped(&store, &npy, &ids, &AddOptions::default()).unwrap();
+    add_matrix(&store, &npy, &ids, &AddOptions::default()).unwrap();
     assert_eq!(staged_vector(&store, "a").unwrap(), [2.0, 2.5, 3.0, 3.5]);
 }

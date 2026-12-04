@@ -1,24 +1,26 @@
-//! Input files for `add`: `.npy` / `.safetensors` float32 matrices, memory-mapped (no copy),
-//! plus an ids sidecar. Tables with ids and lineage inside live in [`crate::table`].
+//! Input files for `add`: `.npy` / `.safetensors` float32 matrices, read a row range at a
+//! time, plus an ids sidecar. Tables with ids and lineage inside live in [`crate::table`].
 
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use arrow_buffer::{Buffer, ScalarBuffer};
-use memmap2::Mmap;
+use arrow_buffer::ScalarBuffer;
 
 use crate::error::{Error, IoContext, Result};
 
 const NPY_MAGIC: &[u8] = b"\x93NUMPY";
 
-/// A 2-D little-endian float32 matrix from a `.npy` or `.safetensors` file, memory-mapped.
+/// A 2-D little-endian float32 matrix in a `.npy` or `.safetensors` file.
 ///
-/// The values are an Arrow buffer over the mapping, so shards can be built from row
-/// ranges without copying the input.
+/// Only the header is read on open; [`MatrixFile::read_rows`] reads a row range with
+/// positioned reads. With an input bigger than RAM, that is markedly faster than faulting a
+/// memory mapping in page by page (M8 ingest experiment), and there is no mapping to unmap.
 #[derive(Debug)]
-pub struct MappedMatrix {
-    values: ScalarBuffer<f32>,
+pub struct MatrixFile {
+    path: PathBuf,
+    /// Byte offset of the first value.
+    offset: u64,
     rows: usize,
     dims: usize,
 }
@@ -30,37 +32,34 @@ fn bad_file(path: &Path) -> impl Fn(String) -> Error + '_ {
     }
 }
 
-/// Map `path` read-only.
-fn map(path: &Path) -> Result<Mmap> {
-    let file = File::open(path).at(path)?;
-    // SAFETY: the mapping is read-only. If another process modifies the input file while
-    // qvr reads it, values may be torn (as with any reader), but memory safety does not
-    // depend on the contents.
-    unsafe { Mmap::map(&file) }.at(path)
-}
-
-/// `rows * dims` f32s at `offset` in `mmap`, as an Arrow buffer over the mapping.
-fn mapped_values(
-    path: &Path,
-    mmap: Mmap,
-    offset: usize,
-    rows: usize,
-    dims: usize,
-) -> Result<ScalarBuffer<f32>> {
-    if !(mmap.as_ptr() as usize + offset).is_multiple_of(align_of::<f32>()) {
-        return Err(bad_file(path)(format!(
-            "data offset {offset} is not 4-byte aligned"
-        )));
+/// Fill `buf` from `offset` in `file`.
+pub(crate) fn read_exact_at(
+    file: &File,
+    mut buf: &mut [u8],
+    mut offset: u64,
+) -> std::io::Result<()> {
+    while !buf.is_empty() {
+        #[cfg(windows)]
+        let n = std::os::windows::fs::FileExt::seek_read(file, buf, offset)?;
+        #[cfg(unix)]
+        let n = std::os::unix::fs::FileExt::read_at(file, buf, offset)?;
+        if n == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        buf = &mut buf[n..];
+        offset += n as u64;
     }
-    let buffer = Buffer::from(bytes::Bytes::from_owner(mmap));
-    Ok(ScalarBuffer::new(
-        buffer.slice_with_length(offset, rows * dims * 4),
-        0,
-        rows * dims,
-    ))
+    Ok(())
 }
 
-impl MappedMatrix {
+/// The first `n` bytes of `file` (fewer if the file is shorter).
+fn read_prefix(path: &Path, file: &File, len: u64, n: usize) -> Result<Vec<u8>> {
+    let mut buf = vec![0u8; n.min(usize::try_from(len).unwrap_or(usize::MAX))];
+    read_exact_at(file, &mut buf, 0).at(path)?;
+    Ok(buf)
+}
+
+impl MatrixFile {
     /// Open by extension: `.safetensors`, otherwise `.npy`.
     pub fn open(path: &Path) -> Result<Self> {
         match path.extension().and_then(|e| e.to_str()) {
@@ -72,12 +71,14 @@ impl MappedMatrix {
     /// A safetensors file's `embeddings` tensor (or its only tensor): F32, 2-D.
     pub fn open_safetensors(path: &Path) -> Result<Self> {
         let bad = bad_file(path);
-        let mmap = map(path)?;
-        let header_len = mmap
+        let file = File::open(path).at(path)?;
+        let file_len = file.metadata().at(path)?.len();
+        let header_len = read_prefix(path, &file, file_len, 8)?
             .get(..8)
             .map(|b| u64::from_le_bytes(b.try_into().expect("8 bytes")) as usize)
             .ok_or_else(|| bad("not a safetensors file (too short)".into()))?;
-        let header = mmap
+        let prefix = read_prefix(path, &file, file_len, 8usize.saturating_add(header_len))?;
+        let header = prefix
             .get(8..8usize.saturating_add(header_len))
             .ok_or_else(|| bad("truncated safetensors header".into()))?;
         let header: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(header)
@@ -125,33 +126,47 @@ impl MappedMatrix {
             return Err(bad(format!("tensor {name:?} has bad data_offsets")));
         };
         let start = 8 + header_len + begin;
-        if end.checked_sub(begin) != Some(rows * dims * 4) || 8 + header_len + end > mmap.len() {
+        if end.checked_sub(begin) != Some(rows * dims * 4)
+            || (8 + header_len + end) as u64 > file_len
+        {
             return Err(bad(format!(
                 "tensor {name:?} data does not match shape ({rows}, {dims})"
             )));
         }
-        let values = mapped_values(path, mmap, start, rows, dims)?;
-        Ok(Self { values, rows, dims })
+        Ok(Self {
+            path: path.to_path_buf(),
+            offset: start as u64,
+            rows,
+            dims,
+        })
     }
 
     pub fn open_npy(path: &Path) -> Result<Self> {
         let bad = bad_file(path);
-        let mmap = map(path)?;
-        let (header, data_offset) = split_header(&mmap).map_err(&bad)?;
+        let file = File::open(path).at(path)?;
+        let file_len = file.metadata().at(path)?.len();
+        // The header length sits in bytes 8..12 (8..10 for v1); then read the whole header.
+        let (_, end) = header_bounds(&read_prefix(path, &file, file_len, 12)?).map_err(&bad)?;
+        let prefix = read_prefix(path, &file, file_len, end)?;
+        let (header, data_offset) = split_header(&prefix).map_err(&bad)?;
         let (rows, dims) = parse_header(header).map_err(&bad)?;
 
         let data_len = rows
             .checked_mul(dims)
             .and_then(|n| n.checked_mul(4))
             .ok_or_else(|| bad(format!("shape ({rows}, {dims}) overflows")))?;
-        let actual = mmap.len() - data_offset;
-        if actual != data_len {
+        let actual = file_len - data_offset as u64;
+        if actual != data_len as u64 {
             return Err(bad(format!(
                 "expected {data_len} data bytes for shape ({rows}, {dims}), found {actual}"
             )));
         }
-        let values = mapped_values(path, mmap, data_offset, rows, dims)?;
-        Ok(Self { values, rows, dims })
+        Ok(Self {
+            path: path.to_path_buf(),
+            offset: data_offset as u64,
+            rows,
+            dims,
+        })
     }
 
     pub fn rows(&self) -> usize {
@@ -162,34 +177,46 @@ impl MappedMatrix {
         self.dims
     }
 
-    /// All values, row-major.
-    pub fn values(&self) -> &[f32] {
-        &self.values
+    /// Rows `start..start + len`, row-major, read from the file (one handle per call, so
+    /// concurrent calls don't queue behind each other).
+    pub fn read_rows(&self, start: usize, len: usize) -> Result<ScalarBuffer<f32>> {
+        assert!(
+            start + len <= self.rows,
+            "rows {start}..{} of {}",
+            start + len,
+            self.rows
+        );
+        let mut values = vec![0f32; len * self.dims];
+        // SAFETY: every byte pattern is a valid f32, and u8 has alignment 1.
+        let bytes = unsafe {
+            std::slice::from_raw_parts_mut(values.as_mut_ptr().cast::<u8>(), values.len() * 4)
+        };
+        let at = self.offset + (start * self.dims * 4) as u64;
+        let file = File::open(&self.path).at(&self.path)?;
+        read_exact_at(&file, bytes, at).at(&self.path)?;
+        Ok(values.into())
     }
+}
 
-    /// Zero-copy view of rows `start..start + len`.
-    pub fn rows_buffer(&self, start: usize, len: usize) -> ScalarBuffer<f32> {
-        self.values.slice(start * self.dims, len * self.dims)
+/// Where a `.npy` header's text starts and ends, from the file's first 12 bytes.
+fn header_bounds(file: &[u8]) -> std::result::Result<(usize, usize), String> {
+    if !file.starts_with(NPY_MAGIC) || file.len() < 10 {
+        return Err("not a .npy file (bad magic)".into());
     }
+    let (start, header_len) = match file[6] {
+        1 => (10, u16::from_le_bytes([file[8], file[9]]) as usize),
+        2 | 3 => {
+            let b = file.get(8..12).ok_or("truncated header")?;
+            (12, u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+        }
+        v => return Err(format!("unsupported .npy version {v}.{}", file[7])),
+    };
+    Ok((start, start + header_len))
 }
 
 /// Split a `.npy` file into its header text and the offset where data starts.
 fn split_header(file: &[u8]) -> std::result::Result<(&str, usize), String> {
-    if !file.starts_with(NPY_MAGIC) || file.len() < 10 {
-        return Err("not a .npy file (bad magic)".into());
-    }
-    let (len_bytes, start) = match file[6] {
-        1 => (2, 10),
-        2 | 3 => (4, 12),
-        v => return Err(format!("unsupported .npy version {v}.{}", file[7])),
-    };
-    let header_len = if len_bytes == 2 {
-        u16::from_le_bytes([file[8], file[9]]) as usize
-    } else {
-        let b = file.get(8..12).ok_or("truncated header")?;
-        u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize
-    };
-    let end = start + header_len;
+    let (start, end) = header_bounds(file)?;
     let header = file.get(start..end).ok_or("truncated header")?;
     let header = std::str::from_utf8(header).map_err(|_| "header is not UTF-8")?;
     Ok((header, end))

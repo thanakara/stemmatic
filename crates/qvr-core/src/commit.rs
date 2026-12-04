@@ -3,16 +3,20 @@
 //! The commit id is the blake3 of its canonical JSON: object keys sorted byte-wise, no
 //! whitespace, UTF-8. Canonicalisation is done here, not left to `serde_json`'s map order.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
+use std::fs::File;
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tracing::debug_span;
 
 use crate::FORMAT_VERSION;
-use crate::error::{Error, Result};
+use crate::error::{Error, IoContext, Result};
 use crate::id::ObjectId;
 use crate::index::{Index, Location, Space, Staged, space_mismatch};
+use crate::ingest::read_exact_at;
 use crate::manifest::{self, ManifestEntry, Record};
 use crate::object::ObjectKind;
 use crate::refs::Head;
@@ -112,7 +116,7 @@ pub fn branch_tip(store: &Store) -> Result<(String, Option<ObjectId>)> {
 /// Commit the staged index onto the current branch.
 pub fn commit(store: &Store, opts: &CommitOptions) -> Result<ObjectId> {
     let _lock = store.lock()?;
-    let index = Index::load(store)?;
+    let index = debug_span!("load_index").in_scope(|| Index::load(store))?;
     if index.is_empty() {
         return Err(Error::NothingToCommit);
     }
@@ -159,12 +163,13 @@ pub fn commit(store: &Store, opts: &CommitOptions) -> Result<ObjectId> {
     };
     let id = store.put(ObjectKind::Json, commit.to_canonical_json().as_bytes())?;
     store.write_ref(&branch, id)?;
-    Index::default().save(store)?; // clears the index
+    debug_span!("clear_index").in_scope(|| Index::default().save(store))?;
     tracing::info!(%id, records = count, "committed");
     Ok(id)
 }
 
 /// Segment and write all `records`; returns the manifest and the sorted shard list.
+#[tracing::instrument(level = "debug", skip_all, fields(records = records.len()))]
 fn full(store: &Store, records: Vec<Record>) -> Result<(Vec<ManifestEntry>, Vec<ObjectId>)> {
     let manifest = manifest::segment(&records)
         .par_iter()
@@ -193,6 +198,7 @@ fn sorted_shards(records: &[Record]) -> Vec<ObjectId> {
 /// re-segmented; if the new boundaries don't line up with the end of the original segment,
 /// the following segments are pulled in until they do. Once aligned, the rest of the stream
 /// segments exactly as before, so the result equals a full re-segmentation.
+#[tracing::instrument(level = "debug", skip_all, fields(staged = staged.len()))]
 fn incremental(
     store: &Store,
     parent: &Commit,
@@ -220,15 +226,18 @@ fn incremental(
         .collect();
 
     // Decode the touched segments in parallel up front; spill-over ones are read on demand.
-    let mut decoded: Vec<Option<Vec<Record>>> = segs
-        .par_iter()
-        .zip(per_seg.par_iter())
-        .map(|(seg, mine)| {
-            (!mine.is_empty())
-                .then(|| manifest::read_segment(store, seg.id))
-                .transpose()
-        })
-        .collect::<Result<_>>()?;
+    let touched = per_seg.iter().filter(|m| !m.is_empty()).count();
+    let mut decoded: Vec<Option<Vec<Record>>> = debug_span!("decode", touched, of = segs.len())
+        .in_scope(|| {
+            segs.par_iter()
+                .zip(per_seg.par_iter())
+                .map(|(seg, mine)| {
+                    (!mine.is_empty())
+                        .then(|| manifest::read_segment(store, seg.id))
+                        .transpose()
+                })
+                .collect::<Result<_>>()
+        })?;
     let mut pairs = Vec::new();
     for (mine, old) in per_seg.iter_mut().zip(&decoded) {
         if let Some(old) = old {
@@ -237,6 +246,7 @@ fn incremental(
     }
     keep_identical(store, pairs)?;
 
+    let merging = debug_span!("merge").entered();
     let mut slots: Vec<Slot> = Vec::with_capacity(segs.len() + 1);
     let mut fresh: Vec<Vec<Record>> = Vec::new(); // new segments, written in parallel below
     let mut reused: Vec<ObjectId> = Vec::new();
@@ -253,7 +263,7 @@ fn incremental(
             Some(old) => old,
             None => manifest::read_segment(store, seg.id)?,
         };
-        rewritten_old.extend(old.iter().map(|r| r.location.shard));
+        add_shards(&mut rewritten_old, &old);
         pending.extend(merge(old, mine));
         let (closed, tail) = manifest::segment_open(&pending);
         let open = pending.split_off(tail);
@@ -274,15 +284,19 @@ fn incremental(
         slots.push(Slot::New(fresh.len()));
         fresh.push(pending);
     }
+    drop(merging);
 
-    let written: HashSet<ObjectId> = fresh
-        .iter()
-        .flat_map(|recs| recs.iter().map(|r| r.location.shard))
-        .collect();
-    let entries: Vec<ManifestEntry> = fresh
-        .par_iter()
-        .map(|recs| manifest::write_segment(store, recs))
-        .collect::<Result<_>>()?;
+    let mut written: HashSet<ObjectId> = HashSet::new();
+    for recs in &fresh {
+        add_shards(&mut written, recs);
+    }
+    let entries: Vec<ManifestEntry> = debug_span!("write_segments", segments = fresh.len())
+        .in_scope(|| {
+            fresh
+                .par_iter()
+                .map(|recs| manifest::write_segment(store, recs))
+                .collect::<Result<_>>()
+        })?;
     let out: Vec<ManifestEntry> = slots
         .into_iter()
         .map(|slot| match slot {
@@ -293,6 +307,7 @@ fn incremental(
 
     // A parent shard can only drop out if a rewritten segment referenced it; keep it if a
     // reused segment still does.
+    let _shards = debug_span!("shard_list").entered();
     let candidates: HashSet<ObjectId> = rewritten_old.difference(&written).copied().collect();
     let mut still_used: HashSet<ObjectId> = HashSet::new();
     if !candidates.is_empty() {
@@ -314,6 +329,18 @@ fn incremental(
     shards.sort_unstable();
     shards.dedup();
     Ok((out, shards))
+}
+
+/// Add the shards `records` use to `set`. Neighbouring records mostly share a shard, so only
+/// a change of shard is hashed (10M inserts would cost ~0.3 s).
+fn add_shards(set: &mut HashSet<ObjectId>, records: &[Record]) {
+    let mut last = None;
+    for r in records {
+        if last != Some(r.location.shard) {
+            last = Some(r.location.shard);
+            set.insert(r.location.shard);
+        }
+    }
 }
 
 /// Collect the staged adds that replace a `base` record at another location, as (staged
@@ -338,32 +365,50 @@ fn replaced<'a>(
 /// Re-adding a chunk with identical vector bytes keeps its old location, so an unchanged
 /// re-add stores nothing new: the fresh shard's copy goes unreferenced (`gc` removes it once no
 /// row of that shard is used). Lineage still comes from the add.
+#[tracing::instrument(level = "debug", skip_all, fields(pairs = pairs.len()))]
 fn keep_identical(store: &Store, pairs: Vec<(&mut Location, Location)>) -> Result<()> {
     if pairs.is_empty() {
         return Ok(());
     }
+    // Where each shard's vectors start (opening maps only the footer; no vector is touched).
     let ids: HashSet<ObjectId> = pairs.iter().flat_map(|(n, o)| [n.shard, o.shard]).collect();
-    let shards: HashMap<ObjectId, Shard> = ids
+    let layout: HashMap<ObjectId, (u64, usize, usize)> = ids
         .into_par_iter()
-        .map(|id| Ok((id, Shard::open(store, id)?)))
+        .map(|id| {
+            let s = Shard::open(store, id)?;
+            Ok((id, (s.data_offset(), s.rows(), s.dims() * 4)))
+        })
         .collect::<Result<_>>()?;
-    let vector = |loc: Location| -> Result<&[f32]> {
-        let shard = &shards[&loc.shard];
-        if loc.row as usize >= shard.rows() {
+    // Read the two vectors of each pair with positioned reads: faulting thousands of scattered
+    // mapped pages in is serialized per process on Windows (~2.2 s for 100k pairs at 10M, at
+    // any thread count). Each worker keeps its own handles; reads on a shared one queue.
+    let read = |files: &mut HashMap<ObjectId, File>, loc: Location, buf: &mut Vec<u8>| {
+        let path = store.object_path(loc.shard, ObjectKind::Arrow);
+        let (offset, rows, row_bytes) = layout[&loc.shard];
+        if loc.row as usize >= rows {
             return Err(Error::Corrupt {
-                path: store.object_path(loc.shard, ObjectKind::Arrow),
+                path,
                 message: format!("no row {}", loc.row),
             });
         }
-        Ok(shard.vector(loc.row as usize))
+        let file = match files.entry(loc.shard) {
+            Entry::Occupied(f) => f.into_mut(),
+            Entry::Vacant(v) => v.insert(File::open(&path).at(&path)?),
+        };
+        buf.resize(row_bytes, 0);
+        read_exact_at(file, buf, offset + (loc.row as usize * row_bytes) as u64).at(&path)
     };
-    pairs.into_par_iter().try_for_each(|(new, old)| {
-        let (x, y) = (vector(*new)?, vector(old)?);
-        if x.len() == y.len() && x.iter().zip(y).all(|(p, q)| p.to_bits() == q.to_bits()) {
-            *new = old;
-        }
-        Ok(())
-    })
+    pairs.into_par_iter().try_for_each_init(
+        || (HashMap::new(), Vec::new(), Vec::new()),
+        |(files, x, y), (new, old)| {
+            read(files, *new, x)?;
+            read(files, old, y)?;
+            if x == y {
+                *new = old;
+            }
+            Ok(())
+        },
+    )
 }
 
 /// Apply staged entries to records (both sorted by `chunk_id`), moving strings, not cloning.

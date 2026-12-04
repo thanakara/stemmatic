@@ -2166,11 +2166,13 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "arrow-array",
+ "arrow-buffer",
  "arrow-ipc",
  "arrow-schema",
  "blake3",
  "clap",
  "fs4",
+ "memmap2",
  "qvr-core",
  "qvr-hf",
  "serde",

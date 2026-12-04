@@ -27,7 +27,7 @@ pub mod table;
 mod view;
 
 pub use add::{
-    AddOptions, AddReport, add, add_file, add_mapped, add_with_lineage, default_threads, rm,
+    AddOptions, AddReport, add, add_file, add_matrix, add_with_lineage, default_threads, rm,
     sibling_ids,
 };
 pub use branch::{

@@ -4,6 +4,7 @@ mod add;
 mod cli;
 mod data;
 mod diff;
+mod ingest;
 mod raw;
 mod remote;
 mod shard;
@@ -37,6 +38,39 @@ enum Command {
     Diff(DiffArgs),
     /// The `qvr` binary end to end: time and peak memory per command, storage of 5 versions.
     Cli(CliArgs),
+    /// Ingest from a cold input (evicted from the page cache): plain copies vs qvr shards,
+    /// memory-mapped vs positioned reads.
+    Ingest(IngestArgs),
+    /// Drop files (directories: every file inside) from the OS page cache.
+    Evict { paths: Vec<PathBuf> },
+    /// Run a command; print its wall time and peak memory (Windows).
+    Measure {
+        #[arg(trailing_var_arg = true, required = true)]
+        cmd: Vec<String>,
+    },
+}
+
+#[derive(clap::Args)]
+struct IngestArgs {
+    #[arg(long, default_value_t = 1024)]
+    dims: usize,
+    #[arg(long, default_value_t = 10_000_000)]
+    rows: usize,
+    #[arg(long, default_value_t = 8)]
+    threads: usize,
+    /// Each pass runs every case; even passes in reverse order.
+    #[arg(long, default_value_t = 2)]
+    passes: usize,
+    /// Seconds to rest the drive before each case.
+    #[arg(long, default_value_t = 30)]
+    rest: u64,
+    /// Also time `<qvr> add` end to end with this binary (repeatable, e.g. old vs new).
+    #[arg(long)]
+    qvr: Vec<PathBuf>,
+    #[arg(long, default_value = "bench-data")]
+    dir: PathBuf,
+    #[arg(long, default_value_t = 42)]
+    seed: u64,
 }
 
 #[derive(clap::Args)]
@@ -171,7 +205,31 @@ fn main() -> Result<()> {
         Command::Remote(args) => run_remote(&args),
         Command::Diff(args) => run_diff(&args),
         Command::Cli(args) => run_cli(&args),
+        Command::Ingest(args) => run_ingest(&args),
+        Command::Evict { paths } => {
+            let n = paths
+                .iter()
+                .map(|p| ingest::evict_all(p))
+                .sum::<Result<usize>>()?;
+            println!("evicted {n} file(s)");
+            Ok(())
+        }
+        Command::Measure { cmd } => cli::measure(&cmd),
     }
+}
+
+fn run_ingest(args: &IngestArgs) -> Result<()> {
+    fs::create_dir_all(&args.dir)?;
+    let r = ingest::run(args)?;
+    let created_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let out = args
+        .dir
+        .join("results")
+        .join(format!("ingest-{created_unix}.json"));
+    fs::create_dir_all(out.parent().unwrap())?;
+    fs::write(&out, serde_json::to_string_pretty(&r)?)?;
+    println!("results: {}", out.display());
+    Ok(())
 }
 
 fn run_cli(args: &CliArgs) -> Result<()> {

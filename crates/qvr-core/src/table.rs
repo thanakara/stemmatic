@@ -1,4 +1,8 @@
 //! Tables for `add`: ids, vectors and optional lineage in one `.parquet` or Arrow IPC file.
+//!
+//! Tables are streamed a batch at a time with only the needed columns decoded: ids and
+//! lineage in one pass ([`Table::read_chunks`]), vectors in another ([`vector_batches`]), so
+//! `add` never holds a table's vectors whole.
 
 use std::fs::File;
 use std::path::Path;
@@ -7,13 +11,23 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::Float32Type;
 use arrow_array::{Array, ArrayRef, RecordBatch};
 use arrow_buffer::ScalarBuffer;
-use arrow_schema::DataType;
+use arrow_schema::{DataType, Schema};
 
 use crate::error::{Error, IoContext, Result};
 use crate::id::ObjectId;
 use crate::index::Lineage;
 
 type Msg<T> = std::result::Result<T, String>;
+
+/// Record batches, one at a time.
+type Batches = Box<dyn Iterator<Item = Result<RecordBatch>> + Send>;
+
+/// A table's vectors, one batch at a time, row-major.
+pub type VectorBatches = Box<dyn Iterator<Item = Result<ScalarBuffer<f32>>> + Send>;
+
+const ID: [&str; 2] = ["id", "chunk_id"];
+const VECTOR: [&str; 3] = ["vector", "embedding", "embeddings"];
+const LINEAGE: [&str; 3] = ["text", "text_hash", "source_hash"];
 
 /// Ids, vectors and optional lineage read from a `.parquet` or Arrow IPC (`.arrow`,
 /// `.feather`, `.ipc`) file.
@@ -30,77 +44,115 @@ pub struct Table {
     pub lineage: Vec<Lineage>,
 }
 
+fn bad_file(path: &Path) -> impl Fn(String) -> Error + use<> {
+    let path = path.to_path_buf();
+    move |message| Error::BadFile {
+        path: path.clone(),
+        message,
+    }
+}
+
+/// The first of `names` that `schema` has.
+fn find<'a>(schema: &Schema, names: &[&'a str]) -> Option<&'a str> {
+    names.iter().copied().find(|n| schema.index_of(n).is_ok())
+}
+
+/// Stream `path`'s batches, decoding only the columns `pick` names (from the file's schema).
+/// Returns the picked names; look columns up in each batch by name.
+fn open(
+    path: &Path,
+    pick: impl FnOnce(&Schema) -> Msg<Vec<String>>,
+) -> Result<(Vec<String>, Batches)> {
+    let bad = bad_file(path);
+    let file = File::open(path).at(path)?;
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("parquet") => {
+            use parquet::arrow::ProjectionMask;
+            use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+            let builder = ParquetRecordBatchReaderBuilder::try_new(file)
+                .map_err(|e| bad(format!("not a readable parquet file: {e}")))?;
+            let schema = builder.schema().clone();
+            let names = pick(&schema).map_err(&bad)?;
+            let roots = names.iter().filter_map(|n| schema.index_of(n).ok());
+            let mask = ProjectionMask::roots(builder.parquet_schema(), roots);
+            let reader = builder
+                .with_projection(mask)
+                .build()
+                .map_err(|e| bad(format!("not a readable parquet file: {e}")))?;
+            Ok((names, Box::new(reader.map(|b| b.map_err(Error::from)))))
+        }
+        Some("arrow" | "feather" | "ipc") => {
+            use arrow_ipc::reader::FileReader;
+            let open = |projection| {
+                FileReader::try_new(File::open(path).at(path)?, projection)
+                    .map_err(|e| bad(format!("not an Arrow IPC file: {e}")))
+            };
+            let schema = open(None)?.schema();
+            let names = pick(&schema).map_err(&bad)?;
+            let indices = names
+                .iter()
+                .filter_map(|n| schema.index_of(n).ok())
+                .collect();
+            let reader = open(Some(indices))?;
+            Ok((names, Box::new(reader.map(|b| b.map_err(Error::from)))))
+        }
+        _ => Err(bad("expected .parquet, .arrow, .feather or .ipc".into())),
+    }
+}
+
 impl Table {
+    /// Ids, vectors and lineage, all in memory (tests and small tables; `add` streams).
     pub fn read(path: &Path) -> Result<Self> {
-        Self::read_impl(path, true)
-    }
-
-    /// Ids and lineage only, for `plan`: there is no vector column to read, and any present is
-    /// ignored. `dims` is 0 and `vectors` empty.
-    pub fn read_chunks(path: &Path) -> Result<Self> {
-        Self::read_impl(path, false)
-    }
-
-    fn read_impl(path: &Path, with_vectors: bool) -> Result<Self> {
-        let bad = |message: String| Error::BadFile {
-            path: path.to_path_buf(),
-            message,
-        };
-        let file = File::open(path).at(path)?;
-        let batches: Vec<RecordBatch> = match path.extension().and_then(|e| e.to_str()) {
-            Some("parquet") => {
-                parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file)
-                    .and_then(|b| b.build())
-                    .map_err(|e| bad(format!("not a readable parquet file: {e}")))?
-                    .collect::<std::result::Result<_, _>>()?
-            }
-            Some("arrow" | "feather" | "ipc") => arrow_ipc::reader::FileReader::try_new(file, None)
-                .map_err(|e| bad(format!("not an Arrow IPC file: {e}")))?
-                .collect::<std::result::Result<_, _>>()?,
-            _ => return Err(bad("expected .parquet, .arrow, .feather or .ipc".into())),
-        };
-        Self::from_batches(&batches, with_vectors).map_err(bad)
-    }
-
-    fn from_batches(batches: &[RecordBatch], with_vectors: bool) -> Msg<Self> {
-        let first = batches.first().ok_or("the table has no rows")?;
-        let schema = first.schema();
-        let find = |names: &[&str]| names.iter().find_map(|n| schema.index_of(n).ok());
-        let id_col = find(&["id", "chunk_id"]).ok_or("missing an `id` (or `chunk_id`) column")?;
-        let vec_col = with_vectors
-            .then(|| {
-                find(&["vector", "embedding", "embeddings"])
-                    .ok_or("missing a `vector` (or `embedding`) column")
-            })
-            .transpose()?;
-        let text_col = find(&["text"]);
-        let text_hash_col = find(&["text_hash"]);
-        let source_hash_col = find(&["source_hash"]);
-        let has_lineage = text_col.or(text_hash_col).or(source_hash_col).is_some();
-
-        let (mut ids, mut values, mut lineage, mut dims) = (Vec::new(), Vec::new(), Vec::new(), 0);
+        let mut table = Self::read_chunks(path)?;
+        let (dims, batches) = vector_batches(path)?;
+        let mut values = Vec::with_capacity(table.ids.len() * dims);
         for batch in batches {
-            let col = |i: usize| batch.column(i);
-            for id in strings(col(id_col), "id")? {
-                ids.push(id.ok_or("`id` has nulls")?);
-            }
-            if let Some(vec_col) = vec_col {
-                let d = append_vectors(col(vec_col), &mut values)?;
-                if dims != 0 && d != dims {
-                    return Err(format!(
-                        "vector width changes between batches ({dims} vs {d})"
-                    ));
-                }
-                dims = d;
+            values.extend_from_slice(&batch?);
+        }
+        if values.len() != table.ids.len() * dims {
+            return Err(bad_file(path)(format!(
+                "{} vector rows for {} ids",
+                values.len() / dims,
+                table.ids.len()
+            )));
+        }
+        table.vectors = values.into();
+        table.dims = dims;
+        Ok(table)
+    }
+
+    /// Ids and lineage only (vectors aren't decoded). `dims` is 0 and `vectors` empty.
+    pub fn read_chunks(path: &Path) -> Result<Self> {
+        let bad = bad_file(path);
+        let (names, batches) = open(path, |schema| {
+            let id = find(schema, &ID).ok_or("missing an `id` (or `chunk_id`) column")?;
+            let lineage = LINEAGE.iter().filter(|n| schema.index_of(n).is_ok());
+            Ok(std::iter::once(&id)
+                .chain(lineage)
+                .map(|n| (*n).to_owned())
+                .collect())
+        })?;
+        let has = |n: &str| names.iter().any(|m| m == n);
+        let has_lineage = names.len() > 1;
+
+        let (mut ids, mut lineage) = (Vec::new(), Vec::new());
+        for batch in batches {
+            let batch = batch?;
+            let col = |n: &str| batch.column_by_name(n).expect("projected column");
+            for id in strings(col(&names[0]), "id").map_err(&bad)? {
+                ids.push(id.ok_or_else(|| bad("`id` has nulls".into()))?);
             }
             if has_lineage {
-                let texts = text_col.map(|i| strings(col(i), "text")).transpose()?;
-                let th = text_hash_col
-                    .map(|i| hashes(col(i), "text_hash"))
-                    .transpose()?;
-                let sh = source_hash_col
-                    .map(|i| hashes(col(i), "source_hash"))
-                    .transpose()?;
+                let texts = has("text")
+                    .then(|| strings(col("text"), "text"))
+                    .transpose();
+                let th = has("text_hash").then(|| hashes(col("text_hash"), "text_hash"));
+                let sh = has("source_hash").then(|| hashes(col("source_hash"), "source_hash"));
+                let (texts, th, sh) = (
+                    texts.map_err(&bad)?,
+                    th.transpose().map_err(&bad)?,
+                    sh.transpose().map_err(&bad)?,
+                );
                 for r in 0..batch.num_rows() {
                     lineage.push(Lineage {
                         text: texts.as_ref().and_then(|t| t[r].clone()),
@@ -111,15 +163,54 @@ impl Table {
             }
         }
         if ids.is_empty() {
-            return Err("the table has no rows".into());
+            return Err(bad("the table has no rows".into()));
         }
         Ok(Self {
             ids,
-            vectors: values.into(),
-            dims,
+            vectors: ScalarBuffer::from(Vec::new()),
+            dims: 0,
             lineage,
         })
     }
+}
+
+/// The vector column of a table, a batch at a time (zero-copy slices of each batch), and its
+/// width. Errors on a missing or non-float32 column, nulls, or a width that changes.
+pub fn vector_batches(path: &Path) -> Result<(usize, VectorBatches)> {
+    let bad = bad_file(path);
+    let (names, mut batches) = open(path, |schema| {
+        let name = find(schema, &VECTOR).ok_or("missing a `vector` (or `embedding`) column")?;
+        Ok(vec![name.to_owned()])
+    })?;
+    let name = names[0].clone();
+    let column = move |batch: &RecordBatch| {
+        batch
+            .column_by_name(&name)
+            .expect("projected column")
+            .clone()
+    };
+    let first = loop {
+        match batches.next().transpose()? {
+            Some(b) if b.num_rows() > 0 => break b,
+            Some(_) => {}
+            None => return Err(bad("the table has no rows".into())),
+        }
+    };
+    let (dims, values) = batch_vectors(&column(&first)).map_err(&bad)?;
+    let rest = batches.map(move |batch| {
+        let batch = batch?;
+        if batch.num_rows() == 0 {
+            return Ok(ScalarBuffer::from(Vec::new()));
+        }
+        let (d, values) = batch_vectors(&column(&batch)).map_err(&bad)?;
+        if d != dims {
+            return Err(bad(format!(
+                "vector width changes between batches ({dims} vs {d})"
+            )));
+        }
+        Ok(values)
+    });
+    Ok((dims, Box::new(std::iter::once(Ok(values)).chain(rest))))
 }
 
 /// A string column (Utf8, LargeUtf8 or Utf8View) as optional owned strings.
@@ -161,8 +252,8 @@ fn list_parts(col: &ArrayRef) -> (Vec<usize>, ArrayRef) {
     }
 }
 
-/// Append a (fixed-size) list<float32> column's rows to `out`; returns the row width.
-fn append_vectors(col: &ArrayRef, out: &mut Vec<f32>) -> Msg<usize> {
+/// A (fixed-size) list<float32> column's rows, row-major (no copy), and the row width.
+fn batch_vectors(col: &ArrayRef) -> Msg<(usize, ScalarBuffer<f32>)> {
     if col.null_count() > 0 {
         return Err("`vector` has null rows".into());
     }
@@ -198,8 +289,7 @@ fn append_vectors(col: &ArrayRef, out: &mut Vec<f32>) -> Msg<usize> {
     if floats.null_count() > 0 {
         return Err("`vector` contains null values".into());
     }
-    out.extend_from_slice(floats.values());
-    Ok(dims)
+    Ok((dims, floats.values().clone()))
 }
 
 /// A hash column: 32-byte (fixed-size) binary, or 64-char hex strings.

@@ -57,8 +57,10 @@ pub struct Moved {
 
 /// Compare commit `a` with commit `b`, listing at most `top` most-moved chunks.
 pub fn diff(store: &Store, a: ObjectId, b: ObjectId, top: usize) -> Result<DiffReport> {
-    let (va, vb) = rayon::join(|| CommitView::open(store, a), || CommitView::open(store, b));
+    let (va, vb) = tracing::debug_span!("open")
+        .in_scope(|| rayon::join(|| CommitView::open(store, a), || CommitView::open(store, b)));
     let (va, vb) = (va?, vb?);
+    let _compare = tracing::debug_span!("compare").entered();
     let same_space = va.commit.space.fingerprint == vb.commit.space.fingerprint;
 
     // Merge-join: common ids whose location differs need a look at the vectors.
