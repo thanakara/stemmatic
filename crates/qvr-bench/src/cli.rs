@@ -20,7 +20,7 @@ use arrow_array::{
 use arrow_schema::{DataType, Field, Schema};
 use serde::Serialize;
 
-use crate::add::{dir_bytes, write_npy};
+use crate::add::{dir_bytes, ensure_space, write_npy};
 use crate::data;
 
 const BATCH_ROWS: usize = 65_536;
@@ -202,6 +202,10 @@ pub fn run(
     if work.exists() {
         fs::remove_dir_all(&work)?;
     }
+    // Inputs (base + 5% of re-embeds + model-b table), the store (main's versions + model-b)
+    // and the export, plus ids and hashes per row.
+    let (payload, other) = ((rows * dims * 4) as u64, (rows * other_dims * 4) as u64);
+    ensure_space(dir, payload * 33 / 10 + other * 21 / 10 + rows as u64 * 150)?;
     let (inputs, repo) = (work.join("inputs"), work.join("repo"));
     fs::create_dir_all(&inputs)?;
     let inp = |name: &str| inputs.join(name).to_string_lossy().into_owned();

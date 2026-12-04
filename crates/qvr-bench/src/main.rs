@@ -102,6 +102,9 @@ struct AddArgs {
     dir: PathBuf,
     #[arg(long, default_value_t = 42)]
     seed: u64,
+    /// Skip the vectors(HEAD) read-back, which holds the whole payload in RAM.
+    #[arg(long)]
+    skip_read: bool,
 }
 
 #[derive(clap::Args)]
@@ -232,7 +235,14 @@ fn run_diff(args: &DiffArgs) -> Result<()> {
 
 fn run_add(args: &AddArgs) -> Result<()> {
     fs::create_dir_all(&args.dir)?;
-    let r = add::run(&args.dir, args.seed, args.dims, args.rows, args.threads)?;
+    let r = add::run(
+        &args.dir,
+        args.seed,
+        args.dims,
+        args.rows,
+        args.threads,
+        args.skip_read,
+    )?;
     println!(
         "add {} x {} ({:.2} GB) with {} threads: {:.2} s = {:.2} GB/s; raw {:.2} GB/s; ratio {:.0}% (ids.txt read {:.2} s)",
         r.rows,
@@ -257,13 +267,16 @@ fn run_add(args: &AddArgs) -> Result<()> {
         r.incr_commit_s,
         r.incr_bytes_ratio * 100.0
     );
-    println!(
-        "read vectors(HEAD): {:.2} s = {:.2} GB/s; raw read {:.2} GB/s; ratio {:.0}%",
-        r.read_s,
-        r.read_gbps,
-        r.raw_read_gbps,
-        r.read_ratio * 100.0
-    );
+    match &r.read {
+        Some(read) => println!(
+            "read vectors(HEAD): {:.2} s = {:.2} GB/s; raw read {:.2} GB/s; ratio {:.0}%",
+            read.seconds,
+            read.gbps,
+            r.raw_read_gbps,
+            read.ratio * 100.0
+        ),
+        None => println!("read vectors(HEAD): skipped"),
+    }
     let created_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     let out = args
         .dir

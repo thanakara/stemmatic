@@ -36,15 +36,29 @@ pub struct AddResult {
     /// Bytes the incremental add + commit wrote, as a fraction of the first full commit's.
     pub incr_bytes_ratio: f64,
     pub raw_read_gbps: f64,
-    /// `vectors(HEAD)`: every row gathered into one array, in id order.
-    pub read_s: f64,
-    pub read_gbps: f64,
-    /// read vs raw 8-thread read; the M1 target is >= 0.80.
-    pub read_ratio: f64,
+    /// `vectors(HEAD)` (every row gathered into one array, in id order); None when skipped.
+    pub read: Option<ReadResult>,
 }
 
-pub fn run(dir: &Path, seed: u64, dims: usize, rows: usize, threads: usize) -> Result<AddResult> {
+#[derive(Serialize)]
+pub struct ReadResult {
+    pub seconds: f64,
+    pub gbps: f64,
+    /// read vs raw 8-thread read; the M1 target is >= 0.80.
+    pub ratio: f64,
+}
+
+pub fn run(
+    dir: &Path,
+    seed: u64,
+    dims: usize,
+    rows: usize,
+    threads: usize,
+    skip_read: bool,
+) -> Result<AddResult> {
     let payload_bytes = (rows * dims * 4) as u64;
+    // The input .npy, then the raw files or the store (raw ones are deleted first).
+    ensure_space(dir, payload_bytes * 2 + payload_bytes / 10)?;
     // One shard's worth of vectors, repeated; ids are unique, so every shard is distinct.
     let pool: Vec<u8> = data::vectors(seed, shard::rows_per_shard(dims), dims)
         .iter()
@@ -109,16 +123,20 @@ pub fn run(dir: &Path, seed: u64, dims: usize, rows: usize, threads: usize) -> R
     let incr_rows = incr_ids.len();
     drop(incr_ids);
 
-    let head = resolve(&store, "HEAD")?;
-    let start = Instant::now();
-    let read = vectors(&store, head)?;
-    let read_s = start.elapsed().as_secs_f64();
-    anyhow::ensure!(
-        read.ids.len() == rows,
-        "read {} of {rows} rows",
-        read.ids.len()
-    );
-    drop(read);
+    let read_s = if skip_read {
+        None
+    } else {
+        let head = resolve(&store, "HEAD")?;
+        let start = Instant::now();
+        let read = vectors(&store, head)?;
+        let read_s = start.elapsed().as_secs_f64();
+        anyhow::ensure!(
+            read.ids.len() == rows,
+            "read {} of {rows} rows",
+            read.ids.len()
+        );
+        Some(read_s)
+    };
 
     drop((npy, ids, store));
     fs::remove_dir_all(&workdir)?;
@@ -143,10 +161,28 @@ pub fn run(dir: &Path, seed: u64, dims: usize, rows: usize, threads: usize) -> R
         incr_commit_s,
         incr_bytes_ratio: incr_bytes as f64 / full_bytes as f64,
         raw_read_gbps: raw.read_gbps,
-        read_s,
-        read_gbps: payload_bytes as f64 / 1e9 / read_s,
-        read_ratio: payload_bytes as f64 / 1e9 / read_s / raw.read_gbps,
+        read: read_s.map(|seconds| {
+            let gbps = payload_bytes as f64 / 1e9 / seconds;
+            ReadResult {
+                seconds,
+                gbps,
+                ratio: gbps / raw.read_gbps,
+            }
+        }),
     })
+}
+
+/// Fail before writing anything when `dir`'s drive has less than `need` bytes free.
+pub fn ensure_space(dir: &Path, need: u64) -> Result<()> {
+    let free = fs4::available_space(dir)?;
+    anyhow::ensure!(
+        free >= need,
+        "needs ~{:.0} GB free in {}, has {:.0} GB",
+        need as f64 / 1e9,
+        dir.display(),
+        free as f64 / 1e9
+    );
+    Ok(())
 }
 
 pub fn dir_bytes(dir: &Path) -> Result<u64> {
