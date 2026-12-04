@@ -38,7 +38,7 @@ fn opts(model: &str) -> AddOptions {
             name: model.into(),
             revision: None,
         }),
-        normalized: true,
+        normalized: Some(true),
         rows_per_shard: Some(300),
         ..AddOptions::default()
     }

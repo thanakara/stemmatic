@@ -92,7 +92,7 @@ impl Progress for Log {
 
 fn add_commit(store: &Store, ids: &[String], vecs: Vec<f32>, dims: usize, t: u64) -> Result<()> {
     let opts = AddOptions {
-        normalized: true,
+        normalized: Some(true),
         ..AddOptions::default()
     };
     add(store, ids, vecs.into(), dims, &opts)?;

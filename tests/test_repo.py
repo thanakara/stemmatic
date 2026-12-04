@@ -101,7 +101,7 @@ def test_errors_map_to_exception_classes(
     with pytest.raises(qvr.InvalidInputError, match="line breaks"):
         repo.add(["a\nb"], embeddings(1))
     repo.add(ids(2), embeddings(2, 16))
-    with pytest.raises(qvr.InvalidInputError, match="space mismatch"):
+    with pytest.raises(qvr.InvalidInputError, match=r"space mismatch: staged vectors are 16-d$"):
         repo.add(ids(1, 5), embeddings(1, 32))
     assert issubclass(qvr.RevisionError, qvr.QvrError)
 
@@ -171,8 +171,11 @@ def test_show_chunk_and_history(repo: qvr.Repo) -> None:
     x = embeddings(3)
     repo.add(["a", "b", "c"], x, model="m", normalized=True, texts=["A", "B", "C"])
     first = repo.commit("first", chunker_fp="fp-1")
-    repo.add(["b"], embeddings(1, seed=5), model="m", normalized=True, texts=["B"])
-    repo.add(["c"], x[2:3], model="m", normalized=True, texts=["C2"])  # same vector
+    # Model and normalization default to the branch's.
+    repo.add(["b"], embeddings(1, seed=5), texts=["B"])
+    repo.add(["c"], x[2:3], texts=["C2"])  # same vector
+    with pytest.raises(qvr.InvalidInputError, match=r"space mismatch: branch main is normalized$"):
+        repo.add(["d"], embeddings(1), normalized=False)
     second = repo.commit("second")
 
     info = repo.show()

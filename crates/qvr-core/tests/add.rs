@@ -137,10 +137,11 @@ fn space_is_fixed_once_staged() {
         ..AddOptions::default()
     };
     add(&store, &ids(0..2), vecs(2, 4, 0.0), 4, &bge).unwrap();
-    let wider = add(&store, &ids(2..3), vecs(1, 8, 0.0), 8, &bge);
-    assert!(
-        matches!(wider, Err(Error::SpaceMismatch { .. })),
-        "{wider:?}"
+    // Unborn branch: the existing space is the staged one.
+    let wider = add(&store, &ids(2..3), vecs(1, 8, 0.0), 8, &bge).unwrap_err();
+    assert_eq!(
+        wider.to_string(),
+        "embedding space mismatch: staged vectors are 4-d"
     );
     let other_model = add(
         &store,
@@ -148,8 +149,12 @@ fn space_is_fixed_once_staged() {
         vecs(1, 4, 0.0),
         4,
         &AddOptions::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        other_model.to_string(),
+        "embedding space mismatch: staged vectors are model BAAI/bge-m3"
     );
-    assert!(matches!(other_model, Err(Error::SpaceMismatch { .. })));
 }
 
 #[test]

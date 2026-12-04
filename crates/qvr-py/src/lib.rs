@@ -163,7 +163,7 @@ fn to_py(e: Error) -> PyErr {
         Error::InvalidInput(_)
         | Error::BadFile { .. }
         | Error::DuplicateId(_)
-        | Error::SpaceMismatch { .. }
+        | Error::SpaceMismatch(_)
         | Error::InvalidBranchName(_)
         | Error::RemoteExists(_)
         | Error::BranchExists(_)
@@ -269,7 +269,7 @@ fn hash_hex(h: Option<[u8; 32]>) -> Option<String> {
 fn add_options(
     model: Option<String>,
     model_revision: Option<String>,
-    normalized: bool,
+    normalized: Option<bool>,
     snapshot: bool,
     threads: Option<usize>,
     store_text: bool,
@@ -372,7 +372,7 @@ impl Repo {
     /// (rows, shards). The array is read in place without copying; don't mutate it meanwhile.
     /// Optional lineage: `texts` (hashed; kept only with `store_text`) and `source_hashes`
     /// (64-char hex), each one per id.
-    #[pyo3(signature = (ids, vectors, *, model=None, model_revision=None, normalized=false, snapshot=false, threads=None, texts=None, source_hashes=None, store_text=false))]
+    #[pyo3(signature = (ids, vectors, *, model=None, model_revision=None, normalized=None, snapshot=false, threads=None, texts=None, source_hashes=None, store_text=false))]
     #[allow(clippy::too_many_arguments)]
     fn add(
         &self,
@@ -381,7 +381,7 @@ impl Repo {
         vectors: Bound<'_, PyArray2<f32>>,
         model: Option<String>,
         model_revision: Option<String>,
-        normalized: bool,
+        normalized: Option<bool>,
         snapshot: bool,
         threads: Option<usize>,
         texts: Option<Vec<Option<String>>>,
@@ -408,7 +408,7 @@ impl Repo {
 
     /// Stage a file: .npy/.safetensors (+ ids, default `<stem>.ids.txt`) or a .parquet/.arrow
     /// table. Returns (rows, shards).
-    #[pyo3(signature = (path, *, ids=None, model=None, model_revision=None, normalized=false, snapshot=false, threads=None, store_text=false))]
+    #[pyo3(signature = (path, *, ids=None, model=None, model_revision=None, normalized=None, snapshot=false, threads=None, store_text=false))]
     #[allow(clippy::too_many_arguments)]
     fn add_file(
         &self,
@@ -417,7 +417,7 @@ impl Repo {
         ids: Option<PathBuf>,
         model: Option<String>,
         model_revision: Option<String>,
-        normalized: bool,
+        normalized: Option<bool>,
         snapshot: bool,
         threads: Option<usize>,
         store_text: bool,

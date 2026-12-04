@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::FORMAT_VERSION;
 use crate::error::{Error, Result};
 use crate::id::ObjectId;
-use crate::index::{Index, Location, Space, Staged};
+use crate::index::{Index, Location, Space, Staged, space_mismatch};
 use crate::manifest::{self, ManifestEntry, Record};
 use crate::object::ObjectKind;
 use crate::refs::Head;
@@ -121,10 +121,11 @@ pub fn commit(store: &Store, opts: &CommitOptions) -> Result<ObjectId> {
 
     let space = match (&index.space, &parent) {
         (Some(staged), Some(p)) if *staged != p.space.space => {
-            return Err(Error::SpaceMismatch {
-                staged: format!("{staged:?}"),
-                adding: format!("{:?} (branch {branch})", p.space.space),
-            });
+            return Err(space_mismatch(
+                &format!("branch {branch} is"),
+                &p.space.space,
+                staged,
+            ));
         }
         (Some(staged), _) => staged.clone(),
         (None, Some(p)) => p.space.space.clone(),

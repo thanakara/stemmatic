@@ -95,6 +95,9 @@ fn add_commit_log_export_round_trip() {
         .flat_map(|&r| input[r * 4..r * 4 + 4].to_vec())
         .collect();
     assert_eq!(floats(&d.join("out.npy")), want);
+
+    // Neither --model nor --normalized: both are the branch's.
+    ok(d, &["add", "vectors.npy"]);
 }
 
 #[test]

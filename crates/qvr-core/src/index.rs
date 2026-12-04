@@ -269,18 +269,16 @@ impl Index {
         store.write_atomic(&path, &bytes)
     }
 
-    /// Fix the staged space on first use; reject a different one afterwards.
-    pub(crate) fn check_space(&mut self, space: &Space) -> Result<()> {
+    /// Fix the staged space on first use; reject a different one afterwards. `holder` names
+    /// the existing space in the error (`branch main is`, `staged vectors are`).
+    pub(crate) fn check_space(&mut self, space: &Space, holder: &str) -> Result<()> {
         match &self.space {
             None => {
                 self.space = Some(space.clone());
                 Ok(())
             }
             Some(staged) if staged == space => Ok(()),
-            Some(staged) => Err(Error::SpaceMismatch {
-                staged: describe(staged),
-                adding: describe(space),
-            }),
+            Some(staged) => Err(space_mismatch(holder, staged, space)),
         }
     }
 
@@ -314,14 +312,33 @@ impl Index {
     }
 }
 
-fn describe(space: &Space) -> String {
-    let model = space.model.as_ref().map_or("no model".to_owned(), |m| {
-        m.revision
-            .as_ref()
-            .map_or(m.name.clone(), |r| format!("{}@{r}", m.name))
-    });
-    format!(
-        "{} x {} ({model}, normalized={})",
-        space.dims, space.dtype, space.normalized
-    )
+/// `holder` followed by what `have` is, in the fields where it differs from `other`:
+/// `branch main is normalized`, `staged vectors are model m1, 384-d`.
+pub(crate) fn space_mismatch(holder: &str, have: &Space, other: &Space) -> Error {
+    let mut parts = Vec::new();
+    if have.model != other.model {
+        parts.push(have.model.as_ref().map_or("without a model".into(), |m| {
+            let name = &m.name;
+            m.revision
+                .as_ref()
+                .map_or(format!("model {name}"), |r| format!("model {name}@{r}"))
+        }));
+    }
+    if have.dims != other.dims {
+        parts.push(format!("{}-d", have.dims));
+    }
+    if have.dtype != other.dtype {
+        parts.push(have.dtype.clone());
+    }
+    if have.normalized != other.normalized {
+        parts.push(
+            if have.normalized {
+                "normalized"
+            } else {
+                "not normalized"
+            }
+            .into(),
+        );
+    }
+    Error::SpaceMismatch(format!("{holder} {}", parts.join(", ")))
 }

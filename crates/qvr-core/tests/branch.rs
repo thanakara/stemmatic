@@ -209,9 +209,9 @@ fn promote_switches_main_to_another_models_vectors_and_keeps_history() {
     assert_eq!(ids, vec![r.new, p.new, c2, c1], "history kept");
 }
 
-/// `add` without a model reuses the branch tip's model and revision; an orphan has none.
+/// `add` without a model or normalization reuses the branch tip's; an orphan has neither.
 #[test]
-fn add_defaults_to_the_branchs_model() {
+fn add_defaults_to_the_branchs_space() {
     let (_dir, store) = tmp_store();
     checkout_orphan(&store, "model/b", false).unwrap();
     let with_rev = AddOptions {
@@ -219,6 +219,7 @@ fn add_defaults_to_the_branchs_model() {
             name: "b".into(),
             revision: Some("r1".into()),
         }),
+        normalized: Some(true),
         ..AddOptions::default()
     };
     add_one(&store, "a", &with_rev);
@@ -234,31 +235,59 @@ fn add_defaults_to_the_branchs_model() {
     .unwrap();
     assert_eq!(r.model, with_rev.model);
     let id = commit(&store, &CommitOptions::default()).unwrap();
-    assert_eq!(
-        Commit::read(&store, id).unwrap().space.space.model,
-        with_rev.model
-    );
+    let space = Commit::read(&store, id).unwrap().space.space;
+    assert_eq!((space.model, space.normalized), (with_rev.model, true));
 
-    // An explicit other model is still refused; an orphan branch has no default.
-    let other = AddOptions {
+    // An explicit other value is still refused, naming only the branch's differing field.
+    let refused = |opts: AddOptions| {
+        add(&store, &["d"], vec![0.0, 1.0].into(), 2, &opts)
+            .unwrap_err()
+            .to_string()
+    };
+    let other_model = AddOptions {
         model: Some(Model {
             name: "b".into(),
             revision: None,
         }),
         ..AddOptions::default()
     };
-    let err = add(&store, &["d"], vec![0.0, 1.0].into(), 2, &other).unwrap_err();
-    assert!(matches!(err, Error::SpaceMismatch { .. }), "{err:?}");
+    assert_eq!(
+        refused(other_model),
+        "embedding space mismatch: branch model/b is model b@r1"
+    );
+    let not_normalized = AddOptions {
+        normalized: Some(false),
+        ..AddOptions::default()
+    };
+    assert_eq!(
+        refused(not_normalized),
+        "embedding space mismatch: branch model/b is normalized"
+    );
+
+    // An orphan branch has no default: no model, not normalized.
     checkout_orphan(&store, "fresh", false).unwrap();
-    let r = add(
-        &store,
-        &["d"],
-        vec![0.0, 1.0].into(),
-        2,
-        &AddOptions::default(),
-    )
-    .unwrap();
-    assert_eq!(r.model, None);
+    add_one(&store, "d", &AddOptions::default());
+    let staged = qvr_core::Index::load(&store).unwrap().space.unwrap();
+    assert_eq!((staged.model, staged.normalized), (None, false));
+}
+
+/// `commit` words a space mismatch like `add`: the branch's side, differing fields only.
+#[test]
+fn commit_names_the_branchs_space_on_mismatch() {
+    let (_dir, store) = tmp_store();
+    let c1 = commit_one(&store, "a", 1);
+    checkout_orphan(&store, "fresh", false).unwrap();
+    let normalized = AddOptions {
+        normalized: Some(true),
+        ..AddOptions::default()
+    };
+    add_one(&store, "b", &normalized);
+    store.write_ref("fresh", c1).unwrap(); // the branch moved after the add
+    let err = commit(&store, &CommitOptions::default()).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "embedding space mismatch: branch fresh is not normalized"
+    );
 }
 
 #[test]
@@ -358,7 +387,7 @@ fn branch_per_model() {
     // `-b` inherits main's space from its tip, so a different model is refused...
     let values: ScalarBuffer<f32> = vec![1.0, 0.0].into();
     let err = add(&store, &["a"], values, 2, &other).unwrap_err();
-    assert!(matches!(err, Error::SpaceMismatch { .. }), "{err:?}");
+    assert!(matches!(err, Error::SpaceMismatch(_)), "{err:?}");
 
     // ...while an orphan branch starts unborn and takes any space.
     let co = checkout_orphan(&store, "model/fresh", false).unwrap();

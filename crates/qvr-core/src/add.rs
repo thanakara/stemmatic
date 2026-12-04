@@ -21,7 +21,8 @@ use crate::table::Table;
 pub struct AddOptions {
     /// `None` reuses the model of the branch's tip commit (none on an unborn branch).
     pub model: Option<Model>,
-    pub normalized: bool,
+    /// `None` reuses the branch tip's normalization (`false` on an unborn branch).
+    pub normalized: Option<bool>,
     /// The added rows are the complete set; on commit, all other rows are deleted.
     pub snapshot: bool,
     pub threads: usize,
@@ -35,7 +36,7 @@ impl Default for AddOptions {
     fn default() -> Self {
         Self {
             model: None,
-            normalized: false,
+            normalized: None,
             snapshot: false,
             threads: default_threads(),
             rows_per_shard: None,
@@ -104,20 +105,30 @@ pub fn add_with_lineage<S: AsRef<str> + Sync>(
     let _lock = store.lock()?;
     let mut index = Index::load(store)?;
     // The branch's space is fixed by its commits; fail here, not at commit time.
-    let branch_space = match commit::branch_tip(store) {
-        Ok((_, Some(tip))) => Some(Commit::read(store, tip)?.space.space),
-        Ok((_, None)) | Err(Error::DetachedHead) => None,
+    let (branch, branch_space) = match commit::branch_tip(store) {
+        Ok((name, Some(tip))) => (name, Some(Commit::read(store, tip)?.space.space)),
+        Ok((name, None)) => (name, None),
+        Err(Error::DetachedHead) => (String::new(), None),
         Err(e) => return Err(e),
     };
-    // No model given: the branch's (unborn and detached have none to offer).
+    // Model or normalization not given: the branch's (unborn and detached have none to offer).
     let model = opts
         .model
         .clone()
         .or_else(|| branch_space.as_ref().and_then(|s| s.model.clone()));
+    let normalized = opts
+        .normalized
+        .or_else(|| branch_space.as_ref().map(|s| s.normalized))
+        .unwrap_or(false);
     if index.space.is_none() {
-        index.space = branch_space;
+        index.space.clone_from(&branch_space);
     }
-    index.check_space(&Space::f32(dims, model.clone(), opts.normalized))?;
+    let holder = if branch_space.is_some() && index.space == branch_space {
+        format!("branch {branch} is")
+    } else {
+        "staged vectors are".to_owned()
+    };
+    index.check_space(&Space::f32(dims, model.clone(), normalized), &holder)?;
     validate_ids(ids)?;
 
     let per_shard = opts

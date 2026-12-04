@@ -31,7 +31,7 @@ fn model(name: &str) -> AddOptions {
             name: name.into(),
             revision: None,
         }),
-        normalized: true,
+        normalized: Some(true),
         ..AddOptions::default()
     }
 }

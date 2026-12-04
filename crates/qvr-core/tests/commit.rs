@@ -211,10 +211,7 @@ fn branch_space_is_fixed_by_its_commits() {
         8,
         &AddOptions::default(),
     );
-    assert!(
-        matches!(wider, Err(Error::SpaceMismatch { .. })),
-        "{wider:?}"
-    );
+    assert!(matches!(wider, Err(Error::SpaceMismatch(_))), "{wider:?}");
     // rm-only commits inherit the branch space.
     rm(&store, &["doc-000000"]).unwrap();
     commit(&store, &at(1, "rm")).unwrap();

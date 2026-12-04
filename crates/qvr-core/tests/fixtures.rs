@@ -39,7 +39,7 @@ fn add_rows(store: &Store, ns: &[usize], g: usize) {
             name: "fixture/model".into(),
             revision: Some("rev1".into()),
         }),
-        normalized: false,
+        normalized: Some(false),
         rows_per_shard: Some(6),
         threads: 1,
         ..AddOptions::default()

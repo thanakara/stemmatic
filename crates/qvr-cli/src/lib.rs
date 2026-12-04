@@ -41,7 +41,7 @@ enum Command {
         /// Model that produced the vectors, as NAME or NAME@REVISION (default: the branch's).
         #[arg(long)]
         model: Option<String>,
-        /// The vectors are L2-normalised.
+        /// The vectors are L2-normalised (default: the branch's; not normalized on a new branch).
         #[arg(long)]
         normalized: bool,
         /// Keep a table's `text` column in the manifest (by default only its hash is kept).
@@ -622,7 +622,7 @@ fn execute(command: Command) -> qvr_core::Result<()> {
             let given = model.is_some();
             let mut opts = AddOptions {
                 model: model.as_deref().map(parse_model),
-                normalized,
+                normalized: normalized.then_some(true),
                 snapshot,
                 store_text,
                 ..AddOptions::default()

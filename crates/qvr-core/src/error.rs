@@ -84,8 +84,9 @@ pub enum Error {
     DetachedHead,
     #[error("duplicate chunk id {0:?}")]
     DuplicateId(String),
-    #[error("embedding space mismatch: staged {staged}, adding {adding}")]
-    SpaceMismatch { staged: String, adding: String },
+    /// What the existing side is, in the fields that differ: `branch main is normalized`.
+    #[error("embedding space mismatch: {0}")]
+    SpaceMismatch(String),
     #[error("corrupt object {}: {message}", path.display())]
     Corrupt { path: PathBuf, message: String },
     #[error(transparent)]

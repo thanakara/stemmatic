@@ -313,7 +313,7 @@ class Repo:
         *,
         model: str | None = None,
         model_revision: str | None = None,
-        normalized: bool = False,
+        normalized: bool | None = None,
         snapshot: bool = False,
         threads: int | None = None,
         texts: Sequence[str | None] | None = None,
@@ -325,7 +325,8 @@ class Repo:
         A C-contiguous float32 array is read in place, without copying; don't modify it while
         `add` runs. Anything else (other dtypes, strided views) is converted first, which copies.
 
-        Without `model`, the rows get the model (and revision) of the branch's last commit.
+        Without `model` / `normalized`, the rows get the model (and revision) / normalization of
+        the branch's last commit (not normalized on a new branch).
 
         Lineage (optional, one entry per id): `texts` are hashed (blake3) to detect stale chunks
         and kept only with `store_text=True`; `source_hashes` identify each chunk's source
@@ -363,14 +364,14 @@ class Repo:
         ids_path: str | os.PathLike[str] | None = None,
         model: str | None = None,
         model_revision: str | None = None,
-        normalized: bool = False,
+        normalized: bool | None = None,
         snapshot: bool = False,
         threads: int | None = None,
         store_text: bool = False,
     ) -> int:
         """Stage a file: `.npy` / `.safetensors` (ids from `ids_path`, default `<stem>.ids.txt`)
         or a `.parquet` / `.arrow` table (`id`, `vector`, optional lineage columns). Without
-        `model`, the rows get the branch's model, as in `add`."""
+        `model` / `normalized`, the rows get the branch's, as in `add`."""
         rows, shards = self._inner.add_file(
             Path(path),
             ids=None if ids_path is None else Path(ids_path),
