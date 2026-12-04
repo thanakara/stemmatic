@@ -42,6 +42,8 @@ pub enum Error {
 
     #[error("{branch} and {target} have diverged; only fast-forward merges are supported")]
     NotFastForward { branch: String, target: String },
+    #[error("{rev} is not in {branch}'s first-parent history (promote switches to any revision)")]
+    NotInHistory { rev: String, branch: String },
 
     #[error("branch {0:?} already exists")]
     BranchExists(String),

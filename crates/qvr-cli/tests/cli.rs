@@ -512,7 +512,7 @@ fn vector_table(path: &Path, rows: &[(&str, &str)]) {
 }
 
 #[test]
-fn promote_notes_lineage_the_candidate_lacks() {
+fn promote_notes_lost_lineage_and_rollback_goes_back() {
     let dir = workspace();
     let d = dir.path();
     vector_table(&d.join("chunks.arrow"), &[("a", "A"), ("b", "B")]);
@@ -527,9 +527,24 @@ fn promote_notes_lineage_the_candidate_lacks() {
         out.ends_with(")\nnote: cand records no text_hash\n"),
         "{out}"
     );
-    // Rolling back restores the lineage: nothing to note.
-    let out = ok(d, &["promote", "main~1"]);
-    assert!(!out.contains("note:"), "{out}");
+
+    // rollback takes the branch's own history only; going back restores the lineage.
+    let err = fails(d, &["rollback", "cand"], 1);
+    assert!(
+        err.contains("cand is not in main's first-parent history"),
+        "{err}"
+    );
+    let out = ok(d, &["rollback", "HEAD~1"]);
+    assert!(
+        out.ends_with("(rolled back to HEAD~1; now m1; +0 / -1 ids vs main)\n"),
+        "{out}"
+    );
+    assert!(
+        ok(d, &["rollback", "HEAD~2"]).contains("main: already has HEAD~2's vectors"),
+        "HEAD~2 is the commit just restored"
+    );
+    let log = ok(d, &["log", "--oneline", "-n", "1"]);
+    assert!(log.contains("rollback HEAD~1 (m2 -> m1)"), "{log}");
 }
 
 #[test]

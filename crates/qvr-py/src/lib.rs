@@ -159,6 +159,7 @@ fn to_py(e: Error) -> PyErr {
         | Error::UnknownChunk { .. }
         | Error::AmbiguousRevision { .. }
         | Error::UnbornBranch(_)
+        | Error::NotInHistory { .. }
         | Error::RevisionOutOfRange { .. } => RevisionError::new_err(msg),
         Error::InvalidInput(_)
         | Error::BadFile { .. }
@@ -259,6 +260,19 @@ fn diff_dict<'py>(py: Python<'py>, r: &qvr_core::DiffReport) -> PyResult<Bound<'
         })
         .transpose()?;
     d.set_item("drift", drift)?;
+    Ok(d)
+}
+
+fn promote_dict(py: Python<'_>, p: qvr_core::Promote) -> PyResult<Bound<'_, PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("branch", p.branch)?;
+    d.set_item("old", hex(p.old))?;
+    d.set_item("new", p.new.to_hex())?;
+    d.set_item("fast_forward", p.fast_forward)?;
+    d.set_item("added", p.added)?;
+    d.set_item("removed", p.removed)?;
+    let lost: Vec<&str> = p.lost_hashes.iter().map(|k| k.name()).collect();
+    d.set_item("lost_hashes", lost)?;
     Ok(d)
 }
 
@@ -621,16 +635,24 @@ impl Repo {
             ..Default::default()
         };
         let p = qvr_core::promote(&self.store, revision, &opts).map_err(to_py)?;
-        let d = PyDict::new(py);
-        d.set_item("branch", p.branch)?;
-        d.set_item("old", hex(p.old))?;
-        d.set_item("new", p.new.to_hex())?;
-        d.set_item("fast_forward", p.fast_forward)?;
-        d.set_item("added", p.added)?;
-        d.set_item("removed", p.removed)?;
-        let lost: Vec<&str> = p.lost_hashes.iter().map(|k| k.name()).collect();
-        d.set_item("lost_hashes", lost)?;
-        Ok(d)
+        promote_dict(py, p)
+    }
+
+    /// Switch the current branch back to `revision` (in its first-parent history); returns a
+    /// dict like `promote`.
+    #[pyo3(signature = (revision, message=None))]
+    fn rollback<'py>(
+        &self,
+        py: Python<'py>,
+        revision: &str,
+        message: Option<String>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let opts = qvr_core::PromoteOptions {
+            message,
+            ..Default::default()
+        };
+        let p = qvr_core::rollback(&self.store, revision, &opts).map_err(to_py)?;
+        promote_dict(py, p)
     }
 
     /// Delete `branch` on `remote` and its tracking ref; returns the commit it pointed to.

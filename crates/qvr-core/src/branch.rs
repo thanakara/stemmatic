@@ -344,6 +344,17 @@ impl Promote {
 /// content the branch already has does nothing. The result counts the chunk ids the branch
 /// gained and lost, since a candidate embedded from an older corpus silently drops newer ids.
 pub fn promote(store: &Store, rev: &str, opts: &PromoteOptions) -> Result<Promote> {
+    switch_to(store, rev, opts, false)
+}
+
+/// Go back to `rev`'s content: [`promote`] restricted to the current branch's first-parent
+/// history (its own tips, including earlier promotions), so a candidate branch can't be
+/// switched to by mistake. Like promoting `main~N`, the new commit's only parent is the tip.
+pub fn rollback(store: &Store, rev: &str, opts: &PromoteOptions) -> Result<Promote> {
+    switch_to(store, rev, opts, true)
+}
+
+fn switch_to(store: &Store, rev: &str, opts: &PromoteOptions, rollback: bool) -> Result<Promote> {
     let _lock = store.lock()?;
     let Head::Branch(branch) = store.head()? else {
         return Err(Error::DetachedHead);
@@ -353,6 +364,12 @@ pub fn promote(store: &Store, rev: &str, opts: &PromoteOptions) -> Result<Promot
     }
     let theirs = resolve(store, rev)?;
     let old = store.read_ref(&branch)?;
+    if rollback && !on_first_parent_chain(store, old, theirs)? {
+        return Err(Error::NotInHistory {
+            rev: rev.to_owned(),
+            branch,
+        });
+    }
     let b = Commit::read(store, theirs)?;
     let ours = match old {
         Some(ours) if ours != theirs && !is_ancestor(store, ours, theirs)? => ours,
@@ -396,10 +413,10 @@ pub fn promote(store: &Store, rev: &str, opts: &PromoteOptions) -> Result<Promot
         Some(m) => m.name.clone(),
         None => format!("{}-d vectors", c.space.space.dims),
     };
-    let message = opts
-        .message
-        .clone()
-        .unwrap_or_else(|| format!("promote {rev} ({} -> {})", model(&a), model(&b)));
+    let message = opts.message.clone().unwrap_or_else(|| {
+        let verb = if rollback { "rollback" } else { "promote" };
+        format!("{verb} {rev} ({} -> {})", model(&a), model(&b))
+    });
     let commit = Commit {
         format_version: FORMAT_VERSION,
         parents,
@@ -423,6 +440,18 @@ pub fn promote(store: &Store, rev: &str, opts: &PromoteOptions) -> Result<Promot
         removed,
         lost_hashes,
     })
+}
+
+/// Whether `target` is `tip` or one of its first parents, all the way back.
+fn on_first_parent_chain(store: &Store, tip: Option<ObjectId>, target: ObjectId) -> Result<bool> {
+    let mut next = tip;
+    while let Some(id) = next {
+        if id == target {
+            return Ok(true);
+        }
+        next = Commit::read(store, id)?.parents.first().copied();
+    }
+    Ok(false)
 }
 
 /// (ids only in `new`, ids only in `old`, hash kinds only `old` records): one merge-join over

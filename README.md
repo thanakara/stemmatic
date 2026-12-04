@@ -15,7 +15,7 @@ for any model.
 - **Incremental re-embedding**: find exactly which chunks are new or stale.
 - **Diff**: which chunks were added, removed or re-embedded between two versions, and how far they moved.
 - **Model migration**: one branch per embedding model; promote one to `main` when you decide, roll back with
-  `promote main~1`.
+  `rollback HEAD~1`.
 
 qvr never runs models, chunks text or judges which model is better: you embed and evaluate however you like.
 Hand it the arrays, or a `.npy` / `.safetensors` file (+ ids), or a `.parquet` / `.arrow` table with `id`,

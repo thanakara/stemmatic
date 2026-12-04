@@ -185,6 +185,14 @@ enum Command {
         #[arg(short, long)]
         message: Option<String>,
     },
+    /// Switch the current branch back to REVISION's vectors (e.g. HEAD~1, before a promote) with
+    /// one new commit. REVISION must be in the branch's first-parent history.
+    Rollback {
+        revision: String,
+        /// Commit message (default: `rollback REVISION (<old model> -> <new model>)`).
+        #[arg(short, long)]
+        message: Option<String>,
+    },
     /// Delete objects no branch, remote-tracking ref, HEAD or staged change can reach.
     Gc {
         /// List what would be deleted, and delete nothing.
@@ -381,6 +389,47 @@ fn size(bytes: u64) -> String {
     }
 }
 
+/// `promote` / `rollback`: both replace the whole set, so say which ids that cost or brought.
+fn switch_to(revision: &str, message: Option<String>, rollback: bool) -> qvr_core::Result<()> {
+    let store = open()?;
+    let opts = qvr_core::PromoteOptions {
+        message,
+        ..Default::default()
+    };
+    let (p, done) = if rollback {
+        (
+            qvr_core::rollback(&store, revision, &opts)?,
+            "rolled back to",
+        )
+    } else {
+        (qvr_core::promote(&store, revision, &opts)?, "promoted")
+    };
+    let delta = match p.old {
+        Some(_) => format!("; +{} / -{} ids vs {}", p.added, p.removed, p.branch),
+        None => String::new(),
+    };
+    if p.up_to_date() {
+        println!("{}: already has {revision}'s vectors", p.branch);
+    } else if p.fast_forward {
+        println!(
+            "{}: {} (fast-forward{delta})",
+            p.branch,
+            moved(p.old, p.new)
+        );
+    } else {
+        let model = model_name(&Commit::read(&store, p.new)?);
+        println!(
+            "{}: {} ({done} {revision}; now {model}{delta})",
+            p.branch,
+            moved(p.old, p.new)
+        );
+    }
+    for kind in &p.lost_hashes {
+        println!("note: {revision} records no {}", kind.name());
+    }
+    Ok(())
+}
+
 fn execute(command: Command) -> qvr_core::Result<()> {
     match command {
         Command::Push {
@@ -462,38 +511,8 @@ fn execute(command: Command) -> qvr_core::Result<()> {
                 }
             }
         }
-        Command::Promote { revision, message } => {
-            let store = open()?;
-            let opts = qvr_core::PromoteOptions {
-                message,
-                ..Default::default()
-            };
-            let p = qvr_core::promote(&store, &revision, &opts)?;
-            // Promote replaces the whole set: say which ids that cost or brought.
-            let delta = match p.old {
-                Some(_) => format!("; +{} / -{} ids vs {}", p.added, p.removed, p.branch),
-                None => String::new(),
-            };
-            if p.up_to_date() {
-                println!("{}: already has {revision}'s vectors", p.branch);
-            } else if p.fast_forward {
-                println!(
-                    "{}: {} (fast-forward{delta})",
-                    p.branch,
-                    moved(p.old, p.new)
-                );
-            } else {
-                let model = model_name(&Commit::read(&store, p.new)?);
-                println!(
-                    "{}: {} (promoted {revision}; now {model}{delta})",
-                    p.branch,
-                    moved(p.old, p.new)
-                );
-            }
-            for kind in &p.lost_hashes {
-                println!("note: {revision} records no {}", kind.name());
-            }
-        }
+        Command::Promote { revision, message } => switch_to(&revision, message, false)?,
+        Command::Rollback { revision, message } => switch_to(&revision, message, true)?,
         Command::Branch {
             name,
             verbose,

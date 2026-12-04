@@ -200,6 +200,24 @@ def test_show_chunk_and_history(repo: qvr.Repo) -> None:
     assert kinds("c") == [(second, "modified", False, True), (first, "added", False, False)]
 
 
+def test_rollback(repo: qvr.Repo) -> None:
+    repo.add(ids(3), embeddings(3), model="a")
+    first = repo.commit("a")
+    repo.checkout("model/b", orphan=True)
+    repo.add(ids(2), embeddings(2, dims=8), model="b")
+    repo.commit("b")
+    repo.checkout("main")
+    promoted = repo.promote("model/b").new
+
+    with pytest.raises(qvr.RevisionError, match="not in main's first-parent history"):
+        repo.rollback("model/b")
+    back = repo.rollback("HEAD~1")
+    assert (back.old, back.fast_forward, back.added, back.removed) == (promoted, False, 1, 0)
+    assert repo.show().parents == [promoted]
+    assert repo.show().message == "rollback HEAD~1 (b -> a)"
+    assert repo.vectors()[0] == repo.vectors(first)[0]
+
+
 def test_status_and_plan(repo: qvr.Repo) -> None:
     s = repo.status()
     assert (s.branch, s.commit, s.clean) == ("main", None, True)

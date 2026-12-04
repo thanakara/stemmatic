@@ -33,7 +33,7 @@ pub use add::{
 pub use branch::{
     BranchInfo, Checkout, Merge, Promote, PromoteOptions, Relation, branch_list, branches,
     checkout, checkout_orphan, create_branch, current_branch, delete_branch, merge_ff_only,
-    promote,
+    promote, rollback,
 };
 pub use commit::{Chunker, Commit, CommitOptions, commit};
 pub use diff::{DiffReport, Drift, Moved, diff};

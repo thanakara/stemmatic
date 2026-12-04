@@ -498,11 +498,23 @@ class Repo:
 
         Writes one commit with `revision`'s content and the branch tip plus `revision` as
         parents. Nothing is mixed: the branch then holds exactly `revision`'s vectors. Its
-        history is kept, so it pushes, and other clones pull it, as a fast-forward. Promoting a
-        revision already in the branch's history (e.g. `"main~1"`) rolls a promotion back.
+        history is kept, so it pushes, and other clones pull it, as a fast-forward. To go back,
+        use `rollback`.
         """
         result = PromoteResult(**self._inner.promote(revision, message=message))
         logger.info("promoted %s onto %s: %s", revision, result.branch, result.new[:12])
+        return result
+
+    def rollback(self, revision: str, *, message: str | None = None) -> PromoteResult:
+        """Switch the current branch back to `revision`'s vectors, e.g. `repo.rollback("HEAD~1")`
+        right after a promote.
+
+        Like `promote`, one new commit with `revision`'s content, so the branch still only moves
+        forward. `revision` must be in the branch's first-parent history (its own earlier tips);
+        anything else raises RevisionError.
+        """
+        result = PromoteResult(**self._inner.rollback(revision, message=message))
+        logger.info("rolled %s back to %s: %s", result.branch, revision, result.new[:12])
         return result
 
     def status(self) -> Status:

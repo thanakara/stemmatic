@@ -3,7 +3,7 @@ use qvr_core::{
     AddOptions, Commit, CommitOptions, Error, HashKind, Head, Lineage, Model, ObjectId,
     PromoteOptions, Relation, Store, add, add_with_lineage, branch_list, branches, checkout,
     checkout_orphan, commit, create_branch, current_branch, delete_branch, log, merge_ff_only,
-    promote, resolve,
+    promote, resolve, rollback,
 };
 
 fn tmp_store() -> (tempfile::TempDir, Store) {
@@ -289,6 +289,48 @@ fn commit_names_the_branchs_space_on_mismatch() {
         err.to_string(),
         "embedding space mismatch: branch fresh is not normalized"
     );
+}
+
+/// `rollback` is promote along the branch's own first-parent history only.
+#[test]
+fn rollback_goes_back_along_the_first_parent_history_only() {
+    let (_dir, store) = tmp_store();
+    let c1 = commit_one(&store, "a", 1);
+    let c2 = commit_one(&store, "b", 2);
+    checkout_orphan(&store, "model/b", false).unwrap();
+    let b1 = commit_model_b(&store, &["x"], 3);
+    checkout(&store, "main", false, false).unwrap();
+    let p = promote(&store, "model/b", &at(4)).unwrap().new;
+
+    // A candidate (reachable only as the promote's second parent) is refused.
+    for rev in ["model/b", &b1.to_hex()] {
+        let err = rollback(&store, rev, &at(5)).unwrap_err();
+        assert!(matches!(err, Error::NotInHistory { .. }), "{err:?}");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "{rev} is not in main's first-parent history (promote switches to any revision)"
+            )
+        );
+    }
+
+    let r = rollback(&store, "HEAD~1", &at(5)).unwrap();
+    assert!(!r.fast_forward);
+    assert_eq!((r.old, r.added, r.removed), (Some(p), 2, 1));
+    let rc = Commit::read(&store, r.new).unwrap();
+    assert_eq!(rc.parents, vec![p]);
+    assert_eq!(rc.message, "rollback HEAD~1 (b -> 2-d vectors)");
+    assert_eq!(rc.manifest, Commit::read(&store, c2).unwrap().manifest);
+
+    // Already holding c2's vectors: a no-op. Further back is fine.
+    assert!(rollback(&store, &c2.to_hex(), &at(6)).unwrap().up_to_date());
+    let r = rollback(&store, &c1.to_hex(), &at(6)).unwrap();
+    assert_eq!((r.added, r.removed), (0, 1));
+
+    // Unborn: no history to go back along.
+    checkout_orphan(&store, "fresh", false).unwrap();
+    let err = rollback(&store, "main", &at(7)).unwrap_err();
+    assert!(matches!(err, Error::NotInHistory { .. }), "{err:?}");
 }
 
 /// Promoting a candidate added without lineage names the hash kinds main loses.
