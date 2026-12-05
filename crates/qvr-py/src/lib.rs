@@ -14,6 +14,9 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use qvr_core::{AddOptions, Chunker, Commit, CommitOptions, Error, Lineage, Model, Store};
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 create_exception!(_qvr, QvrError, PyException, "Base class for qvr errors.");
 create_exception!(_qvr, NotARepoError, QvrError, "No .qvr/ repository found.");
 create_exception!(
