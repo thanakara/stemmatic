@@ -428,6 +428,68 @@ fn incremental_commit_equals_full_resegmentation() {
     assert!(reused >= 1, "untouched segments must be reused");
 }
 
+/// Text on every 3rd row, a source hash on every 5th (so some rows have both, some neither).
+fn lineage(range: std::ops::Range<usize>, tag: &str) -> Vec<Lineage> {
+    range
+        .map(|i| Lineage {
+            text_hash: None,
+            source_hash: (i % 5 == 0)
+                .then(|| *blake3::hash(format!("src{i}").as_bytes()).as_bytes()),
+            text: (i % 3 == 0).then(|| format!("{tag} text {i}")),
+        })
+        .collect()
+}
+
+#[test]
+fn incremental_commit_with_lineage_equals_full_resegmentation() {
+    let (_dir, store) = tmp_store();
+    let n = 120_000;
+    let opts = AddOptions {
+        store_text: true,
+        ..AddOptions::default()
+    };
+    add_with_lineage(
+        &store,
+        &ids(0..n),
+        vecs(n, 1, 0.0),
+        1,
+        lineage(0..n, "old"),
+        &opts,
+    )
+    .unwrap();
+    commit(&store, &at(1, "big")).unwrap();
+
+    // Re-embed every 50th row with new lineage, some without any; delete every 301st.
+    let re: Vec<usize> = (0..n).step_by(50).collect();
+    let re_ids: Vec<String> = re.iter().map(|i| format!("doc-{i:06}")).collect();
+    let re_lineage = lineage(0..re.len(), "new")
+        .into_iter()
+        .enumerate()
+        .map(|(k, l)| if k % 7 == 0 { Lineage::default() } else { l })
+        .collect();
+    add_with_lineage(
+        &store,
+        &re_ids,
+        vecs(re.len(), 1, 0.5),
+        1,
+        re_lineage,
+        &opts,
+    )
+    .unwrap();
+    let gone: Vec<String> = (1..n).step_by(301).map(|i| format!("doc-{i:06}")).collect();
+    rm(&store, &gone).unwrap();
+    commit(&store, &at(2, "lineage")).unwrap();
+
+    let (_, c2) = head_commit(&store);
+    assert_matches_full_segmentation(&store, &c2);
+    let recs = c2.records(&store).unwrap();
+    let r = recs.iter().find(|r| r.chunk_id == "doc-000150").unwrap();
+    assert_eq!(r.text.as_deref(), Some("new text 3"));
+    let r = recs.iter().find(|r| r.chunk_id == "doc-000003").unwrap();
+    assert_eq!(r.text.as_deref(), Some("old text 3"));
+    assert!(r.text_hash.is_some());
+}
+
 #[test]
 fn shard_list_stays_exact_when_shards_are_superseded() {
     let (_dir, store) = tmp_store();

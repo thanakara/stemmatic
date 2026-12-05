@@ -2227,6 +2227,7 @@ dependencies = [
  "arrow-buffer",
  "arrow-ipc",
  "arrow-schema",
+ "arrow-select",
  "blake3",
  "bytes",
  "memmap2",

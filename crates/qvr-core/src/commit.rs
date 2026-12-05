@@ -15,9 +15,9 @@ use tracing::debug_span;
 use crate::FORMAT_VERSION;
 use crate::error::{Error, IoContext, Result};
 use crate::id::ObjectId;
-use crate::index::{Index, Location, Space, Staged, space_mismatch};
+use crate::index::{Index, Lineage, Location, Space, Staged, space_mismatch};
 use crate::ingest::read_exact_at;
-use crate::manifest::{self, ManifestEntry, Record, SEG_MAX, SEG_MIN};
+use crate::manifest::{self, ManifestEntry, Record, Rows, SEG_MAX, SEG_MIN, Segment};
 use crate::object::ObjectKind;
 use crate::refs::Head;
 use crate::shard::Shard;
@@ -142,7 +142,9 @@ pub fn commit(store: &Store, opts: &CommitOptions) -> Result<ObjectId> {
         Some(p) if !snapshot && !p.manifest.is_empty() => incremental(store, p, staged)?,
         Some(p) => {
             let mut pairs = Vec::new();
-            replaced(&p.records(store)?, &mut staged, &mut pairs);
+            let base = p.records(store)?;
+            let base_iter = base.iter().map(|r| (r.chunk_id.as_str(), r.location));
+            replaced(base_iter, &mut staged, &mut pairs);
             keep_identical(store, pairs)?;
             full(store, merge(Vec::new(), staged))?
         }
@@ -192,27 +194,90 @@ fn sorted_shards(records: &[Record]) -> Vec<ObjectId> {
     shards
 }
 
-/// A parent segment with the staged entries applied: its records, whether each may close a
-/// segment, and the shards its original records used.
+/// A row of a [`Part`]: a row of the parent segment, or a staged add.
+#[derive(Clone, Copy)]
+enum Src {
+    Old(u32),
+    New(u32),
+}
+
+/// A parent segment with the staged entries applied, read in place: the merged row order and
+/// whether each row may close a segment. No record is built.
 struct Part {
-    records: Vec<Record>,
+    old: Segment,
+    mine: Vec<Staged>,
+    order: Vec<Src>,
     boundary: Vec<bool>,
-    old_shards: HashSet<ObjectId>,
 }
 
 impl Part {
-    fn new(old: Vec<Record>, mine: Vec<Staged>) -> Self {
-        let mut old_shards = HashSet::new();
-        add_shards(&mut old_shards, &old);
-        let records = merge(old, mine);
-        let boundary = records
-            .iter()
-            .map(|r| manifest::is_boundary(&r.chunk_id))
+    fn new(old: Segment, mine: Vec<Staged>) -> Self {
+        let n = old.len();
+        let mut order = Vec::with_capacity(n + mine.len());
+        let mut b = 0;
+        for (k, s) in mine.iter().enumerate() {
+            while b < n && old.chunk_id(b) < s.chunk_id.as_str() {
+                order.push(Src::Old(b as u32));
+                b += 1;
+            }
+            if b < n && old.chunk_id(b) == s.chunk_id {
+                b += 1; // replaced or deleted
+            }
+            if s.location.is_some() {
+                order.push(Src::New(k as u32));
+            }
+        }
+        order.extend((b..n).map(|i| Src::Old(i as u32)));
+        let mut part = Self {
+            old,
+            mine,
+            order,
+            boundary: Vec::new(),
+        };
+        part.boundary = (0..part.order.len())
+            .map(|i| manifest::is_boundary(part.chunk_id(i)))
             .collect();
-        Self {
-            records,
-            boundary,
-            old_shards,
+        part
+    }
+
+    fn len(&self) -> usize {
+        self.order.len()
+    }
+
+    fn lineage(&self, k: u32) -> Option<&Lineage> {
+        self.mine[k as usize].lineage.as_deref()
+    }
+}
+
+impl Rows for Part {
+    fn chunk_id(&self, i: usize) -> &str {
+        match self.order[i] {
+            Src::Old(r) => self.old.chunk_id(r as usize),
+            Src::New(k) => &self.mine[k as usize].chunk_id,
+        }
+    }
+    fn location(&self, i: usize) -> Location {
+        match self.order[i] {
+            Src::Old(r) => self.old.location(r as usize),
+            Src::New(k) => self.mine[k as usize].location.expect("adds only"),
+        }
+    }
+    fn text_hash(&self, i: usize) -> Option<&[u8; 32]> {
+        match self.order[i] {
+            Src::Old(r) => self.old.text_hash(r as usize),
+            Src::New(k) => self.lineage(k)?.text_hash.as_ref(),
+        }
+    }
+    fn source_hash(&self, i: usize) -> Option<&[u8; 32]> {
+        match self.order[i] {
+            Src::Old(r) => self.old.source_hash(r as usize),
+            Src::New(k) => self.lineage(k)?.source_hash.as_ref(),
+        }
+    }
+    fn text(&self, i: usize) -> Option<&str> {
+        match self.order[i] {
+            Src::Old(r) => self.old.text(r as usize),
+            Src::New(k) => self.lineage(k)?.text.as_deref(),
         }
     }
 }
@@ -255,13 +320,13 @@ fn incremental(
 
     // Decode the touched segments in parallel up front; spill-over ones are read on demand.
     let touched = per_seg.iter().filter(|m| !m.is_empty()).count();
-    let decoded: Vec<Option<Vec<Record>>> = debug_span!("decode", touched, of = segs.len())
-        .in_scope(|| {
+    let decoded: Vec<Option<Segment>> =
+        debug_span!("decode", touched, of = segs.len()).in_scope(|| {
             segs.par_iter()
                 .zip(per_seg.par_iter())
                 .map(|(seg, mine)| {
                     (!mine.is_empty())
-                        .then(|| manifest::read_segment(store, seg.id))
+                        .then(|| Segment::read(store, seg.id))
                         .transpose()
                 })
                 .collect::<Result<_>>()
@@ -272,7 +337,8 @@ fn incremental(
         .flat_map_iter(|(mine, old)| {
             let mut pairs = Vec::new();
             if let Some(old) = old {
-                replaced(old, mine, &mut pairs);
+                let base = (0..old.len()).map(|i| (old.chunk_id(i), old.location(i)));
+                replaced(base, mine, &mut pairs);
             }
             pairs
         })
@@ -297,10 +363,7 @@ fn incremental(
                 continue;
             }
             // The open segment runs on into an untouched one: pull it in.
-            spill => spill.insert(Part::new(
-                manifest::read_segment(store, seg.id)?,
-                Vec::new(),
-            )),
+            spill => spill.insert(Part::new(Segment::read(store, seg.id)?, Vec::new())),
         };
         let mut start = 0;
         for (i, &boundary) in part.boundary.iter().enumerate() {
@@ -311,8 +374,8 @@ fn incremental(
                 (start, len) = (i + 1, 0);
             }
         }
-        if start < part.records.len() {
-            open.push((j, start..part.records.len()));
+        if start < part.len() {
+            open.push((j, start..part.len()));
         }
     }
     if !open.is_empty() {
@@ -320,35 +383,32 @@ fn incremental(
     }
     drop(merging);
 
-    let slice = |(j, r): &(usize, std::ops::Range<usize>)| {
-        &parts[*j].as_ref().expect("cut parts are merged").records[r.clone()]
+    let piece = |(j, r): &(usize, std::ops::Range<usize>)| {
+        (parts[*j].as_ref().expect("cut parts are merged"), r.clone())
     };
-    let fresh: Vec<Vec<&[Record]>> = slots
+    let fresh: Vec<Vec<(&Part, std::ops::Range<usize>)>> = slots
         .iter()
         .filter_map(|s| match s {
-            Slot::New(pieces) => Some(pieces.iter().map(slice).collect()),
+            Slot::New(pieces) => Some(pieces.iter().map(piece).collect()),
             Slot::Reused(_) => None,
         })
         .collect();
-    let entries: Vec<ManifestEntry> = debug_span!("write_segments", segments = fresh.len())
-        .in_scope(|| {
+    let (entries, written): (Vec<ManifestEntry>, Vec<Vec<ObjectId>>) =
+        debug_span!("write_segments", segments = fresh.len()).in_scope(|| {
             fresh
                 .par_iter()
                 .map(|pieces| manifest::write_segment_parts(store, pieces))
-                .collect::<Result<_>>()
+                .collect::<Result<Vec<_>>>()
+                .map(|v| v.into_iter().unzip())
         })?;
-    let mut written: HashSet<ObjectId> = HashSet::new();
-    for piece in fresh.iter().flatten() {
-        add_shards(&mut written, piece);
-    }
+    let written: HashSet<ObjectId> = written.into_iter().flatten().collect();
     drop(fresh);
     let rewritten_old: HashSet<ObjectId> = parts
         .iter()
         .flatten()
-        .flat_map(|p| p.old_shards.iter().copied())
+        .flat_map(|p| p.old.shards().iter().copied())
         .collect();
-    // Free the merged records (one String per row) across threads, not on this one.
-    parts.into_par_iter().for_each(drop);
+    drop(parts);
 
     let mut reused: Vec<ObjectId> = Vec::new();
     let mut entries = entries.into_iter();
@@ -389,33 +449,21 @@ fn incremental(
     Ok((out, shards))
 }
 
-/// Add the shards `records` use to `set`. Neighbouring records mostly share a shard, so only
-/// a change of shard is hashed (10M inserts would cost ~0.3 s).
-fn add_shards(set: &mut HashSet<ObjectId>, records: &[Record]) {
-    let mut last = None;
-    for r in records {
-        if last != Some(r.location.shard) {
-            last = Some(r.location.shard);
-            set.insert(r.location.shard);
-        }
-    }
-}
-
 /// Collect the staged adds that replace a `base` record at another location, as (staged
-/// location, base location). Both lists are sorted by `chunk_id`.
-fn replaced<'a>(
-    base: &[Record],
+/// location, base location). `base` yields (chunk_id, location); both are sorted by `chunk_id`.
+fn replaced<'a, 'b>(
+    base: impl Iterator<Item = (&'b str, Location)>,
     staged: &'a mut [Staged],
     out: &mut Vec<(&'a mut Location, Location)>,
 ) {
-    let mut base = base.iter().peekable();
+    let mut base = base.peekable();
     for s in staged {
-        while base.next_if(|b| b.chunk_id < s.chunk_id).is_some() {}
-        if let (Some(b), Some(location)) = (base.peek(), s.location.as_mut())
-            && b.chunk_id == s.chunk_id
-            && b.location != *location
+        while base.next_if(|(id, _)| *id < s.chunk_id.as_str()).is_some() {}
+        if let (Some(&(id, old)), Some(location)) = (base.peek(), s.location.as_mut())
+            && id == s.chunk_id
+            && old != *location
         {
-            out.push((location, b.location));
+            out.push((location, old));
         }
     }
 }

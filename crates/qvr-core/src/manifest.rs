@@ -16,9 +16,11 @@ use arrow_array::{
     Array, BinaryArray, DictionaryArray, FixedSizeBinaryArray, RecordBatch, StringArray,
     UInt32Array,
 };
+use arrow_buffer::ScalarBuffer;
 use arrow_ipc::reader::FileReader;
 use arrow_ipc::writer::FileWriter;
 use arrow_schema::{DataType, Field, Schema};
+use arrow_select::concat::concat_batches;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -160,59 +162,100 @@ fn schema() -> Schema {
     )])
 }
 
-/// Optional 32-byte hashes as variable-length binary: a null costs a 4-byte offset, where
-/// `FixedSizeBinary(32)` would store 32 zero bytes per row.
-fn hashes<'a>(
-    records: impl Iterator<Item = &'a Record>,
-    f: impl Fn(&Record) -> Option<[u8; 32]>,
-) -> BinaryArray {
-    records.map(|r| f(r).map(|h| h.to_vec())).collect()
+/// Ordered rows a segment can be written from: decoded records, or a parent segment merged
+/// with staged entries (commit), read in place.
+pub trait Rows {
+    fn chunk_id(&self, i: usize) -> &str;
+    fn location(&self, i: usize) -> Location;
+    fn text_hash(&self, i: usize) -> Option<&[u8; 32]>;
+    fn source_hash(&self, i: usize) -> Option<&[u8; 32]>;
+    fn text(&self, i: usize) -> Option<&str>;
+}
+
+impl Rows for [Record] {
+    fn chunk_id(&self, i: usize) -> &str {
+        &self[i].chunk_id
+    }
+    fn location(&self, i: usize) -> Location {
+        self[i].location
+    }
+    fn text_hash(&self, i: usize) -> Option<&[u8; 32]> {
+        self[i].text_hash.as_ref()
+    }
+    fn source_hash(&self, i: usize) -> Option<&[u8; 32]> {
+        self[i].source_hash.as_ref()
+    }
+    fn text(&self, i: usize) -> Option<&str> {
+        self[i].text.as_deref()
+    }
 }
 
 /// Write one segment (deterministic bytes: dictionary in first-appearance order).
 pub fn write_segment(store: &Store, records: &[Record]) -> Result<ManifestEntry> {
-    write_segment_parts(store, &[records])
+    Ok(write_segment_parts(store, &[(records, 0..records.len())])?.0)
 }
 
-/// [`write_segment`] of the concatenation of `parts`, without copying them together.
-pub fn write_segment_parts(store: &Store, parts: &[&[Record]]) -> Result<ManifestEntry> {
-    let records = || parts.iter().flat_map(|p| p.iter());
-    let first = records()
+/// [`write_segment`] of the concatenation of row ranges of `pieces`, without copying them
+/// together. Also returns the shards the segment references.
+pub fn write_segment_parts<R: Rows + ?Sized>(
+    store: &Store,
+    pieces: &[(&R, Range<usize>)],
+) -> Result<(ManifestEntry, Vec<ObjectId>)> {
+    let rows = || {
+        pieces
+            .iter()
+            .flat_map(|(p, r)| r.clone().map(move |i| (*p, i)))
+    };
+    let first = rows()
         .next()
-        .ok_or_else(|| Error::InvalidInput("empty segment".into()))?
-        .chunk_id
-        .clone();
-    let count = parts.iter().map(|p| p.len()).sum::<usize>();
+        .map(|(p, i)| p.chunk_id(i).to_owned())
+        .ok_or_else(|| Error::InvalidInput("empty segment".into()))?;
+    let count = pieces.iter().map(|(_, r)| r.len()).sum::<usize>();
 
+    // Neighbouring rows mostly share a shard: look up only a change of shard.
     let mut dict: HashMap<ObjectId, u32> = HashMap::new();
-    let mut dict_values: Vec<[u8; 32]> = Vec::new();
-    let keys: UInt32Array = records()
-        .map(|r| {
-            *dict.entry(r.location.shard).or_insert_with(|| {
-                dict_values.push(*r.location.shard.as_bytes());
-                (dict_values.len() - 1) as u32
-            })
+    let mut dict_values: Vec<ObjectId> = Vec::new();
+    let mut last: Option<(ObjectId, u32)> = None;
+    let keys: UInt32Array = rows()
+        .map(|(p, i)| {
+            let shard = p.location(i).shard;
+            match last {
+                Some((s, k)) if s == shard => k,
+                _ => {
+                    let k = *dict.entry(shard).or_insert_with(|| {
+                        dict_values.push(shard);
+                        (dict_values.len() - 1) as u32
+                    });
+                    last = Some((shard, k));
+                    k
+                }
+            }
         })
         .collect();
-    let values = FixedSizeBinaryArray::try_from_iter(dict_values.iter())?;
+    let values = FixedSizeBinaryArray::try_from_iter(dict_values.iter().map(|s| s.as_bytes()))?;
     let shards = DictionaryArray::<UInt32Type>::try_new(keys, Arc::new(values))?;
 
+    // Optional 32-byte hashes as variable-length binary: a null costs a 4-byte offset, where
+    // `FixedSizeBinary(32)` would store 32 zero bytes per row.
+    let hashes = |f: fn(&R, usize) -> Option<&[u8; 32]>| -> BinaryArray {
+        rows().map(|(p, i)| f(p, i)).collect()
+    };
     let schema = Arc::new(schema());
     let batch = RecordBatch::try_new(
         schema.clone(),
         vec![
             Arc::new(StringArray::from_iter_values(
-                records().map(|r| r.chunk_id.as_str()),
+                rows().map(|(p, i)| p.chunk_id(i)),
             )),
             Arc::new(shards),
-            Arc::new(records().map(|r| r.location.row).collect::<UInt32Array>()),
-            Arc::new(hashes(records(), |r| r.text_hash)),
-            Arc::new(hashes(records(), |r| r.source_hash)),
             Arc::new(
-                records()
-                    .map(|r| r.text.as_deref())
-                    .collect::<StringArray>(),
+                rows()
+                    .map(|(p, i)| p.location(i).row)
+                    .collect::<UInt32Array>(),
             ),
+            Arc::new(hashes(R::text_hash)),
+            Arc::new(hashes(R::source_hash)),
+            Arc::new(rows().map(|(p, i)| p.text(i)).collect::<StringArray>()),
         ],
     )?;
     let mut bytes = Vec::new();
@@ -221,60 +264,134 @@ pub fn write_segment_parts(store: &Store, parts: &[&[Record]]) -> Result<Manifes
     writer.finish()?;
     drop(writer);
     let id = store.put(ObjectKind::Arrow, &bytes)?;
-    Ok(ManifestEntry {
+    let entry = ManifestEntry {
         id,
         first,
         count: count as u64,
-    })
+    };
+    Ok((entry, dict_values))
+}
+
+/// A decoded segment, kept as its Arrow columns: no allocation per row.
+pub struct Segment {
+    ids: StringArray,
+    shard_keys: ScalarBuffer<u32>,
+    shards: Vec<ObjectId>,
+    rows: ScalarBuffer<u32>,
+    text_hash: BinaryArray,
+    source_hash: BinaryArray,
+    text: StringArray,
+}
+
+impl Segment {
+    pub fn read(store: &Store, id: ObjectId) -> Result<Self> {
+        let path = store.object_path(id, ObjectKind::Arrow);
+        let corrupt = |message: String| Error::Corrupt {
+            path: path.clone(),
+            message,
+        };
+        let bytes = store.read(id, ObjectKind::Arrow)?;
+        let reader = FileReader::try_new(Cursor::new(bytes), None)
+            .map_err(|e| corrupt(format!("not a segment: {e}")))?;
+        let schema = Arc::new(schema());
+        if reader.schema() != schema {
+            return Err(corrupt("schema does not match a qvr segment".into()));
+        }
+        let batches = reader
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|e| corrupt(e.to_string()))?;
+        // qvr writes one batch per segment; accept any number.
+        let batch = match <[_; 1]>::try_from(batches) {
+            Ok([batch]) => batch,
+            Err(batches) => concat_batches(&schema, &batches)?,
+        };
+
+        let dict = batch.column(1).as_dictionary::<UInt32Type>();
+        let values = dict.values().as_fixed_size_binary();
+        let shards: Vec<ObjectId> = (0..values.len())
+            .map(|i| ObjectId::from_bytes(values.value(i).try_into().expect("32 bytes")))
+            .collect();
+        let shard_keys = dict.keys().values().clone();
+        if shard_keys.iter().any(|&k| k as usize >= shards.len()) {
+            return Err(corrupt("shard key out of range".into()));
+        }
+        let text_hash = batch.column(3).as_binary::<i32>().clone();
+        let source_hash = batch.column(4).as_binary::<i32>().clone();
+        for hashes in [&text_hash, &source_hash] {
+            if let Some(i) =
+                (0..hashes.len()).find(|&i| hashes.is_valid(i) && hashes.value_length(i) != 32)
+            {
+                return Err(corrupt(format!("row {i}: hash is not 32 bytes")));
+            }
+        }
+        Ok(Self {
+            ids: batch.column(0).as_string::<i32>().clone(),
+            shard_keys,
+            shards,
+            rows: batch
+                .column(2)
+                .as_primitive::<UInt32Type>()
+                .values()
+                .clone(),
+            text_hash,
+            source_hash,
+            text: batch.column(5).as_string::<i32>().clone(),
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    /// The distinct shards the segment references.
+    pub fn shards(&self) -> &[ObjectId] {
+        &self.shards
+    }
+
+    pub fn record(&self, i: usize) -> Record {
+        Record {
+            chunk_id: self.chunk_id(i).to_owned(),
+            location: self.location(i),
+            text_hash: self.text_hash(i).copied(),
+            source_hash: self.source_hash(i).copied(),
+            text: self.text(i).map(str::to_owned),
+        }
+    }
+}
+
+fn hash_at(a: &BinaryArray, i: usize) -> Option<&[u8; 32]> {
+    a.is_valid(i)
+        .then(|| a.value(i).try_into().expect("checked on read"))
+}
+
+impl Rows for Segment {
+    fn chunk_id(&self, i: usize) -> &str {
+        self.ids.value(i)
+    }
+    fn location(&self, i: usize) -> Location {
+        Location {
+            shard: self.shards[self.shard_keys[i] as usize],
+            row: self.rows[i],
+        }
+    }
+    fn text_hash(&self, i: usize) -> Option<&[u8; 32]> {
+        hash_at(&self.text_hash, i)
+    }
+    fn source_hash(&self, i: usize) -> Option<&[u8; 32]> {
+        hash_at(&self.source_hash, i)
+    }
+    fn text(&self, i: usize) -> Option<&str> {
+        self.text.is_valid(i).then(|| self.text.value(i))
+    }
 }
 
 pub fn read_segment(store: &Store, id: ObjectId) -> Result<Vec<Record>> {
-    let path = store.object_path(id, ObjectKind::Arrow);
-    let corrupt = |message: String| Error::Corrupt {
-        path: path.clone(),
-        message,
-    };
-    let bytes = store.read(id, ObjectKind::Arrow)?;
-    let reader = FileReader::try_new(Cursor::new(bytes), None)
-        .map_err(|e| corrupt(format!("not a segment: {e}")))?;
-    if reader.schema().as_ref() != &schema() {
-        return Err(corrupt("schema does not match a qvr segment".into()));
-    }
-    let mut out = Vec::new();
-    for batch in reader {
-        let batch = batch.map_err(|e| corrupt(e.to_string()))?;
-        let ids = batch.column(0).as_string::<i32>();
-        let shards = batch.column(1).as_dictionary::<UInt32Type>();
-        let shard_values = shards.values().as_fixed_size_binary();
-        let rows = batch.column(2).as_primitive::<UInt32Type>();
-        let text_hash = batch.column(3).as_binary::<i32>();
-        let source_hash = batch.column(4).as_binary::<i32>();
-        let text = batch.column(5).as_string::<i32>();
-        let hash_at = |a: &BinaryArray, i: usize| -> Result<Option<[u8; 32]>> {
-            if a.is_null(i) {
-                return Ok(None);
-            }
-            a.value(i)
-                .try_into()
-                .map(Some)
-                .map_err(|_| corrupt(format!("row {i}: hash is not 32 bytes")))
-        };
-        for i in 0..batch.num_rows() {
-            let key = shards.keys().value(i) as usize;
-            let shard = shard_values.value(key).try_into().expect("32 bytes");
-            out.push(Record {
-                chunk_id: ids.value(i).to_owned(),
-                location: Location {
-                    shard: ObjectId::from_bytes(shard),
-                    row: rows.value(i),
-                },
-                text_hash: hash_at(text_hash, i)?,
-                source_hash: hash_at(source_hash, i)?,
-                text: (!text.is_null(i)).then(|| text.value(i).to_owned()),
-            });
-        }
-    }
-    Ok(out)
+    let segment = Segment::read(store, id)?;
+    Ok((0..segment.len()).map(|i| segment.record(i)).collect())
 }
 
 /// All records of a manifest, in `chunk_id` order. Segments are decoded in parallel, a window
