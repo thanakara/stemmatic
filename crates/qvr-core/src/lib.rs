@@ -47,7 +47,7 @@ pub use object::{ObjectKind, ObjectWriter};
 pub use plan::{
     HashKind, Plan, PlanOptions, StagedCounts, StaleAll, Status, Upstream, plan, status,
 };
-pub use read::{Vectors, export, vectors};
+pub use read::{VectorBatches, Vectors, export, vector_batches, vectors};
 pub use refs::Head;
 pub use remote::{
     FetchReport, LocalRemote, NoProgress, ObjectRef, Progress, PullReport, PushReport, Remote,

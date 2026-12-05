@@ -78,6 +78,21 @@ def test_export_is_readable_by_numpy(repo: qvr.Repo, tmp_path: Path) -> None:
     assert (tmp_path / "out.ids.txt").read_text().split() == ids(50)
 
 
+def test_iter_vectors_streams_batches_in_id_order(repo: qvr.Repo) -> None:
+    x = embeddings(50)
+    repo.add(ids(50), x)
+    repo.commit("x")
+    batches = repo.iter_vectors(batch_rows=16)
+    assert (batches.rows, batches.dims) == (50, 16)
+    got = list(batches)
+    assert [len(b_ids) for b_ids, _ in got] == [16, 16, 16, 2]
+    assert [i for b_ids, _ in got for i in b_ids] == ids(50)
+    np.testing.assert_array_equal(np.concatenate([v for _, v in got]), x)
+    assert list(batches) == []
+    with pytest.raises(qvr.InvalidInputError):
+        repo.iter_vectors(batch_rows=0)
+
+
 def test_open_discovers_from_subdirectories(repo: qvr.Repo, tmp_path: Path) -> None:
     sub = tmp_path / "a" / "b"
     sub.mkdir(parents=True)

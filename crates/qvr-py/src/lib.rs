@@ -897,17 +897,29 @@ impl Repo {
 
     /// (ids, vectors) of `revision`, in chunk_id order; the array owns Rust's buffer (no copy).
     #[pyo3(signature = (revision="HEAD"))]
-    fn vectors<'py>(
-        &self,
-        py: Python<'py>,
-        revision: &str,
-    ) -> PyResult<(Vec<String>, Bound<'py, PyArray2<f32>>)> {
+    fn vectors<'py>(&self, py: Python<'py>, revision: &str) -> PyResult<IdsAndVectors<'py>> {
         let id = qvr_core::resolve(&self.store, revision).map_err(to_py)?;
         let store = &self.store;
         let v = py.detach(|| qvr_core::vectors(store, id)).map_err(to_py)?;
         let rows = v.ids.len();
         let array = PyArray1::from_vec(py, v.values).reshape([rows, v.dims])?;
         Ok((v.ids, array))
+    }
+
+    /// `revision`'s (ids, vectors) in chunk_id order, `batch_rows` rows at a time.
+    #[pyo3(signature = (revision="HEAD", batch_rows=65_536))]
+    fn iter_vectors(
+        &self,
+        py: Python<'_>,
+        revision: &str,
+        batch_rows: usize,
+    ) -> PyResult<VectorBatches> {
+        let id = qvr_core::resolve(&self.store, revision).map_err(to_py)?;
+        let store = &self.store;
+        let inner = py
+            .detach(|| qvr_core::vector_batches(store, id, batch_rows))
+            .map_err(to_py)?;
+        Ok(VectorBatches { inner })
     }
 
     /// Write `revision` to `output` (.npy) and `ids` (text); returns the row count.
@@ -925,6 +937,43 @@ impl Repo {
     }
 }
 
+/// Chunk ids and their vectors as a `(rows, dims)` array, in the same order.
+type IdsAndVectors<'py> = (Vec<String>, Bound<'py, PyArray2<f32>>);
+
+/// Iterator over a commit's (ids, vectors) batches; each array owns Rust's buffer (no copy).
+#[pyclass(module = "qvr._qvr", name = "VectorBatches")]
+struct VectorBatches {
+    inner: qvr_core::VectorBatches,
+}
+
+#[pymethods]
+impl VectorBatches {
+    /// Rows in the commit, over all batches.
+    #[getter]
+    fn rows(&self) -> usize {
+        self.inner.rows()
+    }
+
+    #[getter]
+    fn dims(&self) -> usize {
+        self.inner.dims()
+    }
+
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    fn __next__<'py>(&mut self, py: Python<'py>) -> PyResult<Option<IdsAndVectors<'py>>> {
+        let inner = &mut self.inner;
+        let Some(batch) = py.detach(|| inner.next()).transpose().map_err(to_py)? else {
+            return Ok(None);
+        };
+        let rows = batch.ids.len();
+        let array = PyArray1::from_vec(py, batch.values).reshape([rows, batch.dims])?;
+        Ok(Some((batch.ids, array)))
+    }
+}
+
 /// The `qvr` console script: run the CLI with `argv` and return its exit code.
 #[pyfunction]
 fn run_cli(argv: Vec<String>) -> i32 {
@@ -935,6 +984,7 @@ fn run_cli(argv: Vec<String>) -> i32 {
 fn _qvr(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     m.add_class::<Repo>()?;
+    m.add_class::<VectorBatches>()?;
     m.add_function(wrap_pyfunction!(run_cli, m)?)?;
     m.add("QvrError", py.get_type::<QvrError>())?;
     m.add("NotARepoError", py.get_type::<NotARepoError>())?;

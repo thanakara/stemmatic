@@ -619,6 +619,16 @@ class Repo:
         """(ids, vectors) of `revision`, sorted by id."""
         return self._inner.vectors(revision)
 
+    def iter_vectors(
+        self, revision: str = "HEAD", *, batch_rows: int = 65_536
+    ) -> _qvr.VectorBatches:
+        """(ids, vectors) of `revision` in id order, `batch_rows` rows at a time.
+
+        Memory stays near one batch, where `vectors()` holds the whole revision. The iterator
+        has `rows` (total over all batches) and `dims`.
+        """
+        return self._inner.iter_vectors(revision, batch_rows)
+
     def export(
         self,
         path: str | os.PathLike[str],

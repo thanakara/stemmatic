@@ -30,7 +30,7 @@ struct RemoteConfig {
     url: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Store {
     root: PathBuf,
 }

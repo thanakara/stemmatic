@@ -17,8 +17,9 @@ use rayon::prelude::*;
 use crate::commit::Commit;
 use crate::error::{Error, IoContext, Result};
 use crate::id::ObjectId;
+use crate::index::Location;
 use crate::ingest::read_exact_at;
-use crate::manifest::Record;
+use crate::manifest::{ManifestEntry, Rows, Segment};
 use crate::object::ObjectKind;
 use crate::shard::Shard;
 use crate::store::Store;
@@ -53,13 +54,14 @@ fn open_shards(store: &Store, commit: &Commit) -> Result<HashMap<ObjectId, Shard
         .collect()
 }
 
-/// The shard and row holding `rec`, checked: the row must exist and store `rec.chunk_id`.
+/// The shard and row holding `chunk_id` at `loc`, checked: the row must exist and store
+/// `chunk_id`.
 fn locate<'a>(
     store: &Store,
     shards: &'a HashMap<ObjectId, Shard>,
-    rec: &Record,
+    chunk_id: &str,
+    loc: Location,
 ) -> Result<(&'a Shard, usize)> {
-    let loc = rec.location;
     let corrupt = |message: String| Error::Corrupt {
         path: store.object_path(loc.shard, ObjectKind::Arrow),
         message,
@@ -68,11 +70,8 @@ fn locate<'a>(
         .get(&loc.shard)
         .ok_or_else(|| corrupt("shard missing from the commit's shard list".into()))?;
     let row = loc.row as usize;
-    if row >= shard.rows() || shard.ids().value(row) != rec.chunk_id {
-        return Err(corrupt(format!(
-            "row {row} does not hold {:?}",
-            rec.chunk_id
-        )));
+    if row >= shard.rows() || shard.ids().value(row) != chunk_id {
+        return Err(corrupt(format!("row {row} does not hold {chunk_id:?}")));
     }
     Ok((shard, row))
 }
@@ -88,7 +87,7 @@ pub fn vectors(store: &Store, commit_id: ObjectId) -> Result<Vectors> {
         .par_chunks_mut(dims)
         .zip(records.par_iter())
         .try_for_each(|(dst, rec)| {
-            let (shard, row) = locate(store, &shards, rec)?;
+            let (shard, row) = locate(store, &shards, &rec.chunk_id, rec.location)?;
             dst.copy_from_slice(shard.vector(row));
             Ok::<_, Error>(())
         })?;
@@ -97,6 +96,107 @@ pub fn vectors(store: &Store, commit_id: ObjectId) -> Result<Vectors> {
         values,
         dims,
     })
+}
+
+/// A commit's vectors in `chunk_id` order, `batch_rows` rows per item. Segments are decoded
+/// one at a time and vectors read with positioned reads, so memory stays near one batch.
+pub struct VectorBatches {
+    store: Store,
+    manifest: std::vec::IntoIter<ManifestEntry>,
+    shards: HashMap<ObjectId, Shard>,
+    dims: usize,
+    rows: usize,
+    batch_rows: usize,
+    segment: Option<(Segment, usize)>,
+}
+
+/// `commit_id`'s vectors, `batch_rows` (≥ 1) rows at a time.
+pub fn vector_batches(
+    store: &Store,
+    commit_id: ObjectId,
+    batch_rows: usize,
+) -> Result<VectorBatches> {
+    if batch_rows == 0 {
+        return Err(Error::InvalidInput("batch_rows must be at least 1".into()));
+    }
+    let commit = Commit::read(store, commit_id)?;
+    Ok(VectorBatches {
+        store: store.clone(),
+        shards: open_shards(store, &commit)?,
+        dims: commit.space.space.dims,
+        rows: commit.stats.count as usize,
+        batch_rows,
+        manifest: commit.manifest.into_iter(),
+        segment: None,
+    })
+}
+
+impl VectorBatches {
+    pub fn dims(&self) -> usize {
+        self.dims
+    }
+
+    /// Rows in the commit (all batches together).
+    pub fn rows(&self) -> usize {
+        self.rows
+    }
+
+    fn next_batch(&mut self) -> Result<Option<Vectors>> {
+        let (mut ids, mut locs) = (Vec::new(), Vec::new());
+        while ids.len() < self.batch_rows {
+            if self.segment.as_ref().is_none_or(|(s, pos)| *pos >= s.len()) {
+                match self.manifest.next() {
+                    Some(entry) => self.segment = Some((Segment::read(&self.store, entry.id)?, 0)),
+                    None => break,
+                }
+            }
+            let (segment, pos) = self.segment.as_mut().expect("loaded above");
+            let end = segment.len().min(*pos + self.batch_rows - ids.len());
+            for i in *pos..end {
+                ids.push(segment.chunk_id(i).to_owned());
+                locs.push(segment.location(i));
+            }
+            *pos = end;
+        }
+        if ids.is_empty() {
+            return Ok(None);
+        }
+
+        let row_bytes = self.dims * 4;
+        let mut values = vec![0f32; ids.len() * self.dims];
+        // SAFETY: a byte view of the f32 buffer; any bytes are a valid f32. Shards store
+        // little-endian f32, as `Shard::vectors` already assumes.
+        let bytes = unsafe {
+            std::slice::from_raw_parts_mut(values.as_mut_ptr().cast::<u8>(), values.len() * 4)
+        };
+        let block_rows = (BLOCK_BYTES / row_bytes).max(1);
+        let (store, shards) = (&self.store, &self.shards);
+        bytes
+            .par_chunks_mut(block_rows * row_bytes)
+            .zip(ids.par_chunks(block_rows).zip(locs.par_chunks(block_rows)))
+            .try_for_each_init(HashMap::new, |inputs, (buf, (ids, locs))| {
+                let at = |i: usize| (ids[i].as_str(), locs[i]);
+                read_runs(store, shards, ids.len(), at, row_bytes, inputs, buf)
+            })?;
+        Ok(Some(Vectors {
+            ids,
+            values,
+            dims: self.dims,
+        }))
+    }
+}
+
+impl Iterator for VectorBatches {
+    type Item = Result<Vectors>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let next = self.next_batch().transpose();
+        if matches!(next, Some(Err(_))) {
+            self.manifest = Vec::new().into_iter(); // stop after an error
+            self.segment = None;
+        }
+        next
+    }
 }
 
 /// Write `commit_id`'s vectors to a `.npy` (C-order `<f4`, shape `(rows, dims)`) and its
@@ -138,7 +238,8 @@ fn export_blocks(
             },
             |(out, inputs, buf), (i, block)| {
                 buf.resize(block.len() * row_bytes, 0);
-                read_runs(store, &shards, block, row_bytes, inputs, buf)?;
+                let at = |i: usize| (block[i].chunk_id.as_str(), block[i].location);
+                read_runs(store, &shards, block.len(), at, row_bytes, inputs, buf)?;
                 let out = match out {
                     Some(f) => f,
                     None => out.insert(OpenOptions::new().write(true).open(npy).at(npy)?),
@@ -158,27 +259,29 @@ fn export_blocks(
     Ok(records.len())
 }
 
-/// Fill `buf` with `block`'s vectors (little-endian f32, as stored), one positioned read per
-/// run of consecutive rows in one shard.
-fn read_runs(
+/// Fill `buf` with the vectors of rows `0..n` (little-endian f32, as stored), one positioned
+/// read per run of consecutive rows in one shard. `at(i)` gives row `i`'s id and location.
+fn read_runs<'a>(
     store: &Store,
     shards: &HashMap<ObjectId, Shard>,
-    block: &[Record],
+    n: usize,
+    at: impl Fn(usize) -> (&'a str, Location),
     row_bytes: usize,
     inputs: &mut HashMap<ObjectId, File>,
     buf: &mut [u8],
 ) -> Result<()> {
     let mut start = 0;
-    while start < block.len() {
-        let (shard, first) = locate(store, shards, &block[start])?;
-        let id = block[start].location.shard;
+    while start < n {
+        let (chunk_id, loc) = at(start);
+        let (shard, first) = locate(store, shards, chunk_id, loc)?;
+        let id = loc.shard;
         let mut end = start + 1;
-        while end < block.len() {
-            let loc = block[end].location;
+        while end < n {
+            let (chunk_id, loc) = at(end);
             if loc.shard != id || loc.row as usize != first + (end - start) {
                 break;
             }
-            locate(store, shards, &block[end])?;
+            locate(store, shards, chunk_id, loc)?;
             end += 1;
         }
         let path = store.object_path(id, ObjectKind::Arrow);
@@ -264,5 +367,63 @@ mod tests {
         assert_eq!(v.values[3 * 2], 3.5, "re-embedded row exported");
         let text = std::fs::read_to_string(&ids).unwrap();
         assert_eq!(text.lines().collect::<Vec<_>>(), v.ids);
+    }
+
+    fn concat_batches(store: &Store, head: ObjectId, batch_rows: usize) -> (Vectors, Vec<usize>) {
+        let batches = vector_batches(store, head, batch_rows).unwrap();
+        let dims = batches.dims();
+        let (mut ids, mut values, mut sizes) = (Vec::new(), Vec::new(), Vec::new());
+        for b in batches {
+            let b = b.unwrap();
+            assert_eq!(b.values.len(), b.ids.len() * dims);
+            sizes.push(b.ids.len());
+            ids.extend(b.ids);
+            values.extend(b.values);
+        }
+        (Vectors { ids, values, dims }, sizes)
+    }
+
+    #[test]
+    fn batches_equal_vectors_for_any_batch_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path()).unwrap();
+        add_rows(&store, &(0..23).collect::<Vec<_>>(), 0.0);
+        add_rows(&store, &[3, 9, 10, 17], 0.5);
+        let head = resolve(&store, "HEAD").unwrap();
+        let v = vectors(&store, head).unwrap();
+        for batch_rows in [1, 3, 22, 23, 100] {
+            let (got, sizes) = concat_batches(&store, head, batch_rows);
+            assert_eq!((got.ids, got.values), (v.ids.clone(), v.values.clone()));
+            let full = sizes.iter().filter(|&&s| s == batch_rows).count();
+            assert!(
+                full >= sizes.len() - 1,
+                "only the last batch is short: {sizes:?}"
+            );
+        }
+        assert!(vector_batches(&store, head, 0).is_err());
+    }
+
+    /// Batches span segment ends (more rows than `SEG_MAX`) and, with blocks of 16 MB at
+    /// 1-d, cover many shards per read block.
+    #[test]
+    fn batches_cross_segments() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path()).unwrap();
+        let n = crate::manifest::SEG_MAX + 9_000;
+        let ids: Vec<String> = (0..n).map(|i| format!("doc-{i:07}")).collect();
+        let values: Vec<f32> = (0..n).map(|i| i as f32).collect();
+        let opts = AddOptions {
+            rows_per_shard: Some(20_000),
+            ..AddOptions::default()
+        };
+        add(&store, &ids, values.into(), 1, &opts).unwrap();
+        commit(&store, &CommitOptions::default()).unwrap();
+        let head = resolve(&store, "HEAD").unwrap();
+        assert!(Commit::read(&store, head).unwrap().manifest.len() >= 2);
+
+        let v = vectors(&store, head).unwrap();
+        let (got, sizes) = concat_batches(&store, head, 50_000);
+        assert_eq!(sizes, [50_000, 50_000, 40_072]);
+        assert_eq!((got.ids, got.values), (v.ids, v.values));
     }
 }
