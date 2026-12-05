@@ -1,0 +1,23 @@
+[package]
+name = "stemmatic-py"
+description = "Python bindings for stemmatic (module stemmatic._stemmatic)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "_stemmatic"
+crate-type = ["cdylib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+arrow-buffer = "60.2.0"
+mimalloc = "0.1.52"
+numpy = "0.30.0"
+pyo3 = "0.30.1"
+stemmatic-cli = { path = "../stemmatic-cli" }
+stemmatic-core = { path = "../stemmatic-core" }
+stemmatic-hf = { path = "../stemmatic-hf" }

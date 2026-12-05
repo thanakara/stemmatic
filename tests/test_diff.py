@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import qvr
+import stemmatic
 
 N, D = 300, 32
 RNG = np.random.default_rng(0)
@@ -20,9 +20,9 @@ def unit(x: np.ndarray) -> np.ndarray:
 
 
 @pytest.fixture
-def repo(tmp_path: Path) -> qvr.Repo:
+def repo(tmp_path: Path) -> stemmatic.Repo:
     """`main` on model-a, `model/b` on an orphan branch with model-b."""
-    repo = qvr.Repo.init(tmp_path)
+    repo = stemmatic.Repo.init(tmp_path)
     repo.add(IDS, unit(DOCS), model="model-a", normalized=True)
     repo.commit("model a")
     repo.checkout("model/b", orphan=True)
@@ -32,14 +32,14 @@ def repo(tmp_path: Path) -> qvr.Repo:
     return repo
 
 
-def test_cross_model(repo: qvr.Repo) -> None:
+def test_cross_model(repo: stemmatic.Repo) -> None:
     r = repo.diff("main", "model/b")
     assert not r.same_space
     assert r.drift is None, "no drift across models"
     assert (r.added, r.removed, r.reembedded, r.unchanged) == (0, 0, N, 0)
 
 
-def test_same_model_reembed_and_self_diff(repo: qvr.Repo) -> None:
+def test_same_model_reembed_and_self_diff(repo: stemmatic.Repo) -> None:
     redo = ["doc010", "doc120", "doc250"]
     repo.add(redo, unit(np.ones((3, D))), model="model-a", normalized=True)
     repo.commit("re-embed three")
@@ -61,6 +61,6 @@ def test_same_model_reembed_and_self_diff(repo: qvr.Repo) -> None:
     assert len(repo.diff("HEAD~1", top=1).drift.most_moved) == 1, "top caps the list"
 
 
-def test_diff_errors(repo: qvr.Repo) -> None:
-    with pytest.raises(qvr.RevisionError):
+def test_diff_errors(repo: stemmatic.Repo) -> None:
+    with pytest.raises(stemmatic.RevisionError):
         repo.diff("no-such-branch")

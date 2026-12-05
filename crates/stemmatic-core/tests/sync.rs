@@ -1,0 +1,404 @@
+//! push / fetch / pull against a local-directory remote (M2 R4). No network.
+
+use std::collections::HashSet;
+use std::sync::Mutex;
+
+use arrow_buffer::ScalarBuffer;
+use stemmatic_core::{
+    AddOptions, Commit, CommitOptions, Error, LocalRemote, Model, NoProgress, ObjectId, ObjectKind,
+    ObjectRef, Progress, PromoteOptions, Remote, Store, add, checkout, checkout_orphan, commit,
+    create_branch, delete_branch, fetch, gc, log, promote, pull, push, push_delete, vectors,
+};
+
+/// Wraps a remote, recording each call; can fail the ref update to simulate a crash between
+/// the two push phases.
+struct Counting {
+    inner: LocalRemote,
+    calls: Mutex<Vec<&'static str>>,
+    fail_ref: bool,
+}
+
+impl Counting {
+    fn new(inner: &LocalRemote) -> Self {
+        Self {
+            inner: inner.clone(),
+            calls: Mutex::default(),
+            fail_ref: false,
+        }
+    }
+    fn calls(&self) -> Vec<&'static str> {
+        self.calls.lock().unwrap().clone()
+    }
+    fn note(&self, call: &'static str) {
+        self.calls.lock().unwrap().push(call);
+    }
+}
+
+impl Remote for Counting {
+    fn list_objects(&self) -> stemmatic_core::Result<HashSet<ObjectRef>> {
+        self.note("list_objects");
+        self.inner.list_objects()
+    }
+    fn list_refs(&self) -> stemmatic_core::Result<Vec<(String, ObjectId)>> {
+        self.note("list_refs");
+        self.inner.list_refs()
+    }
+    fn read_ref(&self, branch: &str) -> stemmatic_core::Result<Option<ObjectId>> {
+        self.note("read_ref");
+        self.inner.read_ref(branch)
+    }
+    fn put_objects(
+        &self,
+        s: &Store,
+        o: &[ObjectRef],
+        p: &dyn Progress,
+    ) -> stemmatic_core::Result<()> {
+        self.note("put_objects");
+        self.inner.put_objects(s, o, p)
+    }
+    fn put_ref(&self, branch: &str, id: ObjectId, set_head: bool) -> stemmatic_core::Result<()> {
+        self.note("put_ref");
+        if self.fail_ref {
+            return Err(Error::Remote {
+                remote: "test".into(),
+                message: "connection dropped".into(),
+            });
+        }
+        self.inner.put_ref(branch, id, set_head)
+    }
+    fn delete_ref(&self, branch: &str) -> stemmatic_core::Result<()> {
+        self.note("delete_ref");
+        self.inner.delete_ref(branch)
+    }
+    fn get_objects(
+        &self,
+        s: &Store,
+        o: &[ObjectRef],
+        p: &dyn Progress,
+    ) -> stemmatic_core::Result<()> {
+        self.note("get_objects");
+        self.inner.get_objects(s, o, p)
+    }
+}
+
+struct Setup {
+    _dirs: Vec<tempfile::TempDir>,
+    a: Store,
+    b: Store,
+    remote: LocalRemote,
+}
+
+fn setup() -> Setup {
+    let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let a = Store::init(dirs[0].path()).unwrap();
+    let b = Store::init(dirs[1].path()).unwrap();
+    let remote = LocalRemote::new(dirs[2].path().join("origin"));
+    for s in [&a, &b] {
+        s.add_remote("origin", &remote.root().display().to_string())
+            .unwrap();
+    }
+    Setup {
+        _dirs: dirs,
+        a,
+        b,
+        remote,
+    }
+}
+
+/// Upsert rows `range` (values salted by `salt`) in shards of 64 rows and commit at time `t`.
+fn add_commit(store: &Store, range: std::ops::Range<usize>, salt: f32, t: u64) -> ObjectId {
+    let ids: Vec<String> = range.clone().map(|i| format!("doc-{i:06}")).collect();
+    let vecs: ScalarBuffer<f32> = (0..range.len() * 4)
+        .map(|i| i as f32 + salt)
+        .collect::<Vec<_>>()
+        .into();
+    let opts = AddOptions {
+        rows_per_shard: Some(64),
+        ..AddOptions::default()
+    };
+    add(store, &ids, vecs, 4, &opts).unwrap();
+    let opts = CommitOptions {
+        message: format!("t{t}"),
+        created_at: Some(t),
+        ..CommitOptions::default()
+    };
+    commit(store, &opts).unwrap()
+}
+
+fn objects_of(store: &Store, id: ObjectId) -> HashSet<ObjectRef> {
+    let c = Commit::read(store, id).unwrap();
+    let mut out: HashSet<_> = c.shards.iter().map(|&s| (s, ObjectKind::Arrow)).collect();
+    out.extend(c.manifest.iter().map(|e| (e.id, ObjectKind::Arrow)));
+    out.insert((id, ObjectKind::Json));
+    out
+}
+
+fn history(store: &Store, tip: ObjectId) -> Vec<ObjectId> {
+    log(store, tip).map(|c| c.unwrap().0).collect()
+}
+
+/// The promote workflow across two clones: `b` pulled main's old tip, `a` promotes another
+/// model onto main and pushes without `-f`; `b` fast-forwards to the new model. Then the old
+/// model branch is deleted locally and on the remote.
+#[test]
+fn promoted_main_pushes_and_pulls_as_a_fast_forward_and_push_delete_removes_the_branch() {
+    let s = setup();
+    let a1 = add_commit(&s.a, 0..100, 0.0, 1);
+    push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap();
+    pull(&s.b, "origin", &s.remote, None, &NoProgress).unwrap();
+
+    checkout_orphan(&s.a, "model/b", false).unwrap();
+    let ids: Vec<String> = (0..100).map(|i| format!("doc-{i:06}")).collect();
+    let opts = AddOptions {
+        model: Some(Model {
+            name: "b".into(),
+            revision: None,
+        }),
+        ..AddOptions::default()
+    };
+    let values: ScalarBuffer<f32> = (0..100 * 8).map(|i| i as f32).collect::<Vec<_>>().into();
+    add(&s.a, &ids, values, 8, &opts).unwrap();
+    let opts = CommitOptions {
+        message: "model b".into(),
+        created_at: Some(2),
+        ..CommitOptions::default()
+    };
+    let b1 = commit(&s.a, &opts).unwrap();
+    push(&s.a, "origin", &s.remote, "model/b", false, &NoProgress).unwrap();
+
+    checkout(&s.a, "main", false, false).unwrap();
+    let opts = PromoteOptions {
+        created_at: Some(3),
+        ..PromoteOptions::default()
+    };
+    let p = promote(&s.a, "model/b", &opts).unwrap().new;
+    // A plain push: the remote's main (a1) is an ancestor of p. Only p itself is new.
+    let r = push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap();
+    assert_eq!((r.old, r.new, r.objects), (Some(a1), p, 1));
+
+    // b had a1: it is one commit behind and fast-forwards to model b's vectors.
+    let r = pull(&s.b, "origin", &s.remote, None, &NoProgress).unwrap();
+    assert_eq!((r.old, r.new), (Some(a1), p));
+    let (vb, va) = (vectors(&s.b, p).unwrap(), vectors(&s.a, b1).unwrap());
+    assert_eq!((vb.ids, vb.values), (va.ids, va.values));
+
+    // The old model branch: deleted locally (reachable through p), then on the remote.
+    delete_branch(&s.a, "model/b", false).unwrap();
+    assert_eq!(
+        push_delete(&s.a, "origin", &s.remote, "model/b").unwrap(),
+        b1
+    );
+    assert_eq!(s.remote.read_ref("model/b").unwrap(), None);
+    assert!(!s.remote.root().join("refs/heads/model").exists());
+    assert_eq!(s.a.read_remote_ref("origin", "model/b").unwrap(), None);
+    let err = push_delete(&s.a, "origin", &s.remote, "model/b").unwrap_err();
+    assert!(matches!(err, Error::Remote { .. }), "{err:?}");
+    // main still fetches whole: b1's objects stay on the remote.
+    let dir = tempfile::tempdir().unwrap();
+    let c = Store::init(dir.path()).unwrap();
+    c.add_remote("origin", &s.remote.root().display().to_string())
+        .unwrap();
+    pull(&c, "origin", &s.remote, None, &NoProgress).unwrap();
+    assert_eq!(vectors(&c, p).unwrap().ids.len(), 100);
+}
+
+/// `push --delete` in one clone reaches another only through a pruning fetch. Local branches
+/// are never pruned, and once nothing else holds them the branch's objects become gc garbage.
+#[test]
+fn fetch_prune_drops_tracking_refs_of_branches_deleted_on_the_remote() {
+    let s = setup();
+    let main = add_commit(&s.a, 0..100, 0.0, 1);
+    push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap();
+    checkout_orphan(&s.a, "model/exp", false).unwrap();
+    let exp = add_commit(&s.a, 1000..1100, 9.0, 2);
+    push(&s.a, "origin", &s.remote, "model/exp", false, &NoProgress).unwrap();
+
+    fetch(&s.b, "origin", &s.remote, false, &NoProgress).unwrap();
+    create_branch(&s.b, "model/exp", "origin/model/exp").unwrap();
+    push_delete(&s.a, "origin", &s.remote, "model/exp").unwrap();
+
+    // Without prune the tracking ref stays, and the report says it's gone.
+    let r = fetch(&s.b, "origin", &s.remote, false, &NoProgress).unwrap();
+    assert_eq!(r.gone, [("model/exp".to_owned(), exp)]);
+    assert!(r.updated.is_empty());
+    assert_eq!(
+        s.b.read_remote_ref("origin", "model/exp").unwrap(),
+        Some(exp)
+    );
+
+    let r = fetch(&s.b, "origin", &s.remote, true, &NoProgress).unwrap();
+    assert_eq!(r.gone, [("model/exp".to_owned(), exp)]);
+    assert_eq!(s.b.read_remote_ref("origin", "model/exp").unwrap(), None);
+    assert!(!s.b.root().join("refs/remotes/origin/model").exists());
+    assert_eq!(s.b.read_remote_ref("origin", "main").unwrap(), Some(main));
+    assert_eq!(s.b.read_ref("model/exp").unwrap(), Some(exp));
+    let again = fetch(&s.b, "origin", &s.remote, true, &NoProgress).unwrap();
+    assert!(again.gone.is_empty() && again.updated.is_empty());
+
+    // The local branch still holds exp's objects; deleting it makes them garbage.
+    assert!(gc(&s.b, true).unwrap().objects.is_empty());
+    delete_branch(&s.b, "model/exp", true).unwrap();
+    assert!(!gc(&s.b, true).unwrap().objects.is_empty());
+
+    // A remote with no branches left prunes everything.
+    push_delete(&s.a, "origin", &s.remote, "main").unwrap();
+    let r = fetch(&s.b, "origin", &s.remote, true, &NoProgress).unwrap();
+    assert_eq!(r.gone, [("main".to_owned(), main)]);
+    assert!(s.b.remote_refs("origin").unwrap().is_empty());
+}
+
+#[test]
+fn push_then_fresh_pull_gives_identical_log_and_vectors() {
+    let s = setup();
+    add_commit(&s.a, 0..500, 0.0, 1);
+    let tip = add_commit(&s.a, 400..600, 0.5, 2);
+
+    let r = push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap();
+    assert_eq!((r.old, r.new), (None, tip));
+    assert_eq!(r.objects, s.a.list_objects().unwrap().len());
+    assert_eq!(s.a.read_remote_ref("origin", "main").unwrap(), Some(tip));
+
+    let p = pull(&s.b, "origin", &s.remote, None, &NoProgress).unwrap();
+    assert_eq!((p.old, p.new, p.branch.as_str()), (None, tip, "main"));
+    assert_eq!(p.fetch.updated, [("main".to_owned(), None, tip)]);
+    assert_eq!(s.b.list_objects().unwrap(), s.a.list_objects().unwrap());
+    assert_eq!(history(&s.b, tip), history(&s.a, tip));
+    let (va, vb) = (vectors(&s.a, tip).unwrap(), vectors(&s.b, tip).unwrap());
+    assert_eq!((va.ids, va.values), (vb.ids, vb.values));
+    assert_eq!(stemmatic_core::resolve(&s.b, "origin/main").unwrap(), tip);
+
+    // Pulling again changes nothing and downloads nothing.
+    let again = pull(&s.b, "origin", &s.remote, None, &NoProgress).unwrap();
+    assert!(again.up_to_date() && again.fetch.objects == 0 && again.fetch.updated.is_empty());
+}
+
+#[test]
+fn unchanged_push_sends_nothing_and_incremental_push_sends_only_the_delta() {
+    let s = setup();
+    let c1 = add_commit(&s.a, 0..1000, 0.0, 1);
+    push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap();
+
+    let counting = Counting::new(&s.remote);
+    let r = push(&s.a, "origin", &counting, "main", false, &NoProgress).unwrap();
+    assert!(r.up_to_date() && r.objects == 0 && r.bytes == 0);
+    assert_eq!(
+        counting.calls(),
+        ["read_ref"],
+        "an up-to-date push is one round trip"
+    );
+
+    // Re-embed 1% of the rows.
+    let c2 = add_commit(&s.a, 0..10, 9.0, 2);
+    let counting = Counting::new(&s.remote);
+    let r = push(&s.a, "origin", &counting, "main", false, &NoProgress).unwrap();
+    let delta: HashSet<_> = objects_of(&s.a, c2)
+        .difference(&objects_of(&s.a, c1))
+        .copied()
+        .collect();
+    assert_eq!((r.old, r.new, r.objects), (Some(c1), c2, delta.len()));
+    assert!(delta.len() < objects_of(&s.a, c1).len() / 4, "{delta:?}");
+    assert_eq!(
+        counting.calls(),
+        ["read_ref", "list_objects", "put_objects", "put_ref"]
+    );
+}
+
+#[test]
+fn non_fast_forward_is_rejected_unless_forced() {
+    let s = setup();
+    add_commit(&s.a, 0..100, 0.0, 1);
+    push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap();
+    pull(&s.b, "origin", &s.remote, None, &NoProgress).unwrap();
+
+    let theirs = add_commit(&s.b, 100..120, 0.0, 2);
+    push(&s.b, "origin", &s.remote, "main", false, &NoProgress).unwrap();
+    let ours = add_commit(&s.a, 200..220, 0.0, 3);
+
+    let err = push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap_err();
+    assert!(matches!(err, Error::NonFastForward { .. }), "{err}");
+    assert_eq!(s.remote.read_ref("main").unwrap(), Some(theirs));
+
+    let r = push(&s.a, "origin", &s.remote, "main", true, &NoProgress).unwrap();
+    assert_eq!((r.old, r.new), (Some(theirs), ours));
+    assert_eq!(s.remote.read_ref("main").unwrap(), Some(ours));
+}
+
+#[test]
+fn crash_between_phases_leaves_the_remote_valid_and_a_repush_completes() {
+    let s = setup();
+    let c1 = add_commit(&s.a, 0..100, 0.0, 1);
+    push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap();
+    let c2 = add_commit(&s.a, 100..200, 0.0, 2);
+
+    let mut crashing = Counting::new(&s.remote);
+    crashing.fail_ref = true;
+    assert!(push(&s.a, "origin", &crashing, "main", false, &NoProgress).is_err());
+    assert_eq!(
+        s.remote.read_ref("main").unwrap(),
+        Some(c1),
+        "ref not moved"
+    );
+    assert_eq!(s.a.read_remote_ref("origin", "main").unwrap(), Some(c1));
+    // A reader still sees the old, complete state.
+    let p = pull(&s.b, "origin", &s.remote, None, &NoProgress).unwrap();
+    assert_eq!(p.new, c1);
+
+    let counting = Counting::new(&s.remote);
+    let r = push(&s.a, "origin", &counting, "main", false, &NoProgress).unwrap();
+    assert_eq!((r.new, r.objects), (c2, 0), "objects were already uploaded");
+    assert_eq!(counting.calls(), ["read_ref", "list_objects", "put_ref"]);
+}
+
+#[test]
+fn diverged_pull_is_refused_and_ahead_pull_is_a_no_op() {
+    let s = setup();
+    add_commit(&s.a, 0..100, 0.0, 1);
+    push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap();
+    pull(&s.b, "origin", &s.remote, None, &NoProgress).unwrap();
+
+    // b ahead of the remote: pull keeps b's tip.
+    let ahead = add_commit(&s.b, 100..110, 0.0, 2);
+    let p = pull(&s.b, "origin", &s.remote, None, &NoProgress).unwrap();
+    assert!(p.up_to_date() && p.new == ahead);
+
+    // a pushes something else: b has diverged.
+    add_commit(&s.a, 200..210, 0.0, 3);
+    push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap();
+    let err = pull(&s.b, "origin", &s.remote, None, &NoProgress).unwrap_err();
+    assert!(matches!(err, Error::Diverged { .. }), "{err}");
+    assert_eq!(s.b.read_ref("main").unwrap(), Some(ahead));
+}
+
+#[test]
+fn corrupt_remote_object_is_rejected_on_fetch() {
+    let s = setup();
+    let tip = add_commit(&s.a, 0..100, 0.0, 1);
+    push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap();
+    let shard = Commit::read(&s.a, tip).unwrap().shards[0];
+    let hex = shard.to_hex();
+    let path = s
+        .remote
+        .root()
+        .join(format!("objects/{}/{}.arrow", &hex[..2], &hex[2..]));
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[100] ^= 0xff;
+    std::fs::write(&path, bytes).unwrap();
+
+    let err = fetch(&s.b, "origin", &s.remote, false, &NoProgress).unwrap_err();
+    assert!(matches!(err, Error::Corrupt { .. }), "{err}");
+    assert!(!s.b.has(shard, ObjectKind::Arrow));
+    assert_eq!(s.b.read_remote_ref("origin", "main").unwrap(), None);
+}
+
+#[test]
+fn errors_for_unborn_branches_missing_remote_branches_and_empty_remotes() {
+    let s = setup();
+    let err = push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap_err();
+    assert!(matches!(err, Error::UnbornBranch(_)), "{err}");
+    assert_eq!(
+        fetch(&s.b, "origin", &s.remote, false, &NoProgress).unwrap(),
+        Default::default()
+    );
+    let err = pull(&s.b, "origin", &s.remote, None, &NoProgress).unwrap_err();
+    assert!(matches!(err, Error::Remote { .. }), "{err}");
+}

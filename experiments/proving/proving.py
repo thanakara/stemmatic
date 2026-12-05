@@ -4,13 +4,13 @@
 #     "huggingface_hub",
 #     "numpy>=2",
 #     "sentence-transformers>=5",
-#     "qvr",
+#     "stemmatic",
 # ]
 #
 # [tool.uv.sources]
-# qvr = { path = "../.." }
+# stemmatic = { path = "../.." }
 # ///
-"""M4 proving runs: real embeddings through qvr (CPU only).
+"""M4 proving runs: real embeddings through stemmatic (CPU only).
 
 SciFact (BEIR, via `mteb/scifact`): ~5.2k passages, 300 test queries. Vectors are embedded once
 per model and cached in `bench-data/proving/<model>/` as `.npy` + ids; nothing re-embeds unless
@@ -26,7 +26,7 @@ per model and cached in `bench-data/proving/<model>/` as `.npy` + ids; nothing r
   migrate     P4: main on the first model, the others on orphan branches; compare, promote the
               best, push, delete the candidate branches (local + remote), pull on other clones
 
-Run (from the repo root; qvr builds in release, so remote timings are fair):
+Run (from the repo root; stemmatic builds in release, so remote timings are fair):
   uv run experiments/proving/proving.py throughput
   uv run experiments/proving/proving.py embed --models BAAI/bge-small-en-v1.5
   uv run experiments/proving/proving.py roundtrip --bucket <owner>/<bucket>   # or --local
@@ -127,7 +127,7 @@ def env_info() -> dict:
         "torch": torch.__version__,
         "torch_threads": torch.get_num_threads(),
         "sentence_transformers": sentence_transformers.__version__,
-        "qvr_commit": commit,
+        "stemmatic_commit": commit,
     }
 
 
@@ -327,7 +327,7 @@ def overlap(
     top: int = 3,
 ) -> dict:
     """Top-k neighbour overlap between two revisions on the same queries, each side searched
-    with its own model's query vectors (`(revision, queries)`). qvr doesn't evaluate: the
+    with its own model's query vectors (`(revision, queries)`). stemmatic doesn't evaluate: the
     harness does, from `repo.vectors`. Vectors are normalized, so the dot product is the
     cosine; ids come sorted, so a stable sort breaks ties toward the smaller id."""
 
@@ -353,15 +353,15 @@ def overlap(
 
 
 def cmd_roundtrip(args: argparse.Namespace) -> None:
-    import qvr
+    import stemmatic
 
     if not args.local and not args.bucket:
-        raise SystemExit("pass --bucket <owner>/<bucket> (or set QVR_TEST_BUCKET), or --local")
+        raise SystemExit("pass --bucket <owner>/<bucket> (or set STEM_TEST_BUCKET), or --local")
     corpus = load_scifact()
     cached = [load_cached(m, corpus) for m in args.models]
     work = CACHE / "roundtrip"
     shutil.rmtree(work, ignore_errors=True)
-    src = qvr.Repo.init(work / "src")
+    src = stemmatic.Repo.init(work / "src")
     report: dict = {"env": env_info(), "docs": len(corpus.ids), "queries": len(corpus.query_ids)}
 
     # One orphan branch per model; main starts on the first.
@@ -465,7 +465,7 @@ def throwaway_remote(args: argparse.Namespace, name: str) -> Iterator[str]:
 def roundtrip_remote(args, src, cached: list[Cached], corpus: Corpus, work: Path) -> dict:
     """Push every branch under a throwaway prefix, fetch + pull into a fresh repo, and compare
     each branch bit for bit with the source repo and the `.npy` cache. Deletes the prefix."""
-    import qvr
+    import stemmatic
 
     with throwaway_remote(args, "roundtrip") as url:
         src.remote_add("origin", url)
@@ -478,7 +478,7 @@ def roundtrip_remote(args, src, cached: list[Cached], corpus: Corpus, work: Path
             result["push"][key] = transfer(p, t)
             logger.info("push %s: %s", key, result["push"][key])
 
-        dst = qvr.Repo.init(work / "dst")
+        dst = stemmatic.Repo.init(work / "dst")
         dst.remote_add("origin", url)
         with Timer() as t:
             f = dst.fetch("origin", progress=False)
@@ -508,16 +508,16 @@ def revise(text: str) -> str:
 
 
 def cmd_incremental(args: argparse.Namespace) -> None:
-    import qvr
+    import stemmatic
 
     if not args.local and not args.bucket:
-        raise SystemExit("pass --bucket <owner>/<bucket> (or set QVR_TEST_BUCKET), or --local")
+        raise SystemExit("pass --bucket <owner>/<bucket> (or set STEM_TEST_BUCKET), or --local")
     corpus = load_scifact()
     c = load_cached(args.model, corpus)
     lineage = {"model": c.model, "model_revision": c.meta["revision"], "normalized": True}
     work = CACHE / "incremental"
     shutil.rmtree(work, ignore_errors=True)
-    src = qvr.Repo.init(work / "src")
+    src = stemmatic.Repo.init(work / "src")
     src.add(corpus.ids, c.docs, texts=corpus.texts, **lineage)
     src.commit("scifact base")
     report: dict = {"env": env_info(), "model": c.model, "docs": len(corpus.ids)}
@@ -529,7 +529,7 @@ def cmd_incremental(args: argparse.Namespace) -> None:
             with Timer() as t:
                 full = src.push("origin", "main", progress=False)
             report["push_full"] = transfer(full, t)
-            dst = qvr.Repo.init(work / "dst")
+            dst = stemmatic.Repo.init(work / "dst")
             dst.remote_add("origin", url)
             dst.pull("origin", "main", progress=False)
             logger.info("full push: %s", report["push_full"])
@@ -574,7 +574,7 @@ def cmd_incremental(args: argparse.Namespace) -> None:
         with Timer() as commit:
             src.commit(f"revise {len(edited)} passages, -{len(deleted)} +{len(added)}")
         # An edit past the model's max_seq is truncated away: same input, same vector bytes, so
-        # qvr rightly doesn't count it as re-embedded.
+        # stemmatic rightly doesn't count it as re-embedded.
         position = {chunk_id: n for n, chunk_id in enumerate(corpus.ids)}
         new_vec = dict(zip(todo, vecs, strict=True))
         same = [i for i in edited if same_bits(new_vec[i], c.docs[position[i]])]
@@ -634,16 +634,16 @@ def cmd_migrate(args: argparse.Namespace) -> None:
     on the remote. `b` then pulls the promotion, a fresh clone `c` checks what the remote
     serves, and `a` rehearses a rollback locally. With `--local` the remote is a directory.
     """
-    import qvr
+    import stemmatic
 
     if not args.local and not args.bucket:
-        raise SystemExit("pass --bucket <owner>/<bucket> (or set QVR_TEST_BUCKET), or --local")
+        raise SystemExit("pass --bucket <owner>/<bucket> (or set STEM_TEST_BUCKET), or --local")
     corpus = load_scifact()
     cached = [load_cached(m, corpus) for m in args.models]
     base, candidates = cached[0], cached[1:]
     work = CACHE / "migrate"
     shutil.rmtree(work, ignore_errors=True)
-    a, b, c = (qvr.Repo.init(work / name) for name in "abc")
+    a, b, c = (stemmatic.Repo.init(work / name) for name in "abc")
 
     def add_commit(repo, cached: Cached) -> str:
         repo.add(
@@ -680,7 +680,7 @@ def cmd_migrate(args: argparse.Namespace) -> None:
         a.checkout("main")
 
         # 3. Compare on the test queries: how much each candidate changes main's results
-        # (the harness's own overlap; qvr's diff only says what changed).
+        # (the harness's own overlap; stemmatic's diff only says what changed).
         report["compare"] = {}
         for x in candidates:
             d = a.diff("main", x.branch)
@@ -776,7 +776,7 @@ def main() -> None:
             p.add_argument("--models", nargs="+", default=MODELS)
             p.add_argument("--batch", type=int, default=32)
         if name in ("roundtrip", "incremental", "migrate"):
-            p.add_argument("--bucket", default=os.environ.get("QVR_TEST_BUCKET"), help="o/b")
+            p.add_argument("--bucket", default=os.environ.get("STEM_TEST_BUCKET"), help="o/b")
             p.add_argument("--local", action="store_true", help="no bucket (migrate: a dir remote)")
             p.add_argument("--keep", action="store_true", help="keep the remote prefix")
     sub.choices["throughput"].add_argument("--sample", type=int, default=256)

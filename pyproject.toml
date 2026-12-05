@@ -3,7 +3,7 @@ requires = ["maturin>=1.9,<2"]
 build-backend = "maturin"
 
 [project]
-name = "qvr"
+name = "stemmatic"
 version = "0.0.0"
 description = "Version control for embeddings"
 readme = "README.md"
@@ -11,12 +11,12 @@ requires-python = ">=3.12"
 dependencies = ["numpy>=2", "tqdm>=4.66"]
 
 [project.scripts]
-qvr = "qvr._cli:main"
+stem = "stemmatic._cli:main"
 
 [tool.maturin]
-manifest-path = "crates/qvr-py/Cargo.toml"
+manifest-path = "crates/stemmatic-py/Cargo.toml"
 python-source = "python"
-module-name = "qvr._qvr"
+module-name = "stemmatic._stemmatic"
 features = ["pyo3/extension-module"]
 
 [tool.uv]
@@ -38,7 +38,7 @@ dev = [
 
 [tool.ruff]
 line-length = 100
-src = ["python", "tests"]  # so `qvr` sorts as first-party
+src = ["python", "tests"]  # so `stemmatic` sorts as first-party
 # target-version is inferred from requires-python.
 
 [tool.ruff.format]

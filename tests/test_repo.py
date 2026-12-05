@@ -3,12 +3,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import qvr
+import stemmatic
 
 
 @pytest.fixture
-def repo(tmp_path: Path) -> qvr.Repo:
-    return qvr.Repo.init(tmp_path)
+def repo(tmp_path: Path) -> stemmatic.Repo:
+    return stemmatic.Repo.init(tmp_path)
 
 
 def embeddings(n: int, dims: int = 16, seed: int = 0) -> np.ndarray:
@@ -20,7 +20,7 @@ def ids(n: int, start: int = 0) -> list[str]:
     return [f"doc{i:04d}" for i in range(start, start + n)]
 
 
-def test_round_trip_sorted_by_id(repo: qvr.Repo) -> None:
+def test_round_trip_sorted_by_id(repo: stemmatic.Repo) -> None:
     x = embeddings(100)
     names = ids(100)[::-1]  # unsorted input
     assert repo.add(names, x, model="BAAI/bge-m3", normalized=True) == 100
@@ -35,7 +35,7 @@ def test_round_trip_sorted_by_id(repo: qvr.Repo) -> None:
     assert repo.resolve("HEAD") == commit_id
 
 
-def test_other_dtypes_and_strided_views_are_converted(repo: qvr.Repo) -> None:
+def test_other_dtypes_and_strided_views_are_converted(repo: stemmatic.Repo) -> None:
     x64 = embeddings(10, 32).astype(np.float64)
     view = x64[:, ::2]  # float64, non-contiguous, 16 dims
     repo.add(ids(10), view)
@@ -44,7 +44,7 @@ def test_other_dtypes_and_strided_views_are_converted(repo: qvr.Repo) -> None:
     np.testing.assert_allclose(out, view.astype(np.float32))
 
 
-def test_history_time_travel_and_log(repo: qvr.Repo) -> None:
+def test_history_time_travel_and_log(repo: stemmatic.Repo) -> None:
     x = embeddings(20)
     repo.add(ids(20), x)
     first = repo.commit("one")
@@ -69,7 +69,7 @@ def test_history_time_travel_and_log(repo: qvr.Repo) -> None:
     np.testing.assert_array_equal(old, x)
 
 
-def test_export_is_readable_by_numpy(repo: qvr.Repo, tmp_path: Path) -> None:
+def test_export_is_readable_by_numpy(repo: stemmatic.Repo, tmp_path: Path) -> None:
     x = embeddings(50)
     repo.add(ids(50), x)
     repo.commit("x")
@@ -78,7 +78,7 @@ def test_export_is_readable_by_numpy(repo: qvr.Repo, tmp_path: Path) -> None:
     assert (tmp_path / "out.ids.txt").read_text().split() == ids(50)
 
 
-def test_iter_vectors_streams_batches_in_id_order(repo: qvr.Repo) -> None:
+def test_iter_vectors_streams_batches_in_id_order(repo: stemmatic.Repo) -> None:
     x = embeddings(50)
     repo.add(ids(50), x)
     repo.commit("x")
@@ -89,50 +89,52 @@ def test_iter_vectors_streams_batches_in_id_order(repo: qvr.Repo) -> None:
     assert [i for b_ids, _ in got for i in b_ids] == ids(50)
     np.testing.assert_array_equal(np.concatenate([v for _, v in got]), x)
     assert list(batches) == []
-    with pytest.raises(qvr.InvalidInputError):
+    with pytest.raises(stemmatic.InvalidInputError):
         repo.iter_vectors(batch_rows=0)
 
 
-def test_open_discovers_from_subdirectories(repo: qvr.Repo, tmp_path: Path) -> None:
+def test_open_discovers_from_subdirectories(repo: stemmatic.Repo, tmp_path: Path) -> None:
     sub = tmp_path / "a" / "b"
     sub.mkdir(parents=True)
-    assert qvr.Repo.open(sub).root == repo.root
+    assert stemmatic.Repo.open(sub).root == repo.root
 
 
 def test_errors_map_to_exception_classes(
-    repo: qvr.Repo, tmp_path_factory: pytest.TempPathFactory
+    repo: stemmatic.Repo, tmp_path_factory: pytest.TempPathFactory
 ) -> None:
     # A separate temp dir: anything under tmp_path would discover `repo` upward.
-    with pytest.raises(qvr.NotARepoError):
-        qvr.Repo.open(tmp_path_factory.mktemp("elsewhere"))
-    with pytest.raises(qvr.RevisionError, match="no commits yet"):
+    with pytest.raises(stemmatic.NotARepoError):
+        stemmatic.Repo.open(tmp_path_factory.mktemp("elsewhere"))
+    with pytest.raises(stemmatic.RevisionError, match="no commits yet"):
         repo.vectors()
-    with pytest.raises(qvr.QvrError, match="nothing to commit"):
+    with pytest.raises(stemmatic.StemmaticError, match="nothing to commit"):
         repo.commit("empty")
-    with pytest.raises(qvr.InvalidInputError, match="duplicate"):
+    with pytest.raises(stemmatic.InvalidInputError, match="duplicate"):
         repo.add(["a", "a"], embeddings(2))
-    with pytest.raises(qvr.InvalidInputError, match="2-D"):
+    with pytest.raises(stemmatic.InvalidInputError, match="2-D"):
         repo.add(["a"], np.zeros(16, dtype=np.float32))
-    with pytest.raises(qvr.InvalidInputError, match="line breaks"):
+    with pytest.raises(stemmatic.InvalidInputError, match="line breaks"):
         repo.add(["a\nb"], embeddings(1))
     repo.add(ids(2), embeddings(2, 16))
-    with pytest.raises(qvr.InvalidInputError, match=r"space mismatch: staged vectors are 16-d$"):
+    with pytest.raises(
+        stemmatic.InvalidInputError, match=r"space mismatch: staged vectors are 16-d$"
+    ):
         repo.add(ids(1, 5), embeddings(1, 32))
-    assert issubclass(qvr.RevisionError, qvr.QvrError)
+    assert issubclass(stemmatic.RevisionError, stemmatic.StemmaticError)
 
 
-def test_remotes(repo: qvr.Repo) -> None:
+def test_remotes(repo: stemmatic.Repo) -> None:
     assert repo.remotes() == {}
     repo.remote_add("origin", "hf://buckets/me/b")
     assert repo.remotes() == {"origin": "hf://buckets/me/b"}
-    with pytest.raises(qvr.InvalidInputError):
+    with pytest.raises(stemmatic.InvalidInputError):
         repo.remote_add("origin", "x")
     repo.remote_remove("origin")
-    with pytest.raises(qvr.RemoteError):
+    with pytest.raises(stemmatic.RemoteError):
         repo.remote_remove("origin")
 
 
-def test_branches_checkout_and_merge(repo: qvr.Repo) -> None:
+def test_branches_checkout_and_merge(repo: stemmatic.Repo) -> None:
     repo.add(ids(10), embeddings(10), normalized=True)
     first = repo.commit("first")
     assert repo.head == "main"
@@ -153,14 +155,14 @@ def test_branches_checkout_and_merge(repo: qvr.Repo) -> None:
     co = repo.checkout("model/other", orphan=True)
     assert (co.branch, co.commit) == ("model/other", None)
     repo.add(ids(5), embeddings(5, dims=8), model="other")
-    with pytest.raises(qvr.InvalidInputError, match="staged changes"):
+    with pytest.raises(stemmatic.InvalidInputError, match="staged changes"):
         repo.checkout("main")
     assert repo.checkout("main", force=True).discarded_index
-    with pytest.raises(qvr.InvalidInputError):
+    with pytest.raises(stemmatic.InvalidInputError):
         repo.merge("main", ff_only=False)
 
 
-def test_gc_removes_only_unreachable_objects(repo: qvr.Repo) -> None:
+def test_gc_removes_only_unreachable_objects(repo: stemmatic.Repo) -> None:
     repo.add(ids(10), embeddings(10))
     first = repo.commit("first")
     assert repo.gc().objects == []
@@ -182,14 +184,16 @@ def test_gc_removes_only_unreachable_objects(repo: qvr.Repo) -> None:
     assert len(repo.vectors(first)[0]) == 10
 
 
-def test_show_chunk_and_history(repo: qvr.Repo) -> None:
+def test_show_chunk_and_history(repo: stemmatic.Repo) -> None:
     x = embeddings(3)
     repo.add(["a", "b", "c"], x, model="m", normalized=True, texts=["A", "B", "C"])
     first = repo.commit("first", chunker_fp="fp-1")
     # Model and normalization default to the branch's.
     repo.add(["b"], embeddings(1, seed=5), texts=["B"])
     repo.add(["c"], x[2:3], texts=["C2"])  # same vector
-    with pytest.raises(qvr.InvalidInputError, match=r"space mismatch: branch main is normalized$"):
+    with pytest.raises(
+        stemmatic.InvalidInputError, match=r"space mismatch: branch main is normalized$"
+    ):
         repo.add(["d"], embeddings(1), normalized=False)
     second = repo.commit("second")
 
@@ -215,7 +219,7 @@ def test_show_chunk_and_history(repo: qvr.Repo) -> None:
     assert kinds("c") == [(second, "modified", False, True), (first, "added", False, False)]
 
 
-def test_rollback(repo: qvr.Repo) -> None:
+def test_rollback(repo: stemmatic.Repo) -> None:
     repo.add(ids(3), embeddings(3), model="a")
     first = repo.commit("a")
     repo.checkout("model/b", orphan=True)
@@ -224,7 +228,7 @@ def test_rollback(repo: qvr.Repo) -> None:
     repo.checkout("main")
     promoted = repo.promote("model/b").new
 
-    with pytest.raises(qvr.RevisionError, match="not in main's first-parent history"):
+    with pytest.raises(stemmatic.RevisionError, match="not in main's first-parent history"):
         repo.rollback("model/b")
     back = repo.rollback("HEAD~1")
     assert (back.old, back.fast_forward, back.added, back.removed) == (promoted, False, 1, 0)
@@ -233,7 +237,7 @@ def test_rollback(repo: qvr.Repo) -> None:
     assert repo.vectors()[0] == repo.vectors(first)[0]
 
 
-def test_status_and_plan(repo: qvr.Repo) -> None:
+def test_status_and_plan(repo: stemmatic.Repo) -> None:
     s = repo.status()
     assert (s.branch, s.commit, s.clean) == ("main", None, True)
     texts = [f"text {i}" for i in range(6)]

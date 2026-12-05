@@ -1,0 +1,481 @@
+use arrow_buffer::ScalarBuffer;
+use stemmatic_core::{
+    AddOptions, Commit, CommitOptions, Error, HashKind, Head, Lineage, Model, ObjectId,
+    PromoteOptions, Relation, Store, add, add_with_lineage, branch_list, branches, checkout,
+    checkout_orphan, commit, create_branch, current_branch, delete_branch, log, merge_ff_only,
+    promote, resolve, rollback,
+};
+
+fn tmp_store() -> (tempfile::TempDir, Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::init(dir.path()).unwrap();
+    (dir, store)
+}
+
+fn add_one(store: &Store, id: &str, opts: &AddOptions) {
+    let values: ScalarBuffer<f32> = vec![1.0, 0.0].into();
+    add(store, &[id], values, 2, opts).unwrap();
+}
+
+fn commit_one(store: &Store, id: &str, n: u64) -> ObjectId {
+    add_one(store, id, &AddOptions::default());
+    let opts = CommitOptions {
+        message: format!("c{n}"),
+        created_at: Some(n),
+        ..CommitOptions::default()
+    };
+    commit(store, &opts).unwrap()
+}
+
+#[test]
+fn create_list_delete() {
+    let (_dir, store) = tmp_store();
+    let c1 = commit_one(&store, "a", 1);
+    assert_eq!(create_branch(&store, "model/b", "HEAD").unwrap(), c1);
+    assert!(matches!(
+        create_branch(&store, "model/b", "HEAD"),
+        Err(Error::BranchExists(_))
+    ));
+    assert_eq!(
+        branches(&store).unwrap(),
+        vec![("main".into(), c1), ("model/b".into(), c1)]
+    );
+    assert!(matches!(
+        delete_branch(&store, "main", false),
+        Err(Error::CurrentBranch(_))
+    ));
+    assert!(matches!(
+        delete_branch(&store, "nope", false),
+        Err(Error::UnknownBranch(_))
+    ));
+    delete_branch(&store, "model/b", false).unwrap();
+    assert!(!store.root().join("refs/heads/model").exists());
+    assert_eq!(branches(&store).unwrap(), vec![("main".into(), c1)]);
+}
+
+#[test]
+fn delete_unmerged_needs_force() {
+    let (_dir, store) = tmp_store();
+    commit_one(&store, "a", 1);
+    checkout(&store, "side", true, false).unwrap();
+    commit_one(&store, "b", 2);
+    checkout(&store, "main", false, false).unwrap();
+    assert!(matches!(
+        delete_branch(&store, "side", false),
+        Err(Error::BranchNotMerged(_))
+    ));
+    delete_branch(&store, "side", true).unwrap();
+}
+
+#[test]
+fn checkout_branch_detached_and_unborn() {
+    let (_dir, store) = tmp_store();
+    // -b on an unborn branch just moves HEAD.
+    let co = checkout(&store, "first", true, false).unwrap();
+    assert_eq!(co.head, Head::Branch("first".into()));
+    assert_eq!(co.commit, None);
+    let c1 = commit_one(&store, "a", 1);
+    let c2 = commit_one(&store, "b", 2);
+    assert_eq!(current_branch(&store).unwrap().as_deref(), Some("first"));
+
+    let co = checkout(&store, &c1.to_hex()[..8], false, false).unwrap();
+    assert_eq!(co.head, Head::Detached(c1));
+    assert_eq!(current_branch(&store).unwrap(), None);
+    add_one(&store, "c", &AddOptions::default());
+    let err = commit(&store, &CommitOptions::default()).unwrap_err();
+    assert!(matches!(err, Error::DetachedHead), "{err:?}");
+
+    // The index is staged for the detached HEAD: switching away needs --force.
+    assert!(matches!(
+        checkout(&store, "first", false, false),
+        Err(Error::IndexNotEmpty)
+    ));
+    let co = checkout(&store, "first", false, true).unwrap();
+    assert!(co.discarded_index);
+    assert_eq!(co.commit, Some(c2));
+    assert_eq!(resolve(&store, "HEAD").unwrap(), c2);
+}
+
+#[test]
+fn checkout_b_keeps_index() {
+    let (_dir, store) = tmp_store();
+    commit_one(&store, "a", 1);
+    add_one(&store, "b", &AddOptions::default());
+    let co = checkout(&store, "next", true, false).unwrap();
+    assert!(!co.discarded_index);
+    let id = commit(&store, &CommitOptions::default()).unwrap();
+    assert_eq!(store.read_ref("next").unwrap(), Some(id));
+}
+
+#[test]
+fn merge_fast_forward_only() {
+    let (_dir, store) = tmp_store();
+    let c1 = commit_one(&store, "a", 1);
+    checkout(&store, "side", true, false).unwrap();
+    let c2 = commit_one(&store, "b", 2);
+    checkout(&store, "main", false, false).unwrap();
+
+    let m = merge_ff_only(&store, "side").unwrap();
+    assert_eq!((m.old, m.new), (Some(c1), c2));
+    assert!(merge_ff_only(&store, "side").unwrap().up_to_date());
+    assert!(merge_ff_only(&store, &c1.to_hex()).unwrap().up_to_date()); // behind: no-op
+
+    commit_one(&store, "c", 3); // main moves on; side gets its own commit
+    checkout(&store, "side", false, false).unwrap();
+    commit_one(&store, "d", 4);
+    let err = merge_ff_only(&store, "main").unwrap_err();
+    assert!(matches!(err, Error::NotFastForward { .. }), "{err:?}");
+}
+
+/// Commit `ids` as 3-d vectors of model "b" on the current (orphan) branch at time `t`.
+fn commit_model_b(store: &Store, ids: &[&str], t: u64) -> ObjectId {
+    let opts = AddOptions {
+        model: Some(Model {
+            name: "b".into(),
+            revision: None,
+        }),
+        ..AddOptions::default()
+    };
+    let values: ScalarBuffer<f32> = (0..ids.len() * 3)
+        .map(|i| i as f32)
+        .collect::<Vec<_>>()
+        .into();
+    add(store, ids, values, 3, &opts).unwrap();
+    let opts = CommitOptions {
+        message: format!("b{t}"),
+        created_at: Some(t),
+        ..CommitOptions::default()
+    };
+    commit(store, &opts).unwrap()
+}
+
+fn at(t: u64) -> PromoteOptions {
+    PromoteOptions {
+        created_at: Some(t),
+        ..PromoteOptions::default()
+    }
+}
+
+#[test]
+fn promote_switches_main_to_another_models_vectors_and_keeps_history() {
+    let (_dir, store) = tmp_store();
+    let c1 = commit_one(&store, "a", 1);
+    let c2 = commit_one(&store, "b", 2);
+    checkout_orphan(&store, "model/b", false).unwrap();
+    let b1 = commit_model_b(&store, &["x", "y"], 3);
+    checkout(&store, "main", false, false).unwrap();
+
+    let p = promote(&store, "model/b", &at(4)).unwrap();
+    assert!(!p.fast_forward && !p.up_to_date());
+    assert_eq!((p.branch.as_str(), p.old), ("main", Some(c2)));
+    // main had a, b; it now holds exactly x, y.
+    assert_eq!((p.added, p.removed), (2, 2));
+    let (pc, bc) = (
+        Commit::read(&store, p.new).unwrap(),
+        Commit::read(&store, b1).unwrap(),
+    );
+    // Exactly model b's content, with main's tip and model/b as parents.
+    assert_eq!(pc.parents, vec![c2, b1]);
+    assert_eq!((&pc.manifest, &pc.shards), (&bc.manifest, &bc.shards));
+    assert_eq!((&pc.space, pc.stats.count), (&bc.space, 2));
+    assert_eq!(pc.message, "promote model/b (2-d vectors -> b)");
+    // First-parent history still shows main's own commits.
+    let ids: Vec<ObjectId> = log(&store, p.new).map(|c| c.unwrap().0).collect();
+    assert_eq!(ids, vec![p.new, c2, c1]);
+    assert_eq!(resolve(&store, "main~1").unwrap(), c2);
+
+    // Promoting the same content again is a no-op.
+    let again = promote(&store, "model/b", &at(5)).unwrap();
+    assert!(again.up_to_date());
+    assert_eq!((again.added, again.removed), (0, 0));
+    // model/b's commits stay reachable through the promote commit.
+    delete_branch(&store, "model/b", false).unwrap();
+
+    // Rollback: promoting `main~1` restores c2's exact content and space, as a new commit with
+    // one parent (c2 is already in the history), so main still only moves forward.
+    let r = promote(&store, "main~1", &at(6)).unwrap();
+    assert!(!r.fast_forward);
+    assert_eq!((r.old, r.added, r.removed), (Some(p.new), 2, 2));
+    let (rc, c2c) = (
+        Commit::read(&store, r.new).unwrap(),
+        Commit::read(&store, c2).unwrap(),
+    );
+    assert_eq!(rc.parents, vec![p.new]);
+    assert_eq!(rc.message, "promote main~1 (b -> 2-d vectors)");
+    assert_eq!((&rc.manifest, &rc.shards), (&c2c.manifest, &c2c.shards));
+    assert_eq!(rc.space, c2c.space);
+    let d = stemmatic_core::diff(&store, c2, r.new, 0).unwrap();
+    assert_eq!((d.added, d.removed, d.reembedded), (0, 0, 0));
+    let ids: Vec<ObjectId> = log(&store, r.new).map(|c| c.unwrap().0).collect();
+    assert_eq!(ids, vec![r.new, p.new, c2, c1], "history kept");
+}
+
+/// `add` without a model or normalization reuses the branch tip's; an orphan has neither.
+#[test]
+fn add_defaults_to_the_branchs_space() {
+    let (_dir, store) = tmp_store();
+    checkout_orphan(&store, "model/b", false).unwrap();
+    let with_rev = AddOptions {
+        model: Some(Model {
+            name: "b".into(),
+            revision: Some("r1".into()),
+        }),
+        normalized: Some(true),
+        ..AddOptions::default()
+    };
+    add_one(&store, "a", &with_rev);
+    commit(&store, &CommitOptions::default()).unwrap();
+
+    let r = add(
+        &store,
+        &["c"],
+        vec![0.0, 1.0].into(),
+        2,
+        &AddOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(r.model, with_rev.model);
+    let id = commit(&store, &CommitOptions::default()).unwrap();
+    let space = Commit::read(&store, id).unwrap().space.space;
+    assert_eq!((space.model, space.normalized), (with_rev.model, true));
+
+    // An explicit other value is still refused, naming only the branch's differing field.
+    let refused = |opts: AddOptions| {
+        add(&store, &["d"], vec![0.0, 1.0].into(), 2, &opts)
+            .unwrap_err()
+            .to_string()
+    };
+    let other_model = AddOptions {
+        model: Some(Model {
+            name: "b".into(),
+            revision: None,
+        }),
+        ..AddOptions::default()
+    };
+    assert_eq!(
+        refused(other_model),
+        "embedding space mismatch: branch model/b is model b@r1"
+    );
+    let not_normalized = AddOptions {
+        normalized: Some(false),
+        ..AddOptions::default()
+    };
+    assert_eq!(
+        refused(not_normalized),
+        "embedding space mismatch: branch model/b is normalized"
+    );
+
+    // An orphan branch has no default: no model, not normalized.
+    checkout_orphan(&store, "fresh", false).unwrap();
+    add_one(&store, "d", &AddOptions::default());
+    let staged = stemmatic_core::Index::load(&store).unwrap().space.unwrap();
+    assert_eq!((staged.model, staged.normalized), (None, false));
+}
+
+/// `commit` words a space mismatch like `add`: the branch's side, differing fields only.
+#[test]
+fn commit_names_the_branchs_space_on_mismatch() {
+    let (_dir, store) = tmp_store();
+    let c1 = commit_one(&store, "a", 1);
+    checkout_orphan(&store, "fresh", false).unwrap();
+    let normalized = AddOptions {
+        normalized: Some(true),
+        ..AddOptions::default()
+    };
+    add_one(&store, "b", &normalized);
+    store.write_ref("fresh", c1).unwrap(); // the branch moved after the add
+    let err = commit(&store, &CommitOptions::default()).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "embedding space mismatch: branch fresh is not normalized"
+    );
+}
+
+/// `rollback` is promote along the branch's own first-parent history only.
+#[test]
+fn rollback_goes_back_along_the_first_parent_history_only() {
+    let (_dir, store) = tmp_store();
+    let c1 = commit_one(&store, "a", 1);
+    let c2 = commit_one(&store, "b", 2);
+    checkout_orphan(&store, "model/b", false).unwrap();
+    let b1 = commit_model_b(&store, &["x"], 3);
+    checkout(&store, "main", false, false).unwrap();
+    let p = promote(&store, "model/b", &at(4)).unwrap().new;
+
+    // A candidate (reachable only as the promote's second parent) is refused.
+    for rev in ["model/b", &b1.to_hex()] {
+        let err = rollback(&store, rev, &at(5)).unwrap_err();
+        assert!(matches!(err, Error::NotInHistory { .. }), "{err:?}");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "{rev} is not in main's first-parent history (promote switches to any revision)"
+            )
+        );
+    }
+
+    let r = rollback(&store, "HEAD~1", &at(5)).unwrap();
+    assert!(!r.fast_forward);
+    assert_eq!((r.old, r.added, r.removed), (Some(p), 2, 1));
+    let rc = Commit::read(&store, r.new).unwrap();
+    assert_eq!(rc.parents, vec![p]);
+    assert_eq!(rc.message, "rollback HEAD~1 (b -> 2-d vectors)");
+    assert_eq!(rc.manifest, Commit::read(&store, c2).unwrap().manifest);
+
+    // Already holding c2's vectors: a no-op. Further back is fine.
+    assert!(rollback(&store, &c2.to_hex(), &at(6)).unwrap().up_to_date());
+    let r = rollback(&store, &c1.to_hex(), &at(6)).unwrap();
+    assert_eq!((r.added, r.removed), (0, 1));
+
+    // Unborn: no history to go back along.
+    checkout_orphan(&store, "fresh", false).unwrap();
+    let err = rollback(&store, "main", &at(7)).unwrap_err();
+    assert!(matches!(err, Error::NotInHistory { .. }), "{err:?}");
+}
+
+/// Promoting a candidate added without lineage names the hash kinds main loses.
+#[test]
+fn promote_reports_lost_hash_kinds() {
+    let (_dir, store) = tmp_store();
+    let lineage = vec![Lineage {
+        text: Some("A".into()),
+        source_hash: Some([7; 32]),
+        ..Lineage::default()
+    }];
+    add_with_lineage(
+        &store,
+        &["a"],
+        vec![1.0, 0.0].into(),
+        2,
+        lineage,
+        &AddOptions::default(),
+    )
+    .unwrap();
+    commit(&store, &CommitOptions::default()).unwrap();
+    checkout_orphan(&store, "model/b", false).unwrap();
+    commit_model_b(&store, &["a"], 2);
+    checkout(&store, "main", false, false).unwrap();
+
+    let p = promote(&store, "model/b", &at(3)).unwrap();
+    assert_eq!(p.lost_hashes, [HashKind::Text, HashKind::Source]);
+    // Back to main~1: model/b recorded nothing, so nothing is lost.
+    let r = promote(&store, "main~1", &at(4)).unwrap();
+    assert!(r.lost_hashes.is_empty());
+}
+
+#[test]
+fn promote_fast_forwards_same_lineage_and_unborn_branches() {
+    let (_dir, store) = tmp_store();
+    let c1 = commit_one(&store, "a", 1);
+    checkout(&store, "side", true, false).unwrap();
+    let c2 = commit_one(&store, "b", 2);
+    checkout(&store, "main", false, false).unwrap();
+    let p = promote(&store, "side", &at(3)).unwrap();
+    assert!(p.fast_forward);
+    assert_eq!((p.old, p.new), (Some(c1), c2));
+    assert_eq!((p.added, p.removed), (1, 0));
+
+    checkout_orphan(&store, "fresh", false).unwrap();
+    let p = promote(&store, "main", &at(4)).unwrap();
+    assert!(p.fast_forward);
+    assert_eq!((p.added, p.removed), (2, 0), "unborn: every id is new");
+    assert_eq!((p.old, store.read_ref("fresh").unwrap()), (None, Some(c2)));
+}
+
+#[test]
+fn promote_refuses_staged_changes_and_detached_head() {
+    let (_dir, store) = tmp_store();
+    let c1 = commit_one(&store, "a", 1);
+    checkout_orphan(&store, "model/b", false).unwrap();
+    commit_model_b(&store, &["x"], 2);
+    checkout(&store, "main", false, false).unwrap();
+
+    add_one(&store, "z", &AddOptions::default());
+    let err = promote(&store, "model/b", &at(3)).unwrap_err();
+    assert!(matches!(err, Error::IndexNotEmpty), "{err:?}");
+    checkout(&store, &c1.to_hex(), false, true).unwrap();
+    let err = promote(&store, "model/b", &at(3)).unwrap_err();
+    assert!(matches!(err, Error::DetachedHead), "{err:?}");
+    assert_eq!(store.read_ref("main").unwrap(), Some(c1));
+}
+
+#[test]
+fn branch_list_relates_branches_to_the_current_one() {
+    let (_dir, store) = tmp_store();
+    let c1 = commit_one(&store, "a", 1);
+    create_branch(&store, "keep", "HEAD").unwrap();
+    checkout_orphan(&store, "model/b", false).unwrap();
+    let b1 = commit_model_b(&store, &["x"], 2);
+    checkout_orphan(&store, "other", false).unwrap();
+    commit_model_b(&store, &["y"], 3);
+    checkout(&store, "main", false, false).unwrap();
+    let c2 = commit_one(&store, "b", 4);
+    let p = promote(&store, "model/b", &at(5)).unwrap().new;
+    store.add_remote("origin", "unused").unwrap();
+    store.write_remote_ref("origin", "main", c2).unwrap();
+    store.write_remote_ref("origin", "keep", c2).unwrap();
+
+    let list = branch_list(&store).unwrap();
+    let row = |name: &str| list.iter().find(|b| b.name == name).unwrap();
+    let names: Vec<&str> = list.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(names, ["keep", "main", "model/b", "other"]);
+
+    let main = row("main");
+    assert!(main.current && main.relation.is_none());
+    assert_eq!(main.tip.as_ref().unwrap().0, p);
+    // origin/main is at c2: main has the promote commit and model/b's commit on top.
+    let up = &main.upstreams[0];
+    assert_eq!((up.remote.as_str(), up.ahead, up.behind), ("origin", 2, 0));
+
+    assert_eq!(row("model/b").relation, Some(Relation::Promoted));
+    assert_eq!(row("model/b").tip.as_ref().unwrap().0, b1);
+    assert_eq!(row("keep").relation, Some(Relation::Contained));
+    assert_eq!(row("keep").tip.as_ref().unwrap().0, c1);
+    let up = &row("keep").upstreams[0];
+    assert_eq!((up.ahead, up.behind), (0, 1));
+    assert_eq!(row("other").relation, None);
+    assert!(row("other").upstreams.is_empty());
+
+    // An unborn current branch comes first, and nothing relates to it.
+    checkout_orphan(&store, "next", false).unwrap();
+    let list = branch_list(&store).unwrap();
+    assert_eq!((list[0].name.as_str(), list[0].current), ("next", true));
+    assert!(list[0].tip.is_none());
+    assert!(list.iter().all(|b| b.relation.is_none()));
+}
+
+#[test]
+fn branch_per_model() {
+    let (_dir, store) = tmp_store();
+    commit_one(&store, "a", 1);
+    checkout(&store, "model/other", true, false).unwrap();
+    let other = AddOptions {
+        model: Some(Model {
+            name: "other".into(),
+            revision: None,
+        }),
+        snapshot: true,
+        ..AddOptions::default()
+    };
+    // `-b` inherits main's space from its tip, so a different model is refused...
+    let values: ScalarBuffer<f32> = vec![1.0, 0.0].into();
+    let err = add(&store, &["a"], values, 2, &other).unwrap_err();
+    assert!(matches!(err, Error::SpaceMismatch(_)), "{err:?}");
+
+    // ...while an orphan branch starts unborn and takes any space.
+    let co = checkout_orphan(&store, "model/fresh", false).unwrap();
+    assert_eq!(co.commit, None);
+    add_one(&store, "a", &other);
+    let id = commit(&store, &CommitOptions::default()).unwrap();
+    assert!(
+        stemmatic_core::Commit::read(&store, id)
+            .unwrap()
+            .parents
+            .is_empty()
+    );
+    assert_eq!(branches(&store).unwrap().len(), 3);
+    assert!(matches!(
+        checkout_orphan(&store, "main", false),
+        Err(Error::BranchExists(_))
+    ));
+}

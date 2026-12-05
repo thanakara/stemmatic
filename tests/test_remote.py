@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import qvr
+import stemmatic
 
 
 def embeddings(n: int, dims: int = 16, seed: int = 0) -> np.ndarray:
@@ -17,9 +17,9 @@ def ids(n: int, start: int = 0) -> list[str]:
 
 
 @pytest.fixture
-def pair(tmp_path: Path) -> tuple[qvr.Repo, qvr.Repo]:
+def pair(tmp_path: Path) -> tuple[stemmatic.Repo, stemmatic.Repo]:
     url = str(tmp_path / "origin")
-    a, b = qvr.Repo.init(tmp_path / "a"), qvr.Repo.init(tmp_path / "b")
+    a, b = stemmatic.Repo.init(tmp_path / "a"), stemmatic.Repo.init(tmp_path / "b")
     for repo in (a, b):
         repo.remote_add("origin", url)
     return a, b
@@ -41,7 +41,7 @@ class Recorder:
         self.finished += 1
 
 
-def test_push_then_pull_round_trips(pair: tuple[qvr.Repo, qvr.Repo]) -> None:
+def test_push_then_pull_round_trips(pair: tuple[stemmatic.Repo, stemmatic.Repo]) -> None:
     a, b = pair
     a.add(ids(100), embeddings(100))
     tip = a.commit("first")
@@ -64,10 +64,10 @@ def test_push_then_pull_round_trips(pair: tuple[qvr.Repo, qvr.Repo]) -> None:
     assert [c.id for c in b.log()] == [c.id for c in a.log()]
 
     assert b.pull(progress=False).up_to_date
-    assert b.fetch(progress=False) == qvr.FetchResult(updated=[], objects=0, bytes=0)
+    assert b.fetch(progress=False) == stemmatic.FetchResult(updated=[], objects=0, bytes=0)
 
 
-def test_progress_callbacks_see_every_byte(pair: tuple[qvr.Repo, qvr.Repo]) -> None:
+def test_progress_callbacks_see_every_byte(pair: tuple[stemmatic.Repo, stemmatic.Repo]) -> None:
     a, _ = pair
     a.add(ids(200), embeddings(200))
     a.commit("first")
@@ -78,7 +78,7 @@ def test_progress_callbacks_see_every_byte(pair: tuple[qvr.Repo, qvr.Repo]) -> N
     assert rec.finished == 1
 
 
-def test_non_fast_forward_and_diverged(pair: tuple[qvr.Repo, qvr.Repo]) -> None:
+def test_non_fast_forward_and_diverged(pair: tuple[stemmatic.Repo, stemmatic.Repo]) -> None:
     a, b = pair
     a.add(ids(10), embeddings(10))
     a.commit("first")
@@ -91,19 +91,19 @@ def test_non_fast_forward_and_diverged(pair: tuple[qvr.Repo, qvr.Repo]) -> None:
     a.add(ids(5, start=200), embeddings(5, seed=2))
     ours = a.commit("a")
 
-    with pytest.raises(qvr.NonFastForwardError, match="fetch first"):
+    with pytest.raises(stemmatic.NonFastForwardError, match="fetch first"):
         a.push(progress=False)
-    assert issubclass(qvr.NonFastForwardError, qvr.RemoteError)
+    assert issubclass(stemmatic.NonFastForwardError, stemmatic.RemoteError)
     assert a.push(force=True, progress=False).new == ours
 
-    with pytest.raises(qvr.RemoteError, match="diverged"):
+    with pytest.raises(stemmatic.RemoteError, match="diverged"):
         b.pull(progress=False)
-    with pytest.raises(qvr.RemoteError, match="unknown remote"):
+    with pytest.raises(stemmatic.RemoteError, match="unknown remote"):
         a.push("nope", progress=False)
 
 
 def test_promote_another_model_then_push_pull_and_delete(
-    pair: tuple[qvr.Repo, qvr.Repo],
+    pair: tuple[stemmatic.Repo, stemmatic.Repo],
 ) -> None:
     a, b = pair
     a.add(ids(50), embeddings(50, dims=8), model="small", normalized=False)
@@ -138,11 +138,13 @@ def test_promote_another_model_then_push_pull_and_delete(
     assert b.fetch(progress=False).gone == [("model/large", large)]
     assert b.resolve("origin/model/large") == large
     pruned = b.fetch(prune=True, progress=False)
-    assert pruned == qvr.FetchResult(updated=[], objects=0, bytes=0, gone=[("model/large", large)])
-    with pytest.raises(qvr.RevisionError):
+    assert pruned == stemmatic.FetchResult(
+        updated=[], objects=0, bytes=0, gone=[("model/large", large)]
+    )
+    with pytest.raises(stemmatic.RevisionError):
         b.resolve("origin/model/large")
     assert b.fetch(prune=True, progress=False).gone == []
-    with pytest.raises(qvr.RevisionError):
+    with pytest.raises(stemmatic.RevisionError):
         a.resolve("origin/model/large")
-    with pytest.raises(qvr.RemoteError, match="no branch"):
+    with pytest.raises(stemmatic.RemoteError, match="no branch"):
         a.push_delete("model/large")

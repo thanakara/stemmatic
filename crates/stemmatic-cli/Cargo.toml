@@ -1,0 +1,33 @@
+[package]
+name = "stemmatic-cli"
+description = "stemmatic: version control for embeddings (command-line interface)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "stemmatic_cli"
+
+[[bin]]
+name = "stem"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+indicatif = "0.18"
+mimalloc = "0.1.52"
+stemmatic-core = { path = "../stemmatic-core" }
+stemmatic-hf = { path = "../stemmatic-hf" }
+serde_json = "1.0.154"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "ansi", "env-filter"] }
+
+[dev-dependencies]
+arrow-array = "60.2.0"
+arrow-ipc = "60.2.0"
+arrow-schema = "60.2.0"
+assert_cmd = "2.2.2"
+tempfile = "3.27.0"

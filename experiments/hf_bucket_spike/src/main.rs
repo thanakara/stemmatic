@@ -1,6 +1,6 @@
-//! R1 spike: probe the hf-hub 1.0 bucket API for qvr's remote (M2 plan).
+//! R1 spike: probe the hf-hub 1.0 bucket API for stemmatic's remote (M2 plan).
 //! Usage: cargo run --release -- <owner>/<bucket>
-//! Everything goes under qvr-spike/<unix-ts>/ and is deleted at the end.
+//! Everything goes under stemmatic-spike/<unix-ts>/ and is deleted at the end.
 
 use std::sync::Mutex;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -129,8 +129,8 @@ fn main() {
     let (owner, name) = id.split_once('/').expect("<owner>/<bucket>");
     let rt = tokio::runtime::Runtime::new().unwrap();
     let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
-    let prefix = format!("qvr-spike/{ts}");
-    let dir = std::env::temp_dir().join(format!("qvr-spike-{ts}"));
+    let prefix = format!("stemmatic-spike/{ts}");
+    let dir = std::env::temp_dir().join(format!("stemmatic-spike-{ts}"));
     std::fs::create_dir_all(&dir).unwrap();
     rt.block_on(async {
         let t = Instant::now();

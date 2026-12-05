@@ -283,7 +283,7 @@ wheels = [
 ]
 
 [[package]]
-name = "qvr"
+name = "stemmatic"
 version = "0.0.0"
 source = { editable = "." }
 dependencies = [

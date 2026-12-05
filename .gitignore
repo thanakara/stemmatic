@@ -12,7 +12,7 @@ dist/
 
 # Benchmark data and scratch repos
 /bench-data/
-.qvr/
+.stem/
 
 # Local notes and diagrams
 /assets.local/

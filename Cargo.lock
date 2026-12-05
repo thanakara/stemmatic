@@ -2179,95 +2179,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "qvr-bench"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "arrow-array",
- "arrow-buffer",
- "arrow-ipc",
- "arrow-schema",
- "blake3",
- "clap",
- "fs4",
- "memmap2",
- "mimalloc",
- "qvr-core",
- "qvr-hf",
- "serde",
- "serde_json",
- "tracing",
- "tracing-subscriber",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "qvr-cli"
-version = "0.0.0"
-dependencies = [
- "arrow-array",
- "arrow-ipc",
- "arrow-schema",
- "assert_cmd",
- "clap",
- "indicatif",
- "mimalloc",
- "qvr-core",
- "qvr-hf",
- "serde_json",
- "tempfile",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "qvr-core"
-version = "0.0.0"
-dependencies = [
- "arrow-array",
- "arrow-buffer",
- "arrow-ipc",
- "arrow-schema",
- "arrow-select",
- "blake3",
- "bytes",
- "memmap2",
- "parquet",
- "rayon",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "toml",
- "tracing",
-]
-
-[[package]]
-name = "qvr-hf"
-version = "0.0.0"
-dependencies = [
- "arrow-buffer",
- "futures",
- "hf-hub",
- "qvr-core",
- "tempfile",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "qvr-py"
-version = "0.0.0"
-dependencies = [
- "arrow-buffer",
- "mimalloc",
- "numpy",
- "pyo3",
- "qvr-cli",
- "qvr-core",
- "qvr-hf",
-]
-
-[[package]]
 name = "r-efi"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2823,6 +2734,95 @@ checksum = "2a3fe7c28c6512e766b0874335db33c94ad7b8f9054228ae1c2abd47ce7d335e"
 dependencies = [
  "approx",
  "num-traits",
+]
+
+[[package]]
+name = "stemmatic-bench"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "arrow-array",
+ "arrow-buffer",
+ "arrow-ipc",
+ "arrow-schema",
+ "blake3",
+ "clap",
+ "fs4",
+ "memmap2",
+ "mimalloc",
+ "serde",
+ "serde_json",
+ "stemmatic-core",
+ "stemmatic-hf",
+ "tracing",
+ "tracing-subscriber",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "stemmatic-cli"
+version = "0.0.0"
+dependencies = [
+ "arrow-array",
+ "arrow-ipc",
+ "arrow-schema",
+ "assert_cmd",
+ "clap",
+ "indicatif",
+ "mimalloc",
+ "serde_json",
+ "stemmatic-core",
+ "stemmatic-hf",
+ "tempfile",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "stemmatic-core"
+version = "0.0.0"
+dependencies = [
+ "arrow-array",
+ "arrow-buffer",
+ "arrow-ipc",
+ "arrow-schema",
+ "arrow-select",
+ "blake3",
+ "bytes",
+ "memmap2",
+ "parquet",
+ "rayon",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "toml",
+ "tracing",
+]
+
+[[package]]
+name = "stemmatic-hf"
+version = "0.0.0"
+dependencies = [
+ "arrow-buffer",
+ "futures",
+ "hf-hub",
+ "stemmatic-core",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "stemmatic-py"
+version = "0.0.0"
+dependencies = [
+ "arrow-buffer",
+ "mimalloc",
+ "numpy",
+ "pyo3",
+ "stemmatic-cli",
+ "stemmatic-core",
+ "stemmatic-hf",
 ]
 
 [[package]]

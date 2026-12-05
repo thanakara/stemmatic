@@ -1,11 +1,11 @@
-# qvr
+# stemmatic
 
 Version control for embeddings: a fast, minimal, DVC-style CLI (Rust core, Python bindings) that
 versions embedding sets locally and on [Hugging Face Storage Buckets](https://huggingface.co/docs/hub/storage-buckets),
 for any model.
 
 > **Status: pre-alpha.** The local store, branches (`promote`, rollback) and remotes (local directories and
-> Hugging Face buckets: `push` / `fetch` / `pull`) work end to end, in the `qvr` CLI and `import qvr`. The
+> Hugging Face buckets: `push` / `fetch` / `pull`) work end to end, in the `stem` CLI and `import stemmatic`. The
 > on-disk format (v1) is pinned by golden fixtures.
 
 ## What it's for
@@ -17,26 +17,26 @@ for any model.
 - **Model migration**: one branch per embedding model; promote one to `main` when you decide, roll back with
   `rollback HEAD~1`.
 
-qvr never runs models, chunks text or judges which model is better: you embed and evaluate however you like.
+stemmatic never runs models, chunks text or judges which model is better: you embed and evaluate however you like.
 Hand it the arrays, or a `.npy` / `.safetensors` file (+ ids), or a `.parquet` / `.arrow` table with `id`,
 `vector` and optional `text` / `text_hash` / `source_hash` lineage columns. The vectors can come from any
 modality: text, images, audio.
 
 ```sh
-qvr init
-qvr add emb.npy --model BAAI/bge-m3 --normalized   # ids from emb.ids.txt
-qvr commit -m "first embeddings"
-qvr log --oneline
-qvr export HEAD~1 -o before.npy
+stem init
+stem add emb.npy --model BAAI/bge-m3 --normalized   # ids from emb.ids.txt
+stem commit -m "first embeddings"
+stem log --oneline
+stem export HEAD~1 -o before.npy
 
-qvr remote add origin hf://buckets/<user>/<bucket>   # or a local directory
-qvr push                                             # fetch / pull later, fast-forward only
+stem remote add origin hf://buckets/<user>/<bucket>   # or a local directory
+stem push                                             # fetch / pull later, fast-forward only
 ```
 
 ```python
-import qvr
+import stemmatic
 
-repo = qvr.Repo.open(".")
+repo = stemmatic.Repo.open(".")
 repo.add(ids, vectors, model="BAAI/bge-m3", texts=chunks)  # numpy in, no copy
 repo.commit("re-embed changed docs")
 ids, x = repo.vectors("HEAD~1")
@@ -57,12 +57,12 @@ make bench    # raw-disk / numpy baselines (writes ~40 GB transiently to bench-d
 ## Layout
 
 ```
-crates/qvr-core/    format, store, ingest, commit, diff, read path, remote trait + local remote
-crates/qvr-hf/      the Hugging Face bucket remote (the only network code)
-crates/qvr-cli/     the `qvr` command
-crates/qvr-py/      Python bindings (`qvr._qvr`); typed API in python/qvr/
-crates/qvr-bench/   throughput benchmarks on synthetic SOTA-shaped embeddings
-python/qvr/         the Python package
+crates/stemmatic-core/    format, store, ingest, commit, diff, read path, remote trait + local remote
+crates/stemmatic-hf/      the Hugging Face bucket remote (the only network code)
+crates/stemmatic-cli/     the `stem` command
+crates/stemmatic-py/      Python bindings (`stemmatic._stemmatic`); typed API in python/stemmatic/
+crates/stemmatic-bench/   throughput benchmarks on synthetic SOTA-shaped embeddings
+python/stemmatic/         the Python package
 tests/              Python tests (Rust tests live in each crate)
 experiments/        one-off measurements and proving runs on real embeddings
 tools/              dev tooling
