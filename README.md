@@ -57,11 +57,14 @@ make bench    # raw-disk / numpy baselines (writes ~40 GB transiently to bench-d
 ## Layout
 
 ```
-crates/qvr-core/    format, store, ingest, commit, read path
+crates/qvr-core/    format, store, ingest, commit, diff, read path, remote trait + local remote
+crates/qvr-hf/      the Hugging Face bucket remote (the only network code)
 crates/qvr-cli/     the `qvr` command
 crates/qvr-py/      Python bindings (`qvr._qvr`); typed API in python/qvr/
 crates/qvr-bench/   throughput benchmarks on synthetic SOTA-shaped embeddings
-experiments/        one-off measurements (e.g. Xet bucket wire cost)
+python/qvr/         the Python package
+tests/              Python tests (Rust tests live in each crate)
+experiments/        one-off measurements and proving runs on real embeddings
 tools/              dev tooling
 ```
 
