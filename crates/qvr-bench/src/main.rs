@@ -2,6 +2,7 @@
 
 mod add;
 mod cli;
+mod commit;
 mod data;
 mod diff;
 mod ingest;
@@ -36,6 +37,8 @@ enum Command {
     Remote(RemoteArgs),
     /// `diff` of two commits: self, a 1% re-embed and cross-model.
     Diff(DiffArgs),
+    /// `commit` by change shape: full, 1% / 0.1% spread out, 1% as documents, 1% contiguous.
+    Commit(CommitArgs),
     /// The `qvr` binary end to end: time and peak memory per command, storage of 5 versions.
     Cli(CliArgs),
     /// Ingest from a cold input (evicted from the page cache): plain copies vs qvr shards,
@@ -100,6 +103,21 @@ struct DiffArgs {
     other_dims: usize,
     #[arg(long, default_value_t = 1_000_000)]
     rows: usize,
+    #[arg(long, default_value = "bench-data")]
+    dir: PathBuf,
+    #[arg(long, default_value_t = 42)]
+    seed: u64,
+}
+
+#[derive(clap::Args)]
+struct CommitArgs {
+    #[arg(long, default_value_t = 1024)]
+    dims: usize,
+    #[arg(long, default_value_t = 1_000_000)]
+    rows: usize,
+    /// Commits per case; the median and minimum are reported.
+    #[arg(long, default_value_t = 3)]
+    repeats: usize,
     #[arg(long, default_value = "bench-data")]
     dir: PathBuf,
     #[arg(long, default_value_t = 42)]
@@ -204,6 +222,7 @@ fn main() -> Result<()> {
         Command::Add(args) => run_add(&args),
         Command::Remote(args) => run_remote(&args),
         Command::Diff(args) => run_diff(&args),
+        Command::Commit(args) => run_commit(&args),
         Command::Cli(args) => run_cli(&args),
         Command::Ingest(args) => run_ingest(&args),
         Command::Evict { paths } => {
@@ -285,6 +304,20 @@ fn run_diff(args: &DiffArgs) -> Result<()> {
         .dir
         .join("results")
         .join(format!("diff-{created_unix}.json"));
+    fs::create_dir_all(out.parent().unwrap())?;
+    fs::write(&out, serde_json::to_string_pretty(&r)?)?;
+    println!("results: {}", out.display());
+    Ok(())
+}
+
+fn run_commit(args: &CommitArgs) -> Result<()> {
+    fs::create_dir_all(&args.dir)?;
+    let r = commit::run(&args.dir, args.seed, args.dims, args.rows, args.repeats)?;
+    let created_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let out = args
+        .dir
+        .join("results")
+        .join(format!("commit-{created_unix}.json"));
     fs::create_dir_all(out.parent().unwrap())?;
     fs::write(&out, serde_json::to_string_pretty(&r)?)?;
     println!("results: {}", out.display());
