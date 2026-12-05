@@ -1,16 +1,17 @@
 //! A commit opened for reading vectors by record, without copying them (used by `diff`).
 //!
-//! A [`CommitView`] memory-maps the commit's shards once and resolves every record to its row
-//! (checking the stored id, as the read path does).
+//! A [`CommitView`] decodes the commit's segments (all, or all but some), memory-maps the shards
+//! their records reference once, and resolves every record to its row (checking the stored id,
+//! as the read path does).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rayon::prelude::*;
 
 use crate::commit::Commit;
 use crate::error::{Error, Result};
 use crate::id::ObjectId;
-use crate::manifest::Record;
+use crate::manifest::{self, ManifestEntry, Record};
 use crate::object::ObjectKind;
 use crate::shard::Shard;
 use crate::store::Store;
@@ -27,20 +28,55 @@ pub struct CommitView {
 
 impl CommitView {
     pub fn open(store: &Store, id: ObjectId) -> Result<Self> {
-        let commit = Commit::read(store, id)?;
+        Self::without(store, Commit::read(store, id)?, &HashSet::new())
+    }
+
+    /// The view of `commit` without the segments in `skip`: those are neither decoded nor
+    /// their shards mapped (unless a kept segment references them too).
+    pub fn without(store: &Store, commit: Commit, skip: &HashSet<ObjectId>) -> Result<Self> {
         let dims = commit.space.space.dims;
-        let records = commit.records(store)?;
-        let shards: Vec<Shard> = commit
-            .shards
-            .par_iter()
-            .map(|&s| Shard::open(store, s))
-            .collect::<Result<_>>()?;
-        let slot: HashMap<ObjectId, u32> = commit
-            .shards
+        let kept: Vec<ManifestEntry> = commit
+            .manifest
+            .iter()
+            .filter(|m| !skip.contains(&m.id))
+            .cloned()
+            .collect();
+        let records = manifest::read_manifest(store, &kept)?;
+
+        // The shards the records reference: the commit's list, unless segments were skipped.
+        // Neighbouring rows mostly share a shard: look up only a change of shard.
+        let ids: Vec<ObjectId> = if kept.len() == commit.manifest.len() {
+            commit.shards.clone()
+        } else {
+            let mut seen = HashSet::new();
+            let mut last = None;
+            for r in &records {
+                let shard = r.location.shard;
+                if last != Some(shard) {
+                    last = Some(shard);
+                    seen.insert(shard);
+                }
+            }
+            if let Some(&s) = seen
+                .iter()
+                .find(|s| commit.shards.binary_search(s).is_err())
+            {
+                return Err(Error::Corrupt {
+                    path: store.object_path(s, ObjectKind::Arrow),
+                    message: "shard missing from the commit's shard list".into(),
+                });
+            }
+            seen.into_iter().collect()
+        };
+        let slot: HashMap<ObjectId, u32> = ids
             .iter()
             .enumerate()
             .map(|(i, &s)| (s, i as u32))
             .collect();
+        let shards: Vec<Shard> = ids
+            .par_iter()
+            .map(|&s| Shard::open(store, s))
+            .collect::<Result<_>>()?;
         let rows = records
             .par_iter()
             .map(|r| {

@@ -2,8 +2,8 @@ use std::collections::HashSet;
 
 use arrow_buffer::ScalarBuffer;
 use qvr_core::{
-    AddOptions, Commit, CommitOptions, CommitView, Model, ObjectId, Store, add, checkout_orphan,
-    commit, diff, rm,
+    AddOptions, Commit, CommitOptions, CommitView, Model, ObjectId, ObjectKind, Store, add,
+    checkout_orphan, commit, diff, manifest, rm,
 };
 
 /// Deterministic pseudo-random floats in [-1, 1).
@@ -202,6 +202,78 @@ fn relabel_across_spaces_compares_bytes() {
         (r.added, r.removed, r.reembedded, r.unchanged),
         (0, 0, 1, n - 1)
     );
+}
+
+/// Segments both commits share are not decoded, nor are the shards only they reference mapped:
+/// with those files deleted, diff still counts their rows as unchanged.
+#[test]
+fn shared_segments_are_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::init(dir.path()).unwrap();
+    let (n, d) = (200_000, 2);
+    let opts = AddOptions {
+        rows_per_shard: Some(10_000),
+        ..opts("model-a")
+    };
+    let ids: Vec<String> = (0..n).map(|i| format!("doc-{i:06}")).collect();
+    add(&store, &ids, ScalarBuffer::from(unit(1, n, d)), d, &opts).unwrap();
+    let a = commit_now(&store, "a");
+    // A clustered change: the first 100 ids, re-embedded.
+    add(
+        &store,
+        &ids[..100],
+        ScalarBuffer::from(unit(9, 100, d)),
+        d,
+        &opts,
+    )
+    .unwrap();
+    let b = commit_now(&store, "b");
+
+    let (ca, cb) = (
+        Commit::read(&store, a).unwrap(),
+        Commit::read(&store, b).unwrap(),
+    );
+    let shared: HashSet<ObjectId> = ca
+        .manifest
+        .iter()
+        .map(|m| m.id)
+        .filter(|id| cb.manifest.iter().any(|m| m.id == *id))
+        .collect();
+    assert!(
+        !shared.is_empty() && shared.len() < ca.manifest.len(),
+        "{} of {} segments shared",
+        shared.len(),
+        ca.manifest.len()
+    );
+    let differing: HashSet<ObjectId> = ca
+        .manifest
+        .iter()
+        .chain(&cb.manifest)
+        .filter(|m| !shared.contains(&m.id))
+        .flat_map(|m| manifest::segment_shards(&store, m.id).unwrap())
+        .collect();
+    let unread: HashSet<ObjectId> = ca
+        .shards
+        .iter()
+        .chain(&cb.shards)
+        .copied()
+        .filter(|s| !differing.contains(s))
+        .chain(shared.iter().copied())
+        .collect();
+    assert!(
+        unread.len() > shared.len(),
+        "some shards only shared segments reference"
+    );
+    for id in unread {
+        std::fs::remove_file(store.object_path(id, ObjectKind::Arrow)).unwrap();
+    }
+
+    let r = diff(&store, a, b, 10).unwrap();
+    assert_eq!(
+        (r.added, r.removed, r.reembedded, r.unchanged),
+        (0, 0, 100, n - 100)
+    );
+    assert_eq!(r.drift.unwrap().count, 100);
 }
 
 /// Across models (another width) there is no drift, and every common id counts as re-embedded

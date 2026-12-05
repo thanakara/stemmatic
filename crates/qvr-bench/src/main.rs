@@ -38,7 +38,7 @@ enum Command {
     Add(AddArgs),
     /// Push / pull throughput against a real HF bucket (network; run in release).
     Remote(RemoteArgs),
-    /// `diff` of two commits: self, a 1% re-embed and cross-model.
+    /// `diff` of two commits: self, 1% re-embed (spread out, contiguous) and cross-model.
     Diff(DiffArgs),
     /// `commit` by change shape: full, 1% / 0.1% spread out, 1% as documents, 1% contiguous.
     Commit(CommitArgs),

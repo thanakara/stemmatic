@@ -1,19 +1,24 @@
 //! Diff of two commits: what changed, not whether it got better (qvr doesn't evaluate).
 //!
-//! Both record lists are sorted by `chunk_id`, so one merge-join gives the added (B only),
-//! removed (A only) and common ids. A common id at the same location is unchanged without
-//! reading anything; otherwise its vector bytes are compared, and it counts as re-embedded only
-//! if they differ (the rule `show --history` uses), across spaces too: a model relabel with the
-//! same vectors is no change. Vectors of different widths can't match, so they aren't read.
-//! Vectors are read in place from the mapped shards ([`CommitView`]), so memory stays at about
-//! the two record lists.
+//! A segment both manifests list holds the same records in both commits, and no other segment
+//! of either commit holds ids in its key range: its rows are unchanged, and it isn't decoded.
+//! The rest of both record lists is sorted by `chunk_id`, so one merge-join gives the added
+//! (B only), removed (A only) and common ids. A common id at the same location is unchanged
+//! without reading anything; otherwise its vector bytes are compared, and it counts as
+//! re-embedded only if they differ (the rule `show --history` uses), across spaces too: a model
+//! relabel with the same vectors is no change. Vectors of different widths can't match, so they
+//! aren't read. Vectors are read in place from the mapped shards ([`CommitView`]), so memory
+//! stays at about the two decoded record lists.
 //!
 //! Cosine drift (`1 - cos`) is reported only when both commits share a space fingerprint:
 //! across models the vectors aren't comparable.
 
+use std::collections::HashSet;
+
 use rayon::prelude::*;
 use serde::Serialize;
 
+use crate::commit::Commit;
 use crate::error::Result;
 use crate::id::ObjectId;
 use crate::store::Store;
@@ -57,8 +62,33 @@ pub struct Moved {
 
 /// Compare commit `a` with commit `b`, listing at most `top` most-moved chunks.
 pub fn diff(store: &Store, a: ObjectId, b: ObjectId, top: usize) -> Result<DiffReport> {
-    let (va, vb) = tracing::debug_span!("open")
-        .in_scope(|| rayon::join(|| CommitView::open(store, a), || CommitView::open(store, b)));
+    let (ca, cb) = rayon::join(|| Commit::read(store, a), || Commit::read(store, b));
+    let (ca, cb) = (ca?, cb?);
+    let in_a: HashSet<ObjectId> = ca.manifest.iter().map(|m| m.id).collect();
+    let shared: HashSet<ObjectId> = cb
+        .manifest
+        .iter()
+        .map(|m| m.id)
+        .filter(|id| in_a.contains(id))
+        .collect();
+    let shared_rows: usize = cb
+        .manifest
+        .iter()
+        .filter(|m| shared.contains(&m.id))
+        .map(|m| m.count as usize)
+        .sum();
+    tracing::debug!(
+        segments = shared.len(),
+        rows = shared_rows,
+        "shared, not decoded"
+    );
+
+    let (va, vb) = tracing::debug_span!("open").in_scope(|| {
+        rayon::join(
+            || CommitView::without(store, ca, &shared),
+            || CommitView::without(store, cb, &shared),
+        )
+    });
     let (va, vb) = (va?, vb?);
     let _compare = tracing::debug_span!("compare").entered();
     let same_space = va.commit.space.fingerprint == vb.commit.space.fingerprint;
@@ -107,7 +137,7 @@ pub fn diff(store: &Store, a: ObjectId, b: ObjectId, top: usize) -> Result<DiffR
         vec![Some(0.0); moved.len()]
     };
     let reembedded = distances.iter().flatten().count();
-    let unchanged = same_location + distances.len() - reembedded;
+    let unchanged = shared_rows + same_location + distances.len() - reembedded;
 
     let drift = same_space.then(|| {
         let changed = moved

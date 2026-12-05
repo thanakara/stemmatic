@@ -1,5 +1,5 @@
-//! `diff` cost at scale: self-diff, a 1% re-embed, and a cross-model diff (every case opens
-//! both commits from scratch).
+//! `diff` cost at scale: self-diff, a 1% re-embed spread out and in one contiguous run, and a
+//! cross-model diff (every case opens both commits from scratch; median of 3).
 
 use std::path::Path;
 use std::time::Instant;
@@ -67,6 +67,11 @@ pub fn run(
     let fresh = data::vectors(seed ^ 0x1, picked.len(), dims);
     add(&store, &picked, fresh.into(), dims, &a_opts)?;
     let b = commit(&store, &none)?;
+    // Then 1% in one contiguous run: diff b..d decodes only the segments it touches.
+    let run = &ids[rows_n / 2..rows_n / 2 + rows_n / 100];
+    let fresh = data::vectors(seed ^ 0x3, run.len(), dims);
+    add(&store, run, fresh.into(), dims, &a_opts)?;
+    let d = commit(&store, &none)?;
     checkout_orphan(&store, "model/b", false)?;
     let c_opts = model("model-b");
     let c_vectors = data::vectors(seed ^ 0x2, rows_n, other_dims);
@@ -77,17 +82,25 @@ pub fn run(
     for (case, x, y, want) in [
         ("self", a, a, 0),
         ("1% re-embed", a, b, picked.len()),
+        ("1% contiguous", b, d, run.len()),
         ("cross-model", a, c, rows_n),
     ] {
-        let t = Instant::now();
-        let r = diff(&store, x, y, 10)?;
-        let seconds = t.elapsed().as_secs_f64();
-        ensure!(r.reembedded == want, "{case}: {} re-embedded", r.reembedded);
-        println!("{case:<12} {seconds:>6.2} s  re-embedded {}", r.reembedded);
+        // Median of 3.
+        let mut times = Vec::new();
+        let mut reembedded = 0;
+        for _ in 0..3 {
+            let t = Instant::now();
+            reembedded = diff(&store, x, y, 10)?.reembedded;
+            times.push(t.elapsed().as_secs_f64());
+        }
+        times.sort_by(f64::total_cmp);
+        let seconds = times[1];
+        ensure!(reembedded == want, "{case}: {reembedded} re-embedded");
+        println!("{case:<14} {seconds:>6.3} s  re-embedded {reembedded}");
         cases.push(DiffCase {
             case,
             seconds,
-            reembedded: r.reembedded,
+            reembedded,
         });
     }
     drop(store);
