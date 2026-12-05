@@ -64,7 +64,8 @@ pub struct ManifestEntry {
     pub count: u64,
 }
 
-fn is_boundary(chunk_id: &str) -> bool {
+/// Whether `chunk_id` may close a segment (the content-defined rule, before min/max).
+pub fn is_boundary(chunk_id: &str) -> bool {
     let h = blake3::hash(chunk_id.as_bytes());
     let b = h.as_bytes();
     u32::from_le_bytes([b[0], b[1], b[2], b[3]]).is_multiple_of(SEG_TARGET)
@@ -161,22 +162,31 @@ fn schema() -> Schema {
 
 /// Optional 32-byte hashes as variable-length binary: a null costs a 4-byte offset, where
 /// `FixedSizeBinary(32)` would store 32 zero bytes per row.
-fn hashes(records: &[Record], f: impl Fn(&Record) -> Option<[u8; 32]>) -> BinaryArray {
-    records.iter().map(|r| f(r).map(|h| h.to_vec())).collect()
+fn hashes<'a>(
+    records: impl Iterator<Item = &'a Record>,
+    f: impl Fn(&Record) -> Option<[u8; 32]>,
+) -> BinaryArray {
+    records.map(|r| f(r).map(|h| h.to_vec())).collect()
 }
 
 /// Write one segment (deterministic bytes: dictionary in first-appearance order).
 pub fn write_segment(store: &Store, records: &[Record]) -> Result<ManifestEntry> {
-    let first = records
-        .first()
+    write_segment_parts(store, &[records])
+}
+
+/// [`write_segment`] of the concatenation of `parts`, without copying them together.
+pub fn write_segment_parts(store: &Store, parts: &[&[Record]]) -> Result<ManifestEntry> {
+    let records = || parts.iter().flat_map(|p| p.iter());
+    let first = records()
+        .next()
         .ok_or_else(|| Error::InvalidInput("empty segment".into()))?
         .chunk_id
         .clone();
+    let count = parts.iter().map(|p| p.len()).sum::<usize>();
 
     let mut dict: HashMap<ObjectId, u32> = HashMap::new();
     let mut dict_values: Vec<[u8; 32]> = Vec::new();
-    let keys: UInt32Array = records
-        .iter()
+    let keys: UInt32Array = records()
         .map(|r| {
             *dict.entry(r.location.shard).or_insert_with(|| {
                 dict_values.push(*r.location.shard.as_bytes());
@@ -192,20 +202,14 @@ pub fn write_segment(store: &Store, records: &[Record]) -> Result<ManifestEntry>
         schema.clone(),
         vec![
             Arc::new(StringArray::from_iter_values(
-                records.iter().map(|r| r.chunk_id.as_str()),
+                records().map(|r| r.chunk_id.as_str()),
             )),
             Arc::new(shards),
+            Arc::new(records().map(|r| r.location.row).collect::<UInt32Array>()),
+            Arc::new(hashes(records(), |r| r.text_hash)),
+            Arc::new(hashes(records(), |r| r.source_hash)),
             Arc::new(
-                records
-                    .iter()
-                    .map(|r| r.location.row)
-                    .collect::<UInt32Array>(),
-            ),
-            Arc::new(hashes(records, |r| r.text_hash)),
-            Arc::new(hashes(records, |r| r.source_hash)),
-            Arc::new(
-                records
-                    .iter()
+                records()
                     .map(|r| r.text.as_deref())
                     .collect::<StringArray>(),
             ),
@@ -220,7 +224,7 @@ pub fn write_segment(store: &Store, records: &[Record]) -> Result<ManifestEntry>
     Ok(ManifestEntry {
         id,
         first,
-        count: records.len() as u64,
+        count: count as u64,
     })
 }
 

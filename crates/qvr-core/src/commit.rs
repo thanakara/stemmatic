@@ -17,7 +17,7 @@ use crate::error::{Error, IoContext, Result};
 use crate::id::ObjectId;
 use crate::index::{Index, Location, Space, Staged, space_mismatch};
 use crate::ingest::read_exact_at;
-use crate::manifest::{self, ManifestEntry, Record};
+use crate::manifest::{self, ManifestEntry, Record, SEG_MAX, SEG_MIN};
 use crate::object::ObjectKind;
 use crate::refs::Head;
 use crate::shard::Shard;
@@ -192,21 +192,49 @@ fn sorted_shards(records: &[Record]) -> Vec<ObjectId> {
     shards
 }
 
+/// A parent segment with the staged entries applied: its records, whether each may close a
+/// segment, and the shards its original records used.
+struct Part {
+    records: Vec<Record>,
+    boundary: Vec<bool>,
+    old_shards: HashSet<ObjectId>,
+}
+
+impl Part {
+    fn new(old: Vec<Record>, mine: Vec<Staged>) -> Self {
+        let mut old_shards = HashSet::new();
+        add_shards(&mut old_shards, &old);
+        let records = merge(old, mine);
+        let boundary = records
+            .iter()
+            .map(|r| manifest::is_boundary(&r.chunk_id))
+            .collect();
+        Self {
+            records,
+            boundary,
+            old_shards,
+        }
+    }
+}
+
 /// Apply `staged` to the parent's manifest, decoding only the segments it touches.
 ///
-/// Parent segments with no staged ids are reused as-is. A touched segment is merged and
-/// re-segmented; if the new boundaries don't line up with the end of the original segment,
-/// the following segments are pulled in until they do. Once aligned, the rest of the stream
-/// segments exactly as before, so the result equals a full re-segmentation.
+/// Parent segments with no staged ids are reused as-is. Touched segments are merged in
+/// parallel, then one pass over their boundary flags re-cuts them; if a cut doesn't line up
+/// with the end of a parent segment, the following segments are pulled in until one does.
+/// Once aligned, the rest of the stream segments exactly as before, so the result equals a
+/// full re-segmentation. New segments are written in parallel from slices of the parts.
 #[tracing::instrument(level = "debug", skip_all, fields(staged = staged.len()))]
 fn incremental(
     store: &Store,
     parent: &Commit,
     staged: Vec<Staged>,
 ) -> Result<(Vec<ManifestEntry>, Vec<ObjectId>)> {
+    /// A new segment is one or more (part, record range) pieces, in order.
+    type Pieces = Vec<(usize, std::ops::Range<usize>)>;
     enum Slot {
         Reused(ManifestEntry),
-        New(usize), // index into `fresh`
+        New(Pieces),
     }
     let segs = &parent.manifest;
 
@@ -227,7 +255,7 @@ fn incremental(
 
     // Decode the touched segments in parallel up front; spill-over ones are read on demand.
     let touched = per_seg.iter().filter(|m| !m.is_empty()).count();
-    let mut decoded: Vec<Option<Vec<Record>>> = debug_span!("decode", touched, of = segs.len())
+    let decoded: Vec<Option<Vec<Record>>> = debug_span!("decode", touched, of = segs.len())
         .in_scope(|| {
             segs.par_iter()
                 .zip(per_seg.par_iter())
@@ -238,70 +266,100 @@ fn incremental(
                 })
                 .collect::<Result<_>>()
         })?;
-    let mut pairs = Vec::new();
-    for (mine, old) in per_seg.iter_mut().zip(&decoded) {
-        if let Some(old) = old {
-            replaced(old, mine, &mut pairs);
-        }
-    }
+    let pairs: Vec<_> = per_seg
+        .par_iter_mut()
+        .zip(decoded.par_iter())
+        .flat_map_iter(|(mine, old)| {
+            let mut pairs = Vec::new();
+            if let Some(old) = old {
+                replaced(old, mine, &mut pairs);
+            }
+            pairs
+        })
+        .collect();
     keep_identical(store, pairs)?;
 
     let merging = debug_span!("merge").entered();
+    let mut parts: Vec<Option<Part>> = decoded
+        .into_par_iter()
+        .zip(per_seg.into_par_iter())
+        .map(|(old, mine)| old.map(|old| Part::new(old, mine)))
+        .collect();
+    // Re-cut with the boundary rule; `len` counts the records of the open segment.
     let mut slots: Vec<Slot> = Vec::with_capacity(segs.len() + 1);
-    let mut fresh: Vec<Vec<Record>> = Vec::new(); // new segments, written in parallel below
-    let mut reused: Vec<ObjectId> = Vec::new();
-    let mut rewritten_old: HashSet<ObjectId> = HashSet::new(); // shards of decoded segments
-    let mut pending: Vec<Record> = Vec::new();
+    let mut open: Pieces = Vec::new();
+    let mut len = 0;
     for (j, seg) in segs.iter().enumerate() {
-        let mine = std::mem::take(&mut per_seg[j]);
-        if mine.is_empty() && pending.is_empty() {
-            slots.push(Slot::Reused(seg.clone()));
-            reused.push(seg.id);
-            continue;
-        }
-        let old = match decoded[j].take() {
-            Some(old) => old,
-            None => manifest::read_segment(store, seg.id)?,
+        let part = match &mut parts[j] {
+            Some(part) => part,
+            None if len == 0 => {
+                slots.push(Slot::Reused(seg.clone()));
+                continue;
+            }
+            // The open segment runs on into an untouched one: pull it in.
+            spill => spill.insert(Part::new(
+                manifest::read_segment(store, seg.id)?,
+                Vec::new(),
+            )),
         };
-        add_shards(&mut rewritten_old, &old);
-        pending.extend(merge(old, mine));
-        let (closed, tail) = manifest::segment_open(&pending);
-        let open = pending.split_off(tail);
-        let mut closed_part = std::mem::replace(&mut pending, open);
-        // `closed` ranges tile 0..tail; cut them off from the back.
-        let mut chunks: Vec<Vec<Record>> = closed
-            .iter()
-            .rev()
-            .map(|r| closed_part.split_off(r.start))
-            .collect();
-        chunks.reverse();
-        for chunk in chunks {
-            slots.push(Slot::New(fresh.len()));
-            fresh.push(chunk);
+        let mut start = 0;
+        for (i, &boundary) in part.boundary.iter().enumerate() {
+            len += 1;
+            if len >= SEG_MAX || (len >= SEG_MIN && boundary) {
+                open.push((j, start..i + 1));
+                slots.push(Slot::New(std::mem::take(&mut open)));
+                (start, len) = (i + 1, 0);
+            }
+        }
+        if start < part.records.len() {
+            open.push((j, start..part.records.len()));
         }
     }
-    if !pending.is_empty() {
-        slots.push(Slot::New(fresh.len()));
-        fresh.push(pending);
+    if !open.is_empty() {
+        slots.push(Slot::New(open));
     }
     drop(merging);
 
-    let mut written: HashSet<ObjectId> = HashSet::new();
-    for recs in &fresh {
-        add_shards(&mut written, recs);
-    }
+    let slice = |(j, r): &(usize, std::ops::Range<usize>)| {
+        &parts[*j].as_ref().expect("cut parts are merged").records[r.clone()]
+    };
+    let fresh: Vec<Vec<&[Record]>> = slots
+        .iter()
+        .filter_map(|s| match s {
+            Slot::New(pieces) => Some(pieces.iter().map(slice).collect()),
+            Slot::Reused(_) => None,
+        })
+        .collect();
     let entries: Vec<ManifestEntry> = debug_span!("write_segments", segments = fresh.len())
         .in_scope(|| {
             fresh
                 .par_iter()
-                .map(|recs| manifest::write_segment(store, recs))
+                .map(|pieces| manifest::write_segment_parts(store, pieces))
                 .collect::<Result<_>>()
         })?;
+    let mut written: HashSet<ObjectId> = HashSet::new();
+    for piece in fresh.iter().flatten() {
+        add_shards(&mut written, piece);
+    }
+    drop(fresh);
+    let rewritten_old: HashSet<ObjectId> = parts
+        .iter()
+        .flatten()
+        .flat_map(|p| p.old_shards.iter().copied())
+        .collect();
+    // Free the merged records (one String per row) across threads, not on this one.
+    parts.into_par_iter().for_each(drop);
+
+    let mut reused: Vec<ObjectId> = Vec::new();
+    let mut entries = entries.into_iter();
     let out: Vec<ManifestEntry> = slots
         .into_iter()
         .map(|slot| match slot {
-            Slot::Reused(entry) => entry,
-            Slot::New(i) => entries[i].clone(),
+            Slot::Reused(entry) => {
+                reused.push(entry.id);
+                entry
+            }
+            Slot::New(_) => entries.next().expect("one entry per new segment"),
         })
         .collect();
 
@@ -366,7 +424,7 @@ fn replaced<'a>(
 /// re-add stores nothing new: the fresh shard's copy goes unreferenced (`gc` removes it once no
 /// row of that shard is used). Lineage still comes from the add.
 #[tracing::instrument(level = "debug", skip_all, fields(pairs = pairs.len()))]
-fn keep_identical(store: &Store, pairs: Vec<(&mut Location, Location)>) -> Result<()> {
+fn keep_identical(store: &Store, mut pairs: Vec<(&mut Location, Location)>) -> Result<()> {
     if pairs.is_empty() {
         return Ok(());
     }
@@ -381,34 +439,39 @@ fn keep_identical(store: &Store, pairs: Vec<(&mut Location, Location)>) -> Resul
         .collect::<Result<_>>()?;
     // Read the two vectors of each pair with positioned reads: faulting thousands of scattered
     // mapped pages in is serialized per process on Windows (~2.2 s for 100k pairs at 10M, at
-    // any thread count). Each worker keeps its own handles; reads on a shared one queue.
+    // any thread count). Each chunk of pairs keeps its own handles (reads on a shared one
+    // queue); opening files is slow on Windows, so chunks are few and large.
     let read = |files: &mut HashMap<ObjectId, File>, loc: Location, buf: &mut Vec<u8>| {
-        let path = store.object_path(loc.shard, ObjectKind::Arrow);
+        let path = || store.object_path(loc.shard, ObjectKind::Arrow);
         let (offset, rows, row_bytes) = layout[&loc.shard];
         if loc.row as usize >= rows {
             return Err(Error::Corrupt {
-                path,
+                path: path(),
                 message: format!("no row {}", loc.row),
             });
         }
         let file = match files.entry(loc.shard) {
             Entry::Occupied(f) => f.into_mut(),
-            Entry::Vacant(v) => v.insert(File::open(&path).at(&path)?),
+            Entry::Vacant(v) => v.insert(File::open(path()).at(&path())?),
         };
         buf.resize(row_bytes, 0);
-        read_exact_at(file, buf, offset + (loc.row as usize * row_bytes) as u64).at(&path)
+        match read_exact_at(file, buf, offset + (loc.row as usize * row_bytes) as u64) {
+            Ok(()) => Ok(()),
+            Err(e) => Err(e).at(&path()),
+        }
     };
-    pairs.into_par_iter().try_for_each_init(
-        || (HashMap::new(), Vec::new(), Vec::new()),
-        |(files, x, y), (new, old)| {
-            read(files, *new, x)?;
-            read(files, old, y)?;
+    let chunk = pairs.len().div_ceil(4 * rayon::current_num_threads());
+    pairs.par_chunks_mut(chunk).try_for_each(|chunk| {
+        let (mut files, mut x, mut y) = (HashMap::new(), Vec::new(), Vec::new());
+        for (new, old) in chunk {
+            read(&mut files, **new, &mut x)?;
+            read(&mut files, *old, &mut y)?;
             if x == y {
-                *new = old;
+                **new = *old;
             }
-            Ok(())
-        },
-    )
+        }
+        Ok(())
+    })
 }
 
 /// Apply staged entries to records (both sorted by `chunk_id`), moving strings, not cloning.

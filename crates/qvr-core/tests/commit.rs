@@ -332,20 +332,48 @@ fn one_row_change_rewrites_few_segments() {
     assert_eq!(new, 1, "only the segment holding doc-075000 changes");
 }
 
-/// Oracle: the manifest a from-scratch segmentation of the commit's records would produce.
+/// Oracle: the manifest (segment ids included) a from-scratch segmentation of the commit's
+/// records would produce.
 fn assert_matches_full_segmentation(store: &Store, c: &Commit) {
     let records = c.records(store).unwrap();
-    let expected: Vec<(String, u64)> = manifest::segment(&records)
+    let expected: Vec<manifest::ManifestEntry> = manifest::segment(&records)
         .into_iter()
-        .map(|r| (records[r.start].chunk_id.clone(), r.len() as u64))
+        .map(|r| manifest::write_segment(store, &records[r]).unwrap())
         .collect();
-    let actual: Vec<(String, u64)> = c
-        .manifest
-        .iter()
-        .map(|m| (m.first.clone(), m.count))
-        .collect();
-    assert_eq!(actual, expected);
+    assert_eq!(c.manifest, expected);
     assert_eq!(c.stats.count, records.len() as u64);
+}
+
+#[test]
+fn spread_out_changes_equal_full_resegmentation() {
+    let (_dir, store) = tmp_store();
+    let n = 300_000;
+    let opts = AddOptions::default();
+    add(&store, &ids(0..n), vecs(n, 1, 0.0), 1, &opts).unwrap();
+    commit(&store, &at(1, "big")).unwrap();
+    let (_, c1) = head_commit(&store);
+    assert!(c1.manifest.len() >= 6, "{} segments", c1.manifest.len());
+
+    // Every segment touched: re-embeds every 100th id, deletes every 777th, and inserts a
+    // new id after every 1000th (boundaries shift all along the key range).
+    let re: Vec<String> = (0..n).step_by(100).map(|i| format!("doc-{i:06}")).collect();
+    add(&store, &re, vecs(re.len(), 1, 0.5), 1, &opts).unwrap();
+    let gone: Vec<String> = (1..n).step_by(777).map(|i| format!("doc-{i:06}")).collect();
+    rm(&store, &gone).unwrap();
+    let new: Vec<String> = (0..n)
+        .step_by(1000)
+        .map(|i| format!("doc-{i:06}+"))
+        .collect();
+    add(&store, &new, vecs(new.len(), 1, 7.0), 1, &opts).unwrap();
+    commit(&store, &at(2, "spread out")).unwrap();
+
+    let (_, c2) = head_commit(&store);
+    assert_matches_full_segmentation(&store, &c2);
+    assert_eq!(c2.stats.count as usize, n - gone.len() + new.len());
+    assert!(
+        !c2.manifest.iter().any(|m| c1.manifest.contains(m)),
+        "every segment was touched"
+    );
 }
 
 #[test]
