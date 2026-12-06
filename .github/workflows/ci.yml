@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # pyo3 (in clippy) needs a Python to build against.
+      - uses: actions/setup-python@v7
+        id: python
+        with:
+          python-version-file: .python-version
+      # rustup installs the toolchain and components from rust-toolchain.toml on first use.
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v10
+      # The same gates as the local pre-commit hook: hygiene, ruff, cargo fmt, cargo clippy.
+      - run: uvx pre-commit run --all-files --show-diff-on-failure
+        env:
+          PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
+
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        id: python
+        with:
+          python-version-file: .python-version
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v10
+      - run: uv sync
+      - run: cargo test --workspace
+        env:
+          PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
+      - run: uv run pytest -q

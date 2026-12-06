@@ -1,0 +1,112 @@
+name: Python
+
+# Wheels + sdist. On a vX.Y.Z tag (pushed by release-plz): build, test, publish to PyPI, then
+# publish the GitHub release that release-plz drafted. On the release PR: build and test only,
+# so a broken wheel build shows up before the merge.
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Never cancel a tag's publication.
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
+permissions:
+  contents: read
+
+jobs:
+  wheels:
+    name: Wheel (${{ matrix.os }}, ${{ matrix.target }})
+    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-plz-')
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64, manylinux: "2_28", test: true }
+          - {
+              os: ubuntu-latest,
+              target: aarch64,
+              manylinux: "2_28",
+              test: false,
+            }
+          - { os: windows-latest, target: x64, manylinux: "", test: true }
+          - { os: macos-latest, target: aarch64, manylinux: "", test: true }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      # One abi3 wheel per platform (pyproject: pyo3/abi3-py312) serves Python 3.12 and later.
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          args: --release --locked --out dist
+          manylinux: ${{ matrix.manylinux || 'auto' }}
+      - name: Test the wheel
+        if: matrix.test
+        shell: bash
+        run: |
+          set -e
+          python -m pip install dist/*.whl pytest
+          python -m pytest -q tests
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.os }}-${{ matrix.target }}
+          path: dist
+          if-no-files-found: error
+
+  sdist:
+    name: sdist
+    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-plz-')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-sdist
+          path: dist
+          if-no-files-found: error
+
+  publish:
+    name: Publish to PyPI
+    if: github.repository == 'thanakara/stemmatic' && startsWith(github.ref, 'refs/tags/v')
+    needs: [wheels, sdist]
+    runs-on: ubuntu-latest
+    # PyPI trusted publisher: owner thanakara, repo stemmatic, workflow python.yml, environment pypi.
+    environment:
+      name: pypi
+      url: https://pypi.org/project/stemmatic/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@v1.14.3
+
+  finalize:
+    name: Publish the GitHub release
+    if: github.repository == 'thanakara/stemmatic' && startsWith(github.ref, 'refs/tags/v')
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # `gh release view` finds a draft by its tag name; the REST tag lookup only finds published ones.
+      - run: |
+          id=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json databaseId --jq .databaseId)
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -f make_latest=true
+        env:
+          GH_TOKEN: ${{ github.token }}

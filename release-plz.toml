@@ -1,0 +1,55 @@
+# release-plz owns the version, CHANGELOG.md and the vX.Y.Z tag; python.yml publishes to PyPI.
+# No crate goes to crates.io: versions come from the git tags (git_only). All crates share the
+# workspace version; stemmatic-py (the PyPI package) carries the tag, the GitHub release and the
+# changelog, which also lists the other crates' commits. See RELEASING.md.
+[workspace]
+git_only = true
+release_always = false  # publish only when a release PR is merged
+semver_check = false  # nothing on crates.io to compare with
+features_always_increment_minor = true  # 0.x: feat or breaking -> minor, the rest -> patch
+git_tag_name = "v{{ version }}"
+git_release_name = "v{{ version }}"
+git_release_draft = true  # python.yml publishes it after PyPI
+git_release_latest = false
+git_tag_enable = false
+git_release_enable = false
+changelog_update = false
+dependencies_update = false
+
+[[package]]
+name = "stemmatic-py"
+version_group = "stemmatic"
+changelog_path = "CHANGELOG.md"
+changelog_update = true
+changelog_include = ["stemmatic-core", "stemmatic-hf", "stemmatic-cli"]
+git_tag_enable = true
+git_release_enable = true
+
+[[package]]
+name = "stemmatic-core"
+version_group = "stemmatic"
+
+[[package]]
+name = "stemmatic-hf"
+version_group = "stemmatic"
+
+[[package]]
+name = "stemmatic-cli"
+version_group = "stemmatic"
+
+[[package]]
+name = "stemmatic-bench"
+release = false
+
+[changelog]
+protect_breaking_commits = true
+# Groups sort by name; the hidden <!-- N --> prefix sets their order.
+commit_parsers = [
+    { message = "^feat", group = "<!-- 0 -->Features" },
+    { message = "^perf", group = "<!-- 1 -->Performance" },
+    { message = "^fix", group = "<!-- 2 -->Bug Fixes" },
+    { message = "^refactor", group = "<!-- 3 -->Refactoring" },
+    { message = "^docs", group = "<!-- 4 -->Documentation" },
+    { message = "^(chore|ci|test|style|build)(\\(.*\\))?!?:", skip = true },
+    { message = ".*", group = "<!-- 5 -->Other" },
+]
