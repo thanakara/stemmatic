@@ -35,13 +35,11 @@ jobs:
         env:
           PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
 
+  # Linux only: Windows is covered by the pre-push hooks (cargo test + pytest on the dev machine)
+  # and by python.yml, which tests the Windows wheel on every release PR.
   test:
-    name: Test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
+    name: Test
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
