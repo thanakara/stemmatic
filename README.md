@@ -1,4 +1,4 @@
-# <img src="docs/img/stem-apricot.png" alt="" width="32"> stemmatic
+# <img src="https://raw.githubusercontent.com/thanakara/stemmatic/main/docs/img/stem-apricot.png" alt="" width="32"> stemmatic
 
 [![CI](https://github.com/thanakara/stemmatic/actions/workflows/ci.yml/badge.svg)](https://github.com/thanakara/stemmatic/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/stemmatic)](https://pypi.org/project/stemmatic/)
@@ -11,7 +11,7 @@ that versions embedding sets locally and on
 
 ![Your pipeline stages vectors with stem add, records them with stem commit in .stem/, and syncs
 with a remote with stem push and stem pull; stem plan tells the pipeline which chunks are new or
-stale](docs/img/workflow.drawio.png)
+stale](https://raw.githubusercontent.com/thanakara/stemmatic/main/docs/img/workflow.drawio.png)
 
 > **Status: pre-alpha.** The local store, branches (`promote`, `rollback`) and remotes (local
 > directories and Hugging Face buckets) work end to end, in the `stem` CLI and `import stemmatic`.
@@ -77,7 +77,7 @@ for batch_ids, batch in repo.iter_vectors("main"):  # bounded memory
 
 ![A commit points to manifest segments, which point to rows in shards; a commit that
 re-embeds 1% of the chunks writes one new segment and one new shard and shares the rest with its
-parent](docs/img/storage.drawio.png)
+parent](https://raw.githubusercontent.com/thanakara/stemmatic/main/docs/img/storage.drawio.png)
 
 A commit is a small JSON file. Its manifest is split into segments whose boundaries depend only on
 the chunk ids, so a small change rewrites only the segments it touches. Vectors live in
@@ -88,7 +88,7 @@ its BLAKE3 hash, so two versions share everything they have in common, on disk a
 
 ![main holds bge-m3 commits; an orphan branch e5 holds e5-large vectors; stem promote e5 makes
 main hold e5's vectors with one new commit, and stem rollback HEAD~1 goes back to bge-m3, keeping
-history](docs/img/branches.drawio.png)
+history](https://raw.githubusercontent.com/thanakara/stemmatic/main/docs/img/branches.drawio.png)
 
 Embed with a new model on its own branch, compare it however you like, then `promote` it: `main`
 switches to its vectors in one commit, so it still pushes and pulls as a fast-forward. `rollback`
@@ -119,7 +119,7 @@ make check    # lint + test
 make bench    # raw-disk / numpy baselines (writes ~40 GB transiently to bench-data/)
 ```
 
-Releases are cut by merging a release PR; see [RELEASING.md](RELEASING.md).
+Releases are cut by merging a release PR; see [RELEASING.md](https://github.com/thanakara/stemmatic/blob/main/RELEASING.md).
 
 ## Layout
 
@@ -138,8 +138,8 @@ tools/                    dev tooling
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
-[MIT license](LICENSE-MIT) at your option.
+Licensed under either of [Apache License, Version 2.0](https://github.com/thanakara/stemmatic/blob/main/LICENSE-APACHE) or
+[MIT license](https://github.com/thanakara/stemmatic/blob/main/LICENSE-MIT) at your option.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in
 this project by you, as defined in the Apache-2.0 license, shall be dual licensed as above,
