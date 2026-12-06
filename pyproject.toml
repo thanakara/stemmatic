@@ -4,11 +4,29 @@ build-backend = "maturin"
 
 [project]
 name = "stemmatic"
-version = "0.0.0"
-description = "Version control for embeddings"
+dynamic = ["version"] # from the Cargo workspace, bumped by release-plz
+description = "Version control tool for embeddings in Rust"
 readme = "README.md"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 requires-python = ">=3.12"
 dependencies = ["numpy>=2", "tqdm>=4.66"]
+keywords = ["embeddings", "vectors", "version-control", "huggingface", "arrow"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.urls]
+Repository = "https://github.com/thanakara/stemmatic"
+Changelog = "https://github.com/thanakara/stemmatic/blob/main/CHANGELOG.md"
 
 [project.scripts]
 stem = "stemmatic._cli:main"
@@ -17,7 +35,8 @@ stem = "stemmatic._cli:main"
 manifest-path = "crates/stemmatic-py/Cargo.toml"
 python-source = "python"
 module-name = "stemmatic._stemmatic"
-features = ["pyo3/extension-module"]
+# abi3: one wheel per platform covers every Python from 3.12 on.
+features = ["pyo3/extension-module", "pyo3/abi3-py312"]
 
 [tool.uv]
 # Rebuild the extension whenever Rust sources change (`uv sync` / `uv run`).
@@ -30,15 +49,11 @@ cache-keys = [
 ]
 
 [dependency-groups]
-dev = [
-    "pre-commit",
-    "ruff",
-    "pytest",
-]
+dev = ["pre-commit", "ruff", "pytest"]
 
 [tool.ruff]
 line-length = 100
-src = ["python", "tests"]  # so `stemmatic` sorts as first-party
+src = ["python", "tests"] # so `stemmatic` sorts as first-party
 # target-version is inferred from requires-python.
 
 [tool.ruff.format]
@@ -47,28 +62,33 @@ docstring-code-format = true
 [tool.ruff.lint]
 # Explicit list (not "ALL"), so upgrades never switch on new rules silently.
 select = [
-    "E", "W", "F",  # pycodestyle + pyflakes: the essentials
-    "I",            # import sorting
-    "UP",           # pyupgrade: modern syntax for requires-python
-    "B",            # bugbear: likely bugs and design smells
-    "C4",           # comprehensions
-    "SIM",          # simplifications
-    "RET",          # return hygiene
-    "PIE",          # misc low-noise lints
-    "PTH",          # pathlib over os.path
-    "BLE",          # no blind `except Exception`
-    "ISC",          # implicit string concatenation (catches missing commas)
-    "ICN",          # import conventions (np, pd, ...)
-    "TID",          # absolute imports
-    "NPY",          # numpy deprecations / legacy random API
-    "PT",           # pytest style
-    "LOG",          # logging misuse
-    "FURB",         # idiomatic rewrites
-    "RUF",          # ruff-specific
+    "E",
+    "W",
+    "F",    # pycodestyle + pyflakes: the essentials
+    "I",    # import sorting
+    "UP",   # pyupgrade: modern syntax for requires-python
+    "B",    # bugbear: likely bugs and design smells
+    "C4",   # comprehensions
+    "SIM",  # simplifications
+    "RET",  # return hygiene
+    "PIE",  # misc low-noise lints
+    "PTH",  # pathlib over os.path
+    "BLE",  # no blind `except Exception`
+    "ISC",  # implicit string concatenation (catches missing commas)
+    "ICN",  # import conventions (np, pd, ...)
+    "TID",  # absolute imports
+    "NPY",  # numpy deprecations / legacy random API
+    "PT",   # pytest style
+    "LOG",  # logging misuse
+    "FURB", # idiomatic rewrites
+    "RUF",  # ruff-specific
 ]
 ignore = [
-    "E501",                          # line length is the formatter's job
-    "W191", "E111", "E114", "E117",  # conflict with the formatter (ruff docs)
-    "RET504",                        # allow `x = ...; return x` when it reads better
-    "SIM108",                        # don't force ternaries
+    "E501",   # line length is the formatter's job
+    "W191",
+    "E111",
+    "E114",
+    "E117",   # conflict with the formatter (ruff docs)
+    "RET504", # allow `x = ...; return x` when it reads better
+    "SIM108", # don't force ternaries
 ]
