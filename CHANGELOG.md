@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.1](https://github.com/thanakara/stemmatic/compare/v0.10.0...v0.10.1) - 2026-12-07
+
+### <!-- 3 -->Refactoring
+
+- *(py)* dedupe report dicts and helpers in the Python bindings
+- share shard open, ref scan and branch lookup after the simplify review
+- *(core)* reuse ref file reads and local_size in the remote code
+- *(core)* share the shard row check and corrupt-shard error in reads
+- *(core)* dedupe ingest errors and lineage check, drop dead merge
+- *(core)* dedupe ref file io and revision errors, use blake3 hex
+- *(hf)* dedupe remote errors and ref keys, drop unused tracing
+- *(cli)* dedupe commit subjects, plan revision and test table writers
+
 ## [0.10.0](https://github.com/thanakara/stemmatic/compare/v0.9.0...v0.10.0) - 2026-12-06
 
 The project is renamed from `qvr` to stemmatic, and this is its first release on PyPI. Releases
