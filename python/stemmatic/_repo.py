@@ -24,6 +24,10 @@ def _hex(h: bytes | str | None) -> str | None:
     return h.hex()
 
 
+def _hexes(hashes: Sequence[bytes | str | None] | None) -> list[str | None] | None:
+    return None if hashes is None else [_hex(h) for h in hashes]
+
+
 @dataclass(frozen=True)
 class CommitInfo:
     id: str
@@ -252,15 +256,6 @@ class PullResult:
         return self.old == self.new
 
 
-def _fetch_result(d: dict) -> FetchResult:
-    return FetchResult(
-        updated=[tuple(u) for u in d["updated"]],
-        objects=d["objects"],
-        bytes=d["bytes"],
-        gone=[tuple(g) for g in d["gone"]],
-    )
-
-
 class _Tqdm:
     """Transfer progress as a tqdm bar on stderr (one bar per transfer)."""
 
@@ -356,7 +351,7 @@ class Repo:
             snapshot=snapshot,
             threads=threads,
             texts=None if texts is None else list(texts),
-            source_hashes=None if source_hashes is None else [_hex(h) for h in source_hashes],
+            source_hashes=_hexes(source_hashes),
             store_text=store_text,
         )
         logger.info("staged %d rows in %d shard(s)", rows, shards)
@@ -425,7 +420,11 @@ class Repo:
         d = self._inner.push(remote, branch, force, _Tqdm() if progress else None)
         result = PushResult(**d)
         logger.info(
-            "pushed %s to %s: %d objects, %d bytes", result.branch, remote, d["objects"], d["bytes"]
+            "pushed %s to %s: %d objects, %d bytes",
+            result.branch,
+            remote,
+            result.objects,
+            result.bytes,
         )
         return result
 
@@ -446,7 +445,7 @@ class Repo:
         if prune:
             for branch, _ in d["gone"]:
                 logger.info("deleted %s/%s (gone from the remote)", remote, branch)
-        return _fetch_result(d)
+        return FetchResult(**d)
 
     def pull(
         self, remote: str = "origin", branch: str | None = None, *, progress: bool = True
@@ -454,9 +453,8 @@ class Repo:
         """Fetch, then fast-forward the current branch to `<remote>/<branch>` (default: the
         same name). Raises RemoteError if the histories have diverged."""
         d = self._inner.pull(remote, branch, _Tqdm() if progress else None)
-        return PullResult(
-            branch=d["branch"], old=d["old"], new=d["new"], fetch=_fetch_result(d["fetch"])
-        )
+        d["fetch"] = FetchResult(**d["fetch"])
+        return PullResult(**d)
 
     @property
     def head(self) -> str | None:
@@ -544,8 +542,8 @@ class Repo:
         d = self._inner.plan(
             list(ids),
             texts=None if texts is None else list(texts),
-            text_hashes=None if text_hashes is None else [_hex(h) for h in text_hashes],
-            source_hashes=None if source_hashes is None else [_hex(h) for h in source_hashes],
+            text_hashes=_hexes(text_hashes),
+            source_hashes=_hexes(source_hashes),
             model=model,
             model_revision=model_revision,
             chunker_fp=chunker_fp,

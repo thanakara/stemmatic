@@ -12,7 +12,10 @@ use pyo3::create_exception;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
-use stemmatic_core::{AddOptions, Chunker, Commit, CommitOptions, Error, Lineage, Model, Store};
+use stemmatic_core::{
+    AddOptions, Chunker, Commit, CommitOptions, Error, Head, Lineage, Model, ObjectId, Store,
+    Vectors,
+};
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -135,8 +138,29 @@ fn or_none(progress: &Option<PyProgress>) -> &dyn stemmatic_core::Progress {
     }
 }
 
-fn hex(id: Option<stemmatic_core::ObjectId>) -> Option<String> {
+fn hex(id: Option<ObjectId>) -> Option<String> {
     id.map(|id| id.to_hex())
+}
+
+fn branch_of(head: Head) -> Option<String> {
+    match head {
+        Head::Branch(b) => Some(b),
+        Head::Detached(_) => None,
+    }
+}
+
+/// The `branch`, `old` and `new` entries shared by the reports of commands that move a branch.
+fn moved_dict<'py>(
+    py: Python<'py>,
+    branch: &str,
+    old: Option<ObjectId>,
+    new: ObjectId,
+) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("branch", branch)?;
+    d.set_item("old", hex(old))?;
+    d.set_item("new", new.to_hex())?;
+    Ok(d)
 }
 
 fn fetch_dict<'py>(
@@ -214,11 +238,7 @@ fn numpy_values(array: &Bound<'_, PyArray2<f32>>) -> PyResult<ScalarBuffer<f32>>
     Ok(ScalarBuffer::new(buffer, 0, len))
 }
 
-fn commit_dict<'py>(
-    py: Python<'py>,
-    id: stemmatic_core::ObjectId,
-    c: &Commit,
-) -> PyResult<Bound<'py, PyDict>> {
+fn commit_dict<'py>(py: Python<'py>, id: ObjectId, c: &Commit) -> PyResult<Bound<'py, PyDict>> {
     let d = PyDict::new(py);
     let s = &c.space.space;
     d.set_item("id", id.to_hex())?;
@@ -232,18 +252,15 @@ fn commit_dict<'py>(
     d.set_item("dims", s.dims)?;
     d.set_item("dtype", &s.dtype)?;
     d.set_item("normalized", s.normalized)?;
-    d.set_item("model", s.model.as_ref().map(|m| m.name.clone()))?;
+    d.set_item("model", s.model.as_ref().map(|m| &m.name))?;
     d.set_item(
         "model_revision",
-        s.model.as_ref().and_then(|m| m.revision.clone()),
+        s.model.as_ref().and_then(|m| m.revision.as_deref()),
     )?;
     d.set_item("segments", c.manifest.len())?;
     d.set_item("shards", c.shards.len())?;
     d.set_item("fingerprint", &c.space.fingerprint)?;
-    d.set_item(
-        "chunker_fp",
-        c.chunker.as_ref().map(|ch| ch.fingerprint.clone()),
-    )?;
+    d.set_item("chunker_fp", c.chunker.as_ref().map(|ch| &ch.fingerprint))?;
     Ok(d)
 }
 
@@ -280,10 +297,7 @@ fn diff_dict<'py>(py: Python<'py>, r: &stemmatic_core::DiffReport) -> PyResult<B
 }
 
 fn promote_dict(py: Python<'_>, p: stemmatic_core::Promote) -> PyResult<Bound<'_, PyDict>> {
-    let d = PyDict::new(py);
-    d.set_item("branch", p.branch)?;
-    d.set_item("old", hex(p.old))?;
-    d.set_item("new", p.new.to_hex())?;
+    let d = moved_dict(py, &p.branch, p.old, p.new)?;
     d.set_item("fast_forward", p.fast_forward)?;
     d.set_item("added", p.added)?;
     d.set_item("removed", p.removed)?;
@@ -293,7 +307,11 @@ fn promote_dict(py: Python<'_>, p: stemmatic_core::Promote) -> PyResult<Bound<'_
 }
 
 fn hash_hex(h: Option<[u8; 32]>) -> Option<String> {
-    h.map(|h| stemmatic_core::ObjectId::from_bytes(h).to_hex())
+    h.map(|h| ObjectId::from_bytes(h).to_hex())
+}
+
+fn to_model(name: Option<String>, revision: Option<String>) -> Option<Model> {
+    name.map(|name| Model { name, revision })
 }
 
 fn add_options(
@@ -304,20 +322,22 @@ fn add_options(
     threads: Option<usize>,
     store_text: bool,
 ) -> AddOptions {
-    let mut opts = AddOptions {
-        model: model.map(|name| Model {
-            name,
-            revision: model_revision,
-        }),
+    let defaults = AddOptions::default();
+    AddOptions {
+        model: to_model(model, model_revision),
         normalized,
         snapshot,
+        threads: threads.unwrap_or(defaults.threads),
         store_text,
-        ..AddOptions::default()
-    };
-    if let Some(t) = threads {
-        opts.threads = t;
+        ..defaults
     }
-    opts
+}
+
+/// The array owns Rust's buffer (no copy).
+fn ids_and_vectors(py: Python<'_>, v: Vectors) -> PyResult<IdsAndVectors<'_>> {
+    let rows = v.ids.len();
+    let array = PyArray1::from_vec(py, v.values).reshape([rows, v.dims])?;
+    Ok((v.ids, array))
 }
 
 /// A 64-character hex hash as 32 bytes.
@@ -343,10 +363,11 @@ fn lineage(
         ("text_hashes", text_hashes.as_ref().map(Vec::len)),
         ("source_hashes", source_hashes.as_ref().map(Vec::len)),
     ] {
-        if len.is_some_and(|n| n != rows) {
+        if let Some(n) = len
+            && n != rows
+        {
             return Err(InvalidInputError::new_err(format!(
-                "{name} has {} entries for {rows} ids",
-                len.unwrap_or(0)
+                "{name} has {n} entries for {rows} ids"
             )));
         }
     }
@@ -520,10 +541,9 @@ impl Repo {
         let store = &self.store;
         let branch = match branch {
             Some(b) => b,
-            None => match store.head().map_err(to_py)? {
-                stemmatic_core::Head::Branch(b) => b,
-                stemmatic_core::Head::Detached(_) => return Err(to_py(Error::DetachedHead)),
-            },
+            None => stemmatic_core::current_branch(store)
+                .map_err(to_py)?
+                .ok_or_else(|| to_py(Error::DetachedHead))?,
         };
         let target = connect(store, remote)?;
         let progress = progress.map(PyProgress::new);
@@ -532,10 +552,7 @@ impl Repo {
                 stemmatic_core::push(store, remote, &*target, &branch, force, or_none(&progress))
             })
             .map_err(to_py)?;
-        let d = PyDict::new(py);
-        d.set_item("branch", &r.branch)?;
-        d.set_item("old", hex(r.old))?;
-        d.set_item("new", r.new.to_hex())?;
+        let d = moved_dict(py, &r.branch, r.old, r.new)?;
         d.set_item("objects", r.objects)?;
         d.set_item("bytes", r.bytes)?;
         Ok(d)
@@ -583,10 +600,7 @@ impl Repo {
                 )
             })
             .map_err(to_py)?;
-        let d = PyDict::new(py);
-        d.set_item("branch", &r.branch)?;
-        d.set_item("old", hex(r.old))?;
-        d.set_item("new", r.new.to_hex())?;
+        let d = moved_dict(py, &r.branch, r.old, r.new)?;
         d.set_item("fetch", fetch_dict(py, &r.fetch)?)?;
         Ok(d)
     }
@@ -630,11 +644,7 @@ impl Repo {
         }
         .map_err(to_py)?;
         let d = PyDict::new(py);
-        let branch = match &co.head {
-            stemmatic_core::Head::Branch(b) => Some(b.clone()),
-            stemmatic_core::Head::Detached(_) => None,
-        };
-        d.set_item("branch", branch)?;
+        d.set_item("branch", branch_of(co.head))?;
         d.set_item("commit", hex(co.commit))?;
         d.set_item("discarded_index", co.discarded_index)?;
         Ok(d)
@@ -685,21 +695,13 @@ impl Repo {
 
     fn merge_ff_only<'py>(&self, py: Python<'py>, revision: &str) -> PyResult<Bound<'py, PyDict>> {
         let m = stemmatic_core::merge_ff_only(&self.store, revision).map_err(to_py)?;
-        let d = PyDict::new(py);
-        d.set_item("branch", m.branch)?;
-        d.set_item("old", hex(m.old))?;
-        d.set_item("new", m.new.to_hex())?;
-        Ok(d)
+        moved_dict(py, &m.branch, m.old, m.new)
     }
 
     fn status<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let s = stemmatic_core::status(&self.store).map_err(to_py)?;
         let d = PyDict::new(py);
-        let branch = match &s.head {
-            stemmatic_core::Head::Branch(b) => Some(b.clone()),
-            stemmatic_core::Head::Detached(_) => None,
-        };
-        d.set_item("branch", branch)?;
+        d.set_item("branch", branch_of(s.head))?;
         d.set_item("commit", hex(s.commit))?;
         d.set_item("new", s.staged.new)?;
         d.set_item("re_added", s.staged.re_added)?;
@@ -741,10 +743,7 @@ impl Repo {
         };
         let lineage = lineage(ids.len(), texts, text_hashes, source_hashes)?;
         let opts = stemmatic_core::PlanOptions {
-            model: model.map(|name| Model {
-                name,
-                revision: model_revision,
-            }),
+            model: to_model(model, model_revision),
             chunker_fp,
         };
         let p = py
@@ -920,9 +919,7 @@ impl Repo {
         let v = py
             .detach(|| stemmatic_core::vectors(store, id))
             .map_err(to_py)?;
-        let rows = v.ids.len();
-        let array = PyArray1::from_vec(py, v.values).reshape([rows, v.dims])?;
-        Ok((v.ids, array))
+        ids_and_vectors(py, v)
     }
 
     /// `revision`'s (ids, vectors) in chunk_id order, `batch_rows` rows at a time.
@@ -987,9 +984,7 @@ impl VectorBatches {
         let Some(batch) = py.detach(|| inner.next()).transpose().map_err(to_py)? else {
             return Ok(None);
         };
-        let rows = batch.ids.len();
-        let array = PyArray1::from_vec(py, batch.values).reshape([rows, batch.dims])?;
-        Ok(Some((batch.ids, array)))
+        ids_and_vectors(py, batch).map(Some)
     }
 }
 
