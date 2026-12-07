@@ -98,6 +98,17 @@ pub fn add_with_lineage<S: AsRef<str> + Sync>(
     })
 }
 
+/// `lineage` must be empty or have one entry per id.
+pub(crate) fn check_lineage_len(lineage: &[Lineage], ids: usize) -> Result<()> {
+    if !lineage.is_empty() && lineage.len() != ids {
+        return Err(Error::InvalidInput(format!(
+            "{} lineage entries for {ids} ids",
+            lineage.len()
+        )));
+    }
+    Ok(())
+}
+
 /// Rows `start..start + len` of the vectors being added, row-major.
 type ReadRows<'a> = dyn Fn(usize, usize) -> Result<ScalarBuffer<f32>> + Sync + 'a;
 
@@ -112,12 +123,7 @@ fn add_rows<S: AsRef<str> + Sync>(
     read: &ReadRows,
 ) -> Result<AddReport> {
     let rows = ids.len();
-    if !lineage.is_empty() && lineage.len() != rows {
-        return Err(Error::InvalidInput(format!(
-            "{} lineage entries for {rows} ids",
-            lineage.len()
-        )));
-    }
+    check_lineage_len(&lineage, rows)?;
     for l in &mut lineage {
         l.fill_text_hash();
         if !opts.store_text {

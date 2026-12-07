@@ -25,9 +25,10 @@ pub struct MatrixFile {
     dims: usize,
 }
 
-fn bad_file(path: &Path) -> impl Fn(String) -> Error + '_ {
+pub(crate) fn bad_file(path: &Path) -> impl Fn(String) -> Error + use<> {
+    let path = path.to_path_buf();
     move |message| Error::BadFile {
-        path: path.to_path_buf(),
+        path: path.clone(),
         message,
     }
 }
@@ -77,9 +78,10 @@ impl MatrixFile {
             .get(..8)
             .map(|b| u64::from_le_bytes(b.try_into().expect("8 bytes")) as usize)
             .ok_or_else(|| bad("not a safetensors file (too short)".into()))?;
-        let prefix = read_prefix(path, &file, file_len, 8usize.saturating_add(header_len))?;
+        let header_end = 8usize.saturating_add(header_len);
+        let prefix = read_prefix(path, &file, file_len, header_end)?;
         let header = prefix
-            .get(8..8usize.saturating_add(header_len))
+            .get(8..header_end)
             .ok_or_else(|| bad("truncated safetensors header".into()))?;
         let header: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(header)
             .map_err(|e| bad(format!("bad safetensors header: {e}")))?;
@@ -98,14 +100,17 @@ impl MatrixFile {
         if dtype != "F32" {
             return Err(bad(format!("tensor {name:?} is {dtype}; expected F32")));
         }
-        let shape: Vec<usize> = t["shape"]
-            .as_array()
-            .map(|s| {
-                s.iter()
-                    .filter_map(|d| d.as_u64().map(|d| d as usize))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let usizes = |key: &str| -> Vec<usize> {
+            t[key]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_u64().map(|v| v as usize))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let shape = usizes("shape");
         let (rows, dims) = match shape[..] {
             [r, d] if r > 0 && d > 0 => (r, d),
             _ => {
@@ -114,15 +119,7 @@ impl MatrixFile {
                 )));
             }
         };
-        let offsets: Vec<usize> = t["data_offsets"]
-            .as_array()
-            .map(|o| {
-                o.iter()
-                    .filter_map(|v| v.as_u64().map(|v| v as usize))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let [begin, end] = offsets[..] else {
+        let [begin, end] = usizes("data_offsets")[..] else {
             return Err(bad(format!("tensor {name:?} has bad data_offsets")));
         };
         let start = 8 + header_len + begin;
@@ -288,10 +285,7 @@ pub struct Ids {
 impl Ids {
     /// Read and validate: exactly `expected` ids, each non-empty and unique.
     pub fn read(path: &Path, expected: usize) -> Result<Self> {
-        let bad = |message: String| Error::BadFile {
-            path: path.to_path_buf(),
-            message,
-        };
+        let bad = bad_file(path);
         let bytes = fs::read(path).at(path)?;
         let text = String::from_utf8(bytes)
             .map_err(|e| bad(format!("not UTF-8 (byte {})", e.utf8_error().valid_up_to())))?;

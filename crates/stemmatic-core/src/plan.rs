@@ -8,6 +8,7 @@
 //! when the input lacks a hash kind the commit records (or the other way round), and
 //! `all_stale` then says which.
 
+use crate::add::check_lineage_len;
 use crate::commit::Commit;
 use crate::error::{Error, Result};
 use crate::history::History;
@@ -83,13 +84,7 @@ pub fn plan(
     mut lineage: Vec<Lineage>,
     opts: &PlanOptions,
 ) -> Result<Plan> {
-    if !lineage.is_empty() && lineage.len() != ids.len() {
-        return Err(Error::InvalidInput(format!(
-            "{} lineage entries for {} ids",
-            lineage.len(),
-            ids.len()
-        )));
-    }
+    check_lineage_len(&lineage, ids.len())?;
     lineage.resize(ids.len(), Lineage::default());
     let mut input: Vec<(String, Lineage)> = ids
         .into_iter()
@@ -277,9 +272,9 @@ fn present(store: &Store, commit: &Commit, ids: &[&str]) -> Result<Vec<bool>> {
         let upper = segs.get(seg).map(|e| e.first.as_str());
         let end = i + ids[i..].partition_point(|id| upper.is_none_or(|u| *id < u));
         let records = manifest::read_segment(store, segs[seg - 1].id)?;
-        for (k, slot) in out.iter_mut().enumerate().take(end).skip(i) {
+        for (slot, id) in out[i..end].iter_mut().zip(&ids[i..end]) {
             *slot = records
-                .binary_search_by(|r| r.chunk_id.as_str().cmp(ids[k]))
+                .binary_search_by(|r| r.chunk_id.as_str().cmp(id))
                 .is_ok();
         }
         i = end;

@@ -6,6 +6,7 @@
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
+use std::ops::Range;
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -140,15 +141,17 @@ pub fn commit(store: &Store, opts: &CommitOptions) -> Result<ObjectId> {
     let mut staged = index.into_entries();
     let (manifest, shards) = match &parent {
         Some(p) if !snapshot && !p.manifest.is_empty() => incremental(store, p, staged)?,
-        Some(p) => {
-            let mut pairs = Vec::new();
-            let base = p.records(store)?;
-            let base_iter = base.iter().map(|r| (r.chunk_id.as_str(), r.location));
-            replaced(base_iter, &mut staged, &mut pairs);
-            keep_identical(store, pairs)?;
-            full(store, merge(Vec::new(), staged))?
+        // A snapshot (or an empty parent) keeps no parent row: the adds are the whole set.
+        parent => {
+            if let Some(p) = parent {
+                let mut pairs = Vec::new();
+                let base = p.records(store)?;
+                let base_iter = base.iter().map(|r| (r.chunk_id.as_str(), r.location));
+                replaced(base_iter, &mut staged, &mut pairs);
+                keep_identical(store, pairs)?;
+            }
+            full(store, added_records(staged))?
         }
-        None => full(store, merge(Vec::new(), staged))?,
     };
     let count = manifest.iter().map(|m| m.count).sum::<u64>();
 
@@ -296,7 +299,7 @@ fn incremental(
     staged: Vec<Staged>,
 ) -> Result<(Vec<ManifestEntry>, Vec<ObjectId>)> {
     /// A new segment is one or more (part, record range) pieces, in order.
-    type Pieces = Vec<(usize, std::ops::Range<usize>)>;
+    type Pieces = Vec<(usize, Range<usize>)>;
     enum Slot {
         Reused(ManifestEntry),
         New(Pieces),
@@ -305,10 +308,8 @@ fn incremental(
 
     // Split the staged entries by the parent segment whose key range holds them.
     let mut staged = staged.into_iter().peekable();
-    let mut per_seg: Vec<Vec<Staged>> = segs
-        .iter()
-        .enumerate()
-        .map(|(j, _)| {
+    let mut per_seg: Vec<Vec<Staged>> = (0..segs.len())
+        .map(|j| {
             let upper = segs.get(j + 1).map(|s| s.first.as_str());
             let mut mine = Vec::new();
             while let Some(s) = staged.next_if(|s| upper.is_none_or(|u| s.chunk_id.as_str() < u)) {
@@ -383,10 +384,10 @@ fn incremental(
     }
     drop(merging);
 
-    let piece = |(j, r): &(usize, std::ops::Range<usize>)| {
+    let piece = |(j, r): &(usize, Range<usize>)| {
         (parts[*j].as_ref().expect("cut parts are merged"), r.clone())
     };
-    let fresh: Vec<Vec<(&Part, std::ops::Range<usize>)>> = slots
+    let fresh: Vec<Vec<(&Part, Range<usize>)>> = slots
         .iter()
         .filter_map(|s| match s {
             Slot::New(pieces) => Some(pieces.iter().map(piece).collect()),
@@ -522,15 +523,10 @@ fn keep_identical(store: &Store, mut pairs: Vec<(&mut Location, Location)>) -> R
     })
 }
 
-/// Apply staged entries to records (both sorted by `chunk_id`), moving strings, not cloning.
-fn merge(base: Vec<Record>, staged: Vec<Staged>) -> Vec<Record> {
-    let mut out = Vec::with_capacity(base.len() + staged.len());
-    let mut base = base.into_iter().peekable();
+/// The staged adds as records (deletes dropped), moving strings, not cloning.
+fn added_records(staged: Vec<Staged>) -> Vec<Record> {
+    let mut out = Vec::with_capacity(staged.len());
     for s in staged {
-        while let Some(b) = base.next_if(|b| b.chunk_id < s.chunk_id) {
-            out.push(b);
-        }
-        base.next_if(|b| b.chunk_id == s.chunk_id); // replaced or deleted
         if let Some(location) = s.location {
             let l = s.lineage.map(|l| *l).unwrap_or_default();
             out.push(Record {
@@ -542,7 +538,6 @@ fn merge(base: Vec<Record>, staged: Vec<Staged>) -> Vec<Record> {
             });
         }
     }
-    out.extend(base);
     out
 }
 

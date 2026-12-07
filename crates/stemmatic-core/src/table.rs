@@ -16,6 +16,7 @@ use arrow_schema::{DataType, Schema};
 use crate::error::{Error, IoContext, Result};
 use crate::id::ObjectId;
 use crate::index::Lineage;
+use crate::ingest::bad_file;
 
 type Msg<T> = std::result::Result<T, String>;
 
@@ -44,14 +45,6 @@ pub struct Table {
     pub lineage: Vec<Lineage>,
 }
 
-fn bad_file(path: &Path) -> impl Fn(String) -> Error + use<> {
-    let path = path.to_path_buf();
-    move |message| Error::BadFile {
-        path: path.clone(),
-        message,
-    }
-}
-
 /// The first of `names` that `schema` has.
 fn find<'a>(schema: &Schema, names: &[&'a str]) -> Option<&'a str> {
     names.iter().copied().find(|n| schema.index_of(n).is_ok())
@@ -69,16 +62,14 @@ fn open(
         Some("parquet") => {
             use parquet::arrow::ProjectionMask;
             use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
-            let builder = ParquetRecordBatchReaderBuilder::try_new(file)
-                .map_err(|e| bad(format!("not a readable parquet file: {e}")))?;
+            use parquet::errors::ParquetError;
+            let unreadable = |e: ParquetError| bad(format!("not a readable parquet file: {e}"));
+            let builder = ParquetRecordBatchReaderBuilder::try_new(file).map_err(unreadable)?;
             let schema = builder.schema().clone();
             let names = pick(&schema).map_err(&bad)?;
             let roots = names.iter().filter_map(|n| schema.index_of(n).ok());
             let mask = ProjectionMask::roots(builder.parquet_schema(), roots);
-            let reader = builder
-                .with_projection(mask)
-                .build()
-                .map_err(|e| bad(format!("not a readable parquet file: {e}")))?;
+            let reader = builder.with_projection(mask).build().map_err(unreadable)?;
             Ok((names, Box::new(reader.map(|b| b.map_err(Error::from)))))
         }
         Some("arrow" | "feather" | "ipc") => {
