@@ -1,5 +1,6 @@
 //! A remote that is a plain directory (a NAS, a USB drive, or a tempdir in tests).
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -7,10 +8,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use rayon::prelude::*;
 
-use super::{ObjectRef, Progress, Remote, object_key, scan_objects};
+use super::{ObjectRef, Progress, Remote, local_size, object_key, scan_objects};
 use crate::error::{IoContext, Result};
 use crate::id::ObjectId;
-use crate::refs::{remove_ref_file, validate_branch};
+use crate::object::ObjectKind;
+use crate::refs::{read_ref_file, remove_ref_file, validate_branch};
 use crate::store::Store;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -43,18 +45,10 @@ impl LocalRemote {
             let _ = fs::remove_file(&tmp);
         })
     }
-
-    fn read_id(path: &Path) -> Result<Option<ObjectId>> {
-        match fs::read_to_string(path) {
-            Ok(text) => text.trim_end().parse().map(Some),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e).at(path),
-        }
-    }
 }
 
 impl Remote for LocalRemote {
-    fn list_objects(&self) -> Result<std::collections::HashSet<ObjectRef>> {
+    fn list_objects(&self) -> Result<HashSet<ObjectRef>> {
         scan_objects(&self.root.join("objects"))
     }
 
@@ -70,7 +64,7 @@ impl Remote for LocalRemote {
                 let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
                 if entry.file_type().at(&entry.path())?.is_dir() {
                     walk(&entry.path(), &format!("{name}/"), out)?;
-                } else if let Some(id) = LocalRemote::read_id(&entry.path())? {
+                } else if let Some(id) = read_ref_file(&entry.path())? {
                     out.push((name, id));
                 }
             }
@@ -84,7 +78,7 @@ impl Remote for LocalRemote {
 
     fn read_ref(&self, branch: &str) -> Result<Option<ObjectId>> {
         validate_branch(branch)?;
-        Self::read_id(&self.root.join("refs/heads").join(branch))
+        read_ref_file(&self.root.join("refs/heads").join(branch))
     }
 
     fn put_objects(
@@ -93,19 +87,12 @@ impl Remote for LocalRemote {
         objects: &[ObjectRef],
         progress: &dyn Progress,
     ) -> Result<()> {
-        let sizes = objects
-            .iter()
-            .map(|&(id, kind)| {
-                let path = store.object_path(id, kind);
-                Ok(fs::metadata(&path).at(&path)?.len())
-            })
-            .collect::<Result<Vec<u64>>>()?;
-        progress.start(objects.len(), sizes.iter().sum());
+        progress.start(objects.len(), local_size(store, objects)?);
         // Data objects in parallel, then commits, so a partial copy never shows a commit
         // without its data.
         let split = objects
             .iter()
-            .position(|&(_, kind)| kind == crate::ObjectKind::Json)
+            .position(|&(_, kind)| kind == ObjectKind::Json)
             .unwrap_or(objects.len());
         for part in [&objects[..split], &objects[split..]] {
             part.par_iter().try_for_each(|&obj| -> Result<()> {

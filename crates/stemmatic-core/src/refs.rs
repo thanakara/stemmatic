@@ -93,7 +93,7 @@ impl Store {
 }
 
 /// The commit in ref file `path`, or `None` if there is no such file.
-fn read_ref_file(path: &Path) -> Result<Option<ObjectId>> {
+pub(crate) fn read_ref_file(path: &Path) -> Result<Option<ObjectId>> {
     match fs::read_to_string(path) {
         Ok(text) => text.trim_end().parse().map(Some),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),

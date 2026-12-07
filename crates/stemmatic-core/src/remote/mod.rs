@@ -65,16 +65,6 @@ pub trait Remote: Send + Sync {
     ) -> Result<()>;
 }
 
-impl ObjectKind {
-    fn from_ext(ext: &str) -> Option<Self> {
-        match ext {
-            "arrow" => Some(Self::Arrow),
-            "json" => Some(Self::Json),
-            _ => None,
-        }
-    }
-}
-
 /// Remote-relative path of an object: `objects/<h[0:2]>/<h[2:]>.<ext>` (always `/`).
 pub fn object_key((id, kind): ObjectRef) -> String {
     let hex = id.to_hex();
@@ -88,10 +78,12 @@ pub fn parse_object_key(rest: &str) -> Option<ObjectRef> {
     if fan.len() != 2 {
         return None;
     }
-    Some((
-        format!("{fan}{tail}").parse().ok()?,
-        ObjectKind::from_ext(ext)?,
-    ))
+    let kind = match ext {
+        "arrow" => ObjectKind::Arrow,
+        "json" => ObjectKind::Json,
+        _ => return None,
+    };
+    Some((format!("{fan}{tail}").parse().ok()?, kind))
 }
 
 /// All objects under `dir` (an `objects/` directory); a missing directory is empty.
@@ -121,6 +113,13 @@ pub(crate) fn scan_objects(dir: &Path) -> Result<HashSet<ObjectRef>> {
     Ok(out)
 }
 
+fn local_size(store: &Store, objects: &[ObjectRef]) -> Result<u64> {
+    objects.iter().try_fold(0, |sum, &(id, kind)| {
+        let path = store.object_path(id, kind);
+        Ok(sum + fs::metadata(&path).at(&path)?.len())
+    })
+}
+
 impl Store {
     /// Every object in the store.
     pub fn list_objects(&self) -> Result<HashSet<ObjectRef>> {
@@ -132,14 +131,14 @@ impl Store {
     pub fn import_object(&self, src: &Path, id: ObjectId, kind: ObjectKind) -> Result<()> {
         let mut hasher = blake3::Hasher::new();
         io::copy(&mut File::open(src).at(src)?, &mut hasher).at(src)?;
+        let dest = self.object_path(id, kind);
         if ObjectId::from(hasher.finalize()) != id {
             let _ = fs::remove_file(src);
             return Err(Error::Corrupt {
-                path: self.object_path(id, kind),
+                path: dest,
                 message: "downloaded bytes don't match the object id".into(),
             });
         }
-        let dest = self.object_path(id, kind);
         if dest.is_file() {
             return fs::remove_file(src).at(src);
         }

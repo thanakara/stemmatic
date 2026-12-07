@@ -6,11 +6,10 @@
 //! them locally, then downloads the missing data, so its cost doesn't grow with history depth.
 
 use std::collections::{HashSet, VecDeque};
-use std::fs;
 
-use super::{NoProgress, ObjectRef, Progress, Remote, reachable};
+use super::{NoProgress, ObjectRef, Progress, Remote, local_size, reachable};
 use crate::commit::Commit;
-use crate::error::{Error, IoContext, Result};
+use crate::error::{Error, Result};
 use crate::id::ObjectId;
 use crate::object::ObjectKind;
 use crate::refs::Head;
@@ -123,10 +122,9 @@ pub fn push_delete(
     remote: &dyn Remote,
     branch: &str,
 ) -> Result<ObjectId> {
-    let old = remote.read_ref(branch)?.ok_or_else(|| Error::Remote {
-        remote: name.to_owned(),
-        message: format!("no branch {branch:?} on the remote"),
-    })?;
+    let old = remote
+        .read_ref(branch)?
+        .ok_or_else(|| no_remote_branch(name, branch))?;
     remote.delete_ref(branch)?;
     store.delete_remote_ref(name, branch)?;
     Ok(old)
@@ -222,10 +220,7 @@ pub fn pull(
     let theirs_name = branch.unwrap_or(&local).to_owned();
     let theirs = store
         .read_remote_ref(name, &theirs_name)?
-        .ok_or_else(|| Error::Remote {
-            remote: name.to_owned(),
-            message: format!("no branch {theirs_name:?} on the remote"),
-        })?;
+        .ok_or_else(|| no_remote_branch(name, &theirs_name))?;
 
     let old = store.read_ref(&local)?;
     let new = match old {
@@ -268,9 +263,9 @@ pub fn is_ancestor(store: &Store, ancestor: ObjectId, descendant: ObjectId) -> R
     Ok(false)
 }
 
-fn local_size(store: &Store, objects: &[ObjectRef]) -> Result<u64> {
-    objects.iter().try_fold(0, |sum, &(id, kind)| {
-        let path = store.object_path(id, kind);
-        Ok(sum + fs::metadata(&path).at(&path)?.len())
-    })
+fn no_remote_branch(remote: &str, branch: &str) -> Error {
+    Error::Remote {
+        remote: remote.to_owned(),
+        message: format!("no branch {branch:?} on the remote"),
+    }
 }
