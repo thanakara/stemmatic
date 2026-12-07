@@ -413,25 +413,21 @@ fn switch_to(
             "promoted",
         )
     };
-    let delta = match p.old {
-        Some(_) => format!("; +{} / -{} ids vs {}", p.added, p.removed, p.branch),
-        None => String::new(),
-    };
     if p.up_to_date() {
         println!("{}: already has {revision}'s vectors", p.branch);
-    } else if p.fast_forward {
-        println!(
-            "{}: {} (fast-forward{delta})",
-            p.branch,
-            moved(p.old, p.new)
-        );
     } else {
-        let model = model_name(&Commit::read(&store, p.new)?);
-        println!(
-            "{}: {} ({done} {revision}; now {model}{delta})",
-            p.branch,
-            moved(p.old, p.new)
-        );
+        let delta = if p.old.is_some() {
+            format!("; +{} / -{} ids vs {}", p.added, p.removed, p.branch)
+        } else {
+            String::new()
+        };
+        let how = if p.fast_forward {
+            format!("fast-forward{delta}")
+        } else {
+            let model = model_name(&Commit::read(&store, p.new)?);
+            format!("{done} {revision}; now {model}{delta}")
+        };
+        println!("{}: {} ({how})", p.branch, moved(p.old, p.new));
     }
     for kind in &p.lost_hashes {
         println!("note: {revision} records no {}", kind.name());
@@ -685,10 +681,8 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
         }
         Command::Rm { mut ids, from } => {
             if let Some(path) = from {
-                let text = fs::read_to_string(&path).map_err(|source| Error::Io {
-                    path: path.clone(),
-                    source,
-                })?;
+                let text =
+                    fs::read_to_string(&path).map_err(|source| Error::Io { path, source })?;
                 ids.extend(
                     text.lines()
                         .map(|l| l.trim_end_matches('\r'))
@@ -708,7 +702,7 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
         } => {
             let store = open()?;
             let opts = CommitOptions {
-                message: message.clone(),
+                message,
                 chunker: chunker_fp.map(|fingerprint| Chunker {
                     fingerprint,
                     config: Default::default(),
@@ -721,8 +715,7 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
                 Head::Branch(b) => b,
                 Head::Detached(_) => "HEAD".into(),
             };
-            let first = message.lines().next().unwrap_or_default();
-            println!("[{branch} {}] {first}", id.short());
+            println!("[{branch} {}] {}", id.short(), subject(&opts.message));
             println!(
                 " {} rows, {} segment(s), {} shard(s)",
                 c.stats.count,
@@ -739,7 +732,7 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
             let start = resolve(&store, &revision)?;
             for entry in log(&store, start).take(max_count.unwrap_or(usize::MAX)) {
                 let (id, c) = entry?;
-                print_commit(&id.to_hex(), &id.short(), &c, oneline);
+                print_commit(&id, &c, oneline);
             }
         }
         Command::Status => {
@@ -778,13 +771,11 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
             output,
         } => {
             let store = open()?;
-            let commit = match &at {
-                Some(rev) => Some(resolve(&store, rev)?),
-                None => match resolve(&store, "HEAD") {
-                    Ok(id) => Some(id),
-                    Err(Error::UnbornBranch(_)) => None,
-                    Err(e) => return Err(e),
-                },
+            let rev = at.as_deref().unwrap_or("HEAD");
+            let commit = match resolve(&store, rev) {
+                Ok(id) => Some(id),
+                Err(Error::UnbornBranch(_)) if at.is_none() => None,
+                Err(e) => return Err(e),
             };
             let table = stemmatic_core::table::Table::read_chunks(&chunks)?;
             let opts = stemmatic_core::PlanOptions {
@@ -794,7 +785,7 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
             let p = stemmatic_core::plan(&store, commit, table.ids, table.lineage, &opts)?;
             let against = commit.map_or_else(
                 || "nothing committed".to_owned(),
-                |id| format!("{} ({})", id.short(), at.as_deref().unwrap_or("HEAD")),
+                |id| format!("{} ({rev})", id.short()),
             );
             println!(
                 "plan against {against}: {} new, {} stale, {} deleted, {} unchanged",
@@ -813,13 +804,11 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
                     println!("every chunk is stale: chunker {was} -> {now}");
                 }
                 Some(stemmatic_core::StaleAll::MissingHash(kind)) => println!(
-                    "all kept chunks are stale: the input has no {}, but {} records one",
-                    kind.name(),
-                    at.as_deref().unwrap_or("HEAD")
+                    "all kept chunks are stale: the input has no {}, but {rev} records one",
+                    kind.name()
                 ),
                 Some(stemmatic_core::StaleAll::Unrecorded(kind)) => println!(
-                    "all kept chunks are stale: {} records no {} (added without lineage)",
-                    at.as_deref().unwrap_or("HEAD"),
+                    "all kept chunks are stale: {rev} records no {} (added without lineage)",
                     kind.name()
                 ),
                 None => {}
@@ -898,12 +887,12 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
                 println!("History (newest first):");
                 for change in changes {
                     let c = Commit::read(&store, change.commit)?;
-                    let first = c.message.lines().next().unwrap_or_default();
                     println!(
-                        "  {} {}  {:<24} {first}",
+                        "  {} {}  {:<24} {}",
                         change.commit.short(),
                         c.created_at,
-                        describe_change(change.kind)
+                        describe_change(change.kind),
+                        subject(&c.message)
                     );
                 }
             }
@@ -1097,8 +1086,7 @@ fn print_branches(rows: &[Row], verbose: bool) {
                 } else {
                     format!("[{}] ", r.notes.join("; "))
                 };
-                let subject = c.message.lines().next().unwrap_or_default();
-                line += &format!("  {}  {notes}{subject}", id.short());
+                line += &format!("  {}  {notes}{}", id.short(), subject(&c.message));
             } else if !r.notes.is_empty() {
                 line += &format!("  {}", r.notes.join("; "));
             }
@@ -1214,13 +1202,21 @@ fn describe_change(kind: stemmatic_core::ChangeKind) -> String {
     }
 }
 
-fn print_commit(hex: &str, short: &str, c: &Commit, oneline: bool) {
-    let first = c.message.lines().next().unwrap_or_default();
+fn subject(message: &str) -> &str {
+    message.lines().next().unwrap_or_default()
+}
+
+fn print_commit(id: &stemmatic_core::ObjectId, c: &Commit, oneline: bool) {
     if oneline {
-        println!("{short} {first} ({} rows)", c.stats.count);
+        println!(
+            "{} {} ({} rows)",
+            id.short(),
+            subject(&c.message),
+            c.stats.count
+        );
         return;
     }
-    println!("commit {hex}");
+    println!("commit {id}");
     println!("Date:   {}", c.created_at);
     println!("Space:  {}", describe_space(&c.space.space));
     println!("Rows:   {}", c.stats.count);

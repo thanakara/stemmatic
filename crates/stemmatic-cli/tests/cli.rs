@@ -1,7 +1,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
+use std::sync::Arc;
 
+use arrow_array::{ArrayRef, FixedSizeListArray, Float32Array, RecordBatch, StringArray};
+use arrow_ipc::writer::FileWriter;
+use arrow_schema::{DataType, Field};
 use assert_cmd::Command;
 
 /// numpy-written (3, 4) float32: values arange(12) * 0.5, row-major.
@@ -468,47 +472,29 @@ fn show_commit_and_chunk_lineage() {
     assert!(fails(d, &["show", "a", "--chunk"], 1).contains("no chunk \"a\" in HEAD"));
 }
 
-/// An Arrow IPC table of `(id, text)` rows, with no vectors: the input `plan` takes.
-fn chunk_table(path: &Path, rows: &[(&str, &str)]) {
-    use std::sync::Arc;
-    let schema = Arc::new(arrow_schema::Schema::new(vec![
-        arrow_schema::Field::new("id", arrow_schema::DataType::Utf8, false),
-        arrow_schema::Field::new("text", arrow_schema::DataType::Utf8, false),
-    ]));
-    let ids = arrow_array::StringArray::from_iter_values(rows.iter().map(|r| r.0));
-    let texts = arrow_array::StringArray::from_iter_values(rows.iter().map(|r| r.1));
-    let batch =
-        arrow_array::RecordBatch::try_new(schema.clone(), vec![Arc::new(ids), Arc::new(texts)])
-            .unwrap();
-    let mut w =
-        arrow_ipc::writer::FileWriter::try_new(fs::File::create(path).unwrap(), &schema).unwrap();
+/// An Arrow IPC table of non-nullable `(id, text)` columns, plus `vector` if given.
+fn write_table(path: &Path, rows: &[(&str, &str)], vectors: Option<ArrayRef>) {
+    let ids = StringArray::from_iter_values(rows.iter().map(|r| r.0));
+    let texts = StringArray::from_iter_values(rows.iter().map(|r| r.1));
+    let mut columns: Vec<(&str, ArrayRef)> = vec![("id", Arc::new(ids)), ("text", Arc::new(texts))];
+    columns.extend(vectors.map(|v| ("vector", v)));
+    let batch = RecordBatch::try_from_iter(columns).unwrap();
+    let mut w = FileWriter::try_new(fs::File::create(path).unwrap(), &batch.schema()).unwrap();
     w.write(&batch).unwrap();
     w.finish().unwrap();
 }
 
-/// An Arrow IPC table of `(id, text, vector)` rows with 2-d vectors: vectors with lineage.
+/// `(id, text)` rows with no vectors: the input `plan` takes.
+fn chunk_table(path: &Path, rows: &[(&str, &str)]) {
+    write_table(path, rows, None);
+}
+
+/// `(id, text, vector)` rows with 2-d vectors: vectors with lineage.
 fn vector_table(path: &Path, rows: &[(&str, &str)]) {
-    use arrow_schema::{DataType, Field};
-    use std::sync::Arc;
     let item = Arc::new(Field::new("item", DataType::Float32, false));
-    let schema = Arc::new(arrow_schema::Schema::new(vec![
-        Field::new("id", DataType::Utf8, false),
-        Field::new("text", DataType::Utf8, false),
-        Field::new("vector", DataType::FixedSizeList(item.clone(), 2), false),
-    ]));
-    let ids = arrow_array::StringArray::from_iter_values(rows.iter().map(|r| r.0));
-    let texts = arrow_array::StringArray::from_iter_values(rows.iter().map(|r| r.1));
-    let values = arrow_array::Float32Array::from_iter_values((0..rows.len() * 2).map(|i| i as f32));
-    let vectors = arrow_array::FixedSizeListArray::new(item, 2, Arc::new(values), None);
-    let batch = arrow_array::RecordBatch::try_new(
-        schema.clone(),
-        vec![Arc::new(ids), Arc::new(texts), Arc::new(vectors)],
-    )
-    .unwrap();
-    let mut w =
-        arrow_ipc::writer::FileWriter::try_new(fs::File::create(path).unwrap(), &schema).unwrap();
-    w.write(&batch).unwrap();
-    w.finish().unwrap();
+    let values = Float32Array::from_iter_values((0..rows.len() * 2).map(|i| i as f32));
+    let vectors = FixedSizeListArray::new(item, 2, Arc::new(values), None);
+    write_table(path, rows, Some(Arc::new(vectors)));
 }
 
 #[test]
