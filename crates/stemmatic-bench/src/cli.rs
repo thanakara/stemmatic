@@ -49,6 +49,7 @@ pub struct CliResult {
     pub rows: usize,
     pub dims: usize,
     pub other_dims: usize,
+    /// Relative to the current directory, or the file name alone: no home path in the record.
     pub stem: PathBuf,
     pub steps: Vec<Step>,
     pub versions: Vec<Version>,
@@ -57,10 +58,16 @@ pub struct CliResult {
 struct Session {
     stem: PathBuf,
     repo: PathBuf,
+    /// The absolute work dir, recorded as `<work>` in args and output.
+    work: String,
     steps: Vec<Step>,
 }
 
 impl Session {
+    fn redact(&self, text: &str) -> String {
+        text.replace(&self.work, "<work>")
+    }
+
     /// Run `stem args...` in the repo; fail on a non-zero exit.
     fn run(&mut self, name: &str, args: &[&str]) -> Result<&Step> {
         let out_path = self.repo.with_extension("out.txt");
@@ -84,7 +91,7 @@ impl Session {
             "stem {}: {status}\n{text}",
             args.join(" ")
         );
-        let output = text.lines().last().unwrap_or_default().trim().to_owned();
+        let output = self.redact(text.lines().last().unwrap_or_default().trim());
         let mb = |b: Option<u64>| b.map_or("-".into(), |b| format!("{:.0}", b as f64 / 1e6));
         println!(
             "{name:<34} {seconds:>8.2} {:>9} {:>9}  {output}",
@@ -93,7 +100,7 @@ impl Session {
         );
         self.steps.push(Step {
             name: name.into(),
-            args: args.iter().map(|&a| a.into()).collect(),
+            args: args.iter().map(|a| self.redact(a)).collect(),
             seconds,
             peak_working_set,
             peak_private,
@@ -254,6 +261,7 @@ pub fn run(
     let mut s = Session {
         stem: stem.to_path_buf(),
         repo: repo.clone(),
+        work: work.to_string_lossy().into_owned(),
         steps: Vec::new(),
     };
     println!(
@@ -347,11 +355,16 @@ pub fn run(
     s.run("gc", &["gc"])?;
 
     fs::remove_dir_all(&work)?;
+    let here = std::env::current_dir()?;
+    let stem = match s.stem.strip_prefix(&here) {
+        Ok(rel) => rel.to_path_buf(),
+        Err(_) => s.stem.file_name().unwrap_or_default().into(),
+    };
     Ok(CliResult {
         rows,
         dims,
         other_dims,
-        stem: s.stem,
+        stem,
         steps: s.steps,
         versions,
     })
