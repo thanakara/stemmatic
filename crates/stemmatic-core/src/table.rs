@@ -13,10 +13,9 @@ use arrow_array::{Array, ArrayRef, RecordBatch};
 use arrow_buffer::ScalarBuffer;
 use arrow_schema::{DataType, Schema};
 
-use crate::error::{Error, IoContext, Result};
+use crate::error::{Error, IoContext, Result, bad_file};
 use crate::id::ObjectId;
 use crate::index::Lineage;
-use crate::ingest::bad_file;
 
 type Msg<T> = std::result::Result<T, String>;
 

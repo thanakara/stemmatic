@@ -353,13 +353,6 @@ fn connect(store: &Store, name: &str) -> stemmatic_core::Result<Box<dyn stemmati
     stemmatic_hf::connect(&store.remote_url(name)?)
 }
 
-fn current_branch(store: &Store) -> stemmatic_core::Result<String> {
-    match store.head()? {
-        Head::Branch(branch) => Ok(branch),
-        Head::Detached(_) => Err(Error::DetachedHead),
-    }
-}
-
 /// A commit's model name, or its width when no model was recorded.
 fn model_name(c: &Commit) -> String {
     match &c.space.space.model {
@@ -444,7 +437,10 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
             delete,
         } => {
             let store = open()?;
-            let branch = branch.map_or_else(|| current_branch(&store), Ok)?;
+            let branch = match branch {
+                Some(b) => b,
+                None => stemmatic_core::current_branch(&store)?.ok_or(Error::DetachedHead)?,
+            };
             let target = connect(&store, &remote)?;
             if delete {
                 let old = stemmatic_core::push_delete(&store, &remote, &*target, &branch)?;
@@ -711,10 +707,7 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
             };
             let id = commit(&store, &opts)?;
             let c = Commit::read(&store, id)?;
-            let branch = match store.head()? {
-                Head::Branch(b) => b,
-                Head::Detached(_) => "HEAD".into(),
-            };
+            let branch = stemmatic_core::current_branch(&store)?.unwrap_or_else(|| "HEAD".into());
             println!("[{branch} {}] {}", id.short(), subject(&opts.message));
             println!(
                 " {} rows, {} segment(s), {} shard(s)",

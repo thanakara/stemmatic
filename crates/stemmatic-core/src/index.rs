@@ -79,6 +79,17 @@ impl Lineage {
     }
 }
 
+/// `lineage` must be empty or have one entry per id.
+pub(crate) fn check_lineage_len(lineage: &[Lineage], ids: usize) -> Result<()> {
+    if !lineage.is_empty() && lineage.len() != ids {
+        return Err(Error::InvalidInput(format!(
+            "{} lineage entries for {ids} ids",
+            lineage.len()
+        )));
+    }
+    Ok(())
+}
+
 /// A staged change: a new location (+ lineage) for `chunk_id`, or `None` to delete it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Staged {

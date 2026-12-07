@@ -253,25 +253,24 @@ impl Remote for HfRemote {
             .enumerate()
             .map(|(i, p)| BucketDownload::new(p.clone(), dir.join(i.to_string())))
             .collect();
-        let refs = self
-            .rt
-            .block_on(self.bucket.download_files().files(files).send())
-            .map_err(|e| self.err(e))
-            .and_then(|()| {
-                let mut refs = paths
-                    .iter()
-                    .enumerate()
-                    .map(|(i, path)| {
-                        let bytes = std::fs::read(dir.join(i.to_string())).map_err(|e| {
-                            self.fail(format!("reading downloaded ref {path}: {e}"))
-                        })?;
-                        let branch = path.strip_prefix(&base).unwrap_or(path);
-                        Ok((branch.to_owned(), self.parse_ref(branch, &bytes)?))
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                refs.sort();
-                Ok(refs)
-            });
+        let read = || -> Result<Vec<(String, ObjectId)>> {
+            self.rt
+                .block_on(self.bucket.download_files().files(files).send())
+                .map_err(|e| self.err(e))?;
+            let mut refs = paths
+                .iter()
+                .enumerate()
+                .map(|(i, path)| {
+                    let bytes = std::fs::read(dir.join(i.to_string()))
+                        .map_err(|e| self.fail(format!("reading downloaded ref {path}: {e}")))?;
+                    let branch = path.strip_prefix(&base).unwrap_or(path);
+                    Ok((branch.to_owned(), self.parse_ref(branch, &bytes)?))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            refs.sort();
+            Ok(refs)
+        };
+        let refs = read();
         let _ = std::fs::remove_dir_all(&dir);
         refs
     }

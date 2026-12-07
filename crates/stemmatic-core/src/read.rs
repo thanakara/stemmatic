@@ -62,20 +62,23 @@ pub(crate) fn checked_row(
     Ok(row)
 }
 
+/// Open shard `id`, checking it holds `dims`-wide vectors.
+pub(crate) fn open_shard(store: &Store, id: ObjectId, dims: usize) -> Result<Shard> {
+    let shard = Shard::open(store, id)?;
+    if shard.dims() != dims {
+        let message = format!("shard has {} dims, commit has {dims}", shard.dims());
+        return Err(corrupt_shard(store, id, message));
+    }
+    Ok(shard)
+}
+
 /// Open the shards a commit references, in parallel.
 fn open_shards(store: &Store, commit: &Commit) -> Result<HashMap<ObjectId, Shard>> {
     let dims = commit.space.space.dims;
     commit
         .shards
         .par_iter()
-        .map(|&id| {
-            let shard = Shard::open(store, id)?;
-            if shard.dims() != dims {
-                let message = format!("shard has {} dims, commit has {dims}", shard.dims());
-                return Err(corrupt_shard(store, id, message));
-            }
-            Ok((id, shard))
-        })
+        .map(|&id| Ok((id, open_shard(store, id, dims)?)))
         .collect()
 }
 

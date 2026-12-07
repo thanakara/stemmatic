@@ -26,21 +26,23 @@ impl ObjectId {
     }
 
     pub fn to_hex(&self) -> String {
-        blake3::Hash::from_bytes(self.0)
-            .to_hex()
-            .as_str()
-            .to_owned()
+        self.hex().to_string()
     }
 
     /// First 12 hex characters, for display.
     pub fn short(&self) -> String {
-        self.to_hex()[..Self::SHORT_LEN].to_owned()
+        self.hex()[..Self::SHORT_LEN].to_owned()
+    }
+
+    /// The hex form on the stack (no allocation).
+    fn hex(&self) -> impl std::ops::Deref<Target = str> {
+        blake3::Hash::from_bytes(self.0).to_hex()
     }
 }
 
 impl serde::Serialize for ObjectId {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(&self.to_hex())
+        s.serialize_str(&self.hex())
     }
 }
 
@@ -70,7 +72,7 @@ impl FromStr for ObjectId {
 
 impl fmt::Display for ObjectId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.to_hex())
+        f.write_str(&self.hex())
     }
 }
 

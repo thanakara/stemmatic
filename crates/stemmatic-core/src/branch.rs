@@ -16,7 +16,7 @@ use crate::index::Index;
 use crate::manifest::Record;
 use crate::object::ObjectKind;
 use crate::plan::{HashKind, Upstream};
-use crate::refs::{Head, remove_ref_file, validate_branch};
+use crate::refs::{Head, read_ref_file, remove_ref_file, validate_branch};
 use crate::remote::is_ancestor;
 use crate::rev::resolve;
 use crate::store::Store;
@@ -41,9 +41,10 @@ pub(crate) fn scan_refs(dir: &Path) -> Result<Vec<(String, ObjectId)>> {
             let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
             if entry.file_type().at(&path)?.is_dir() {
                 walk(&path, &format!("{name}/"), out)?;
-            } else if validate_branch(&name).is_ok() {
-                let text = fs::read_to_string(&path).at(&path)?;
-                out.push((name, text.trim_end().parse()?));
+            } else if validate_branch(&name).is_ok()
+                && let Some(id) = read_ref_file(&path)?
+            {
+                out.push((name, id));
             }
         }
         Ok(())

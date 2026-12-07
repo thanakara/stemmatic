@@ -19,7 +19,7 @@ use arrow_array::{
 use arrow_schema::{DataType, Field, Schema};
 use serde::Serialize;
 
-use crate::add::{dir_bytes, ensure_space, id, write_ids, write_npy};
+use crate::add::{dir_bytes, ensure_space, fresh_dir, id, write_ids, write_npy};
 use crate::data;
 
 const BATCH_ROWS: usize = 65_536;
@@ -207,9 +207,7 @@ pub fn run(
 ) -> Result<CliResult> {
     // Absolute: commands run inside the repo.
     let work = std::path::absolute(dir.join(format!("cli-{rows}x{dims}")))?;
-    if work.exists() {
-        fs::remove_dir_all(&work)?;
-    }
+    fresh_dir(&work)?;
     // Inputs (base + 5% of re-embeds + model-b table), the store (main's versions + model-b)
     // and the export, plus ids and hashes per row.
     let (payload, other) = ((rows * dims * 4) as u64, (rows * other_dims * 4) as u64);

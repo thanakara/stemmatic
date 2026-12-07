@@ -95,6 +95,14 @@ pub enum Error {
     Arrow(#[from] arrow_schema::ArrowError),
 }
 
+pub(crate) fn bad_file(path: &Path) -> impl Fn(String) -> Error + use<> {
+    let path = path.to_path_buf();
+    move |message| Error::BadFile {
+        path: path.clone(),
+        message,
+    }
+}
+
 /// Attach the path an I/O error happened on.
 pub(crate) trait IoContext<T> {
     fn at(self, path: &Path) -> Result<T>;

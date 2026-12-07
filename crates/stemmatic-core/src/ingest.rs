@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use arrow_buffer::ScalarBuffer;
 
-use crate::error::{Error, IoContext, Result};
+use crate::error::{IoContext, Result, bad_file};
 
 const NPY_MAGIC: &[u8] = b"\x93NUMPY";
 
@@ -23,14 +23,6 @@ pub struct MatrixFile {
     offset: u64,
     rows: usize,
     dims: usize,
-}
-
-pub(crate) fn bad_file(path: &Path) -> impl Fn(String) -> Error + use<> {
-    let path = path.to_path_buf();
-    move |message| Error::BadFile {
-        path: path.clone(),
-        message,
-    }
 }
 
 /// Fill `buf` from `offset` in `file`.

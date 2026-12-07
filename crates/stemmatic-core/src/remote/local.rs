@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rayon::prelude::*;
 
 use super::{ObjectRef, Progress, Remote, local_size, object_key, scan_objects};
+use crate::branch::scan_refs;
 use crate::error::{IoContext, Result};
 use crate::id::ObjectId;
 use crate::object::ObjectKind;
@@ -32,6 +33,10 @@ impl LocalRemote {
         &self.root
     }
 
+    fn heads(&self) -> PathBuf {
+        self.root.join("refs/heads")
+    }
+
     /// Write `dest` atomically: stage in `<root>/tmp/`, then rename over.
     fn place(&self, dest: &Path, fill: impl FnOnce(&Path) -> io::Result<()>) -> Result<()> {
         let tmp_dir = self.root.join("tmp");
@@ -53,32 +58,12 @@ impl Remote for LocalRemote {
     }
 
     fn list_refs(&self) -> Result<Vec<(String, ObjectId)>> {
-        fn walk(dir: &Path, prefix: &str, out: &mut Vec<(String, ObjectId)>) -> Result<()> {
-            let entries = match fs::read_dir(dir) {
-                Ok(entries) => entries,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-                Err(e) => return Err(e).at(dir),
-            };
-            for entry in entries {
-                let entry = entry.at(dir)?;
-                let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
-                if entry.file_type().at(&entry.path())?.is_dir() {
-                    walk(&entry.path(), &format!("{name}/"), out)?;
-                } else if let Some(id) = read_ref_file(&entry.path())? {
-                    out.push((name, id));
-                }
-            }
-            Ok(())
-        }
-        let mut out = Vec::new();
-        walk(&self.root.join("refs/heads"), "", &mut out)?;
-        out.sort();
-        Ok(out)
+        scan_refs(&self.heads())
     }
 
     fn read_ref(&self, branch: &str) -> Result<Option<ObjectId>> {
         validate_branch(branch)?;
-        read_ref_file(&self.root.join("refs/heads").join(branch))
+        read_ref_file(&self.heads().join(branch))
     }
 
     fn put_objects(
@@ -112,7 +97,7 @@ impl Remote for LocalRemote {
 
     fn put_ref(&self, branch: &str, id: ObjectId, set_head: bool) -> Result<()> {
         validate_branch(branch)?;
-        let path = self.root.join("refs/heads").join(branch);
+        let path = self.heads().join(branch);
         self.place(&path, |tmp| fs::write(tmp, format!("{id}\n")))?;
         let head = self.root.join("HEAD");
         if set_head && !head.exists() {
@@ -125,7 +110,7 @@ impl Remote for LocalRemote {
 
     fn delete_ref(&self, branch: &str) -> Result<()> {
         validate_branch(branch)?;
-        remove_ref_file(&self.root.join("refs/heads"), branch)
+        remove_ref_file(&self.heads(), branch)
     }
 
     fn get_objects(

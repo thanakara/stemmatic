@@ -12,7 +12,7 @@ use crate::commit::Commit;
 use crate::error::Result;
 use crate::id::ObjectId;
 use crate::manifest::{self, ManifestEntry, Record};
-use crate::read::{MISSING_SHARD, checked_row, corrupt_shard};
+use crate::read::{MISSING_SHARD, checked_row, corrupt_shard, open_shard};
 use crate::shard::Shard;
 use crate::store::Store;
 
@@ -72,7 +72,7 @@ impl CommitView {
             .collect();
         let shards: Vec<Shard> = ids
             .par_iter()
-            .map(|&s| Shard::open(store, s))
+            .map(|&s| open_shard(store, s, dims))
             .collect::<Result<_>>()?;
         let rows = records
             .par_iter()
@@ -81,12 +81,7 @@ impl CommitView {
                 let &i = slot
                     .get(&loc.shard)
                     .ok_or_else(|| corrupt_shard(store, loc.shard, MISSING_SHARD))?;
-                let shard = &shards[i as usize];
-                if shard.dims() != dims {
-                    let message = format!("shard has {} dims, commit has {dims}", shard.dims());
-                    return Err(corrupt_shard(store, loc.shard, message));
-                }
-                checked_row(store, shard, &r.chunk_id, loc)?;
+                checked_row(store, &shards[i as usize], &r.chunk_id, loc)?;
                 Ok((i, loc.row))
             })
             .collect::<Result<_>>()?;

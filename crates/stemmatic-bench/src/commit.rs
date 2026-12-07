@@ -22,7 +22,7 @@ use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{Layer, registry};
 
-use crate::add::fresh_dir;
+use crate::add::{fresh_dir, id};
 use crate::data::{self, SplitMix64};
 use crate::diff::model;
 use crate::raw::median;
@@ -146,7 +146,7 @@ pub fn run(
     fresh_dir(&work)?;
     let store = Store::init(&work)?;
     let opts = model("bench/a");
-    let ids: Vec<String> = (0..rows).map(|i| format!("doc{i:09}")).collect();
+    let ids: Vec<String> = (0..rows).map(id).collect();
     let base: ScalarBuffer<f32> = data::vectors(seed, rows, dims).into();
     let message = |case: &str| CommitOptions {
         message: case.to_owned(),

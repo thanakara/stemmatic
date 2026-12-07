@@ -8,12 +8,11 @@
 //! when the input lacks a hash kind the commit records (or the other way round), and
 //! `all_stale` then says which.
 
-use crate::add::check_lineage_len;
 use crate::commit::Commit;
 use crate::error::{Error, Result};
 use crate::history::History;
 use crate::id::ObjectId;
-use crate::index::{Index, Lineage, Model, Space};
+use crate::index::{Index, Lineage, Model, Space, check_lineage_len};
 use crate::manifest;
 use crate::refs::Head;
 use crate::store::Store;

@@ -20,6 +20,7 @@ use crate::index::{Index, Lineage, Location, Space, Staged, space_mismatch};
 use crate::ingest::read_exact_at;
 use crate::manifest::{self, ManifestEntry, Record, Rows, SEG_MAX, SEG_MIN, Segment};
 use crate::object::ObjectKind;
+use crate::read::corrupt_shard;
 use crate::refs::Head;
 use crate::shard::Shard;
 use crate::store::Store;
@@ -494,10 +495,11 @@ fn keep_identical(store: &Store, mut pairs: Vec<(&mut Location, Location)>) -> R
         let path = || store.object_path(loc.shard, ObjectKind::Arrow);
         let (offset, rows, row_bytes) = layout[&loc.shard];
         if loc.row as usize >= rows {
-            return Err(Error::Corrupt {
-                path: path(),
-                message: format!("no row {}", loc.row),
-            });
+            return Err(corrupt_shard(
+                store,
+                loc.shard,
+                format!("no row {}", loc.row),
+            ));
         }
         let file = match files.entry(loc.shard) {
             Entry::Occupied(f) => f.into_mut(),

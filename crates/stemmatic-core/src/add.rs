@@ -14,7 +14,7 @@ use rayon::prelude::*;
 use crate::commit::{self, Commit};
 use crate::error::{Error, Result};
 use crate::id::ObjectId;
-use crate::index::{Index, Lineage, Location, Model, Space, Staged};
+use crate::index::{Index, Lineage, Location, Model, Space, Staged, check_lineage_len};
 use crate::ingest::{Ids, MatrixFile};
 use crate::shard;
 use crate::store::Store;
@@ -96,17 +96,6 @@ pub fn add_with_lineage<S: AsRef<str> + Sync>(
     add_rows(store, ids, dims, lineage, opts, &|start, len| {
         Ok(vectors.slice(start * dims, len * dims))
     })
-}
-
-/// `lineage` must be empty or have one entry per id.
-pub(crate) fn check_lineage_len(lineage: &[Lineage], ids: usize) -> Result<()> {
-    if !lineage.is_empty() && lineage.len() != ids {
-        return Err(Error::InvalidInput(format!(
-            "{} lineage entries for {ids} ids",
-            lineage.len()
-        )));
-    }
-    Ok(())
 }
 
 /// Rows `start..start + len` of the vectors being added, row-major.
