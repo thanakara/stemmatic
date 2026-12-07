@@ -7,7 +7,6 @@
 //! file backs).
 
 use std::fs::{self, File};
-use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -20,7 +19,7 @@ use arrow_array::{
 use arrow_schema::{DataType, Field, Schema};
 use serde::Serialize;
 
-use crate::add::{dir_bytes, ensure_space, write_npy};
+use crate::add::{dir_bytes, ensure_space, id, write_ids, write_npy};
 use crate::data;
 
 const BATCH_ROWS: usize = 65_536;
@@ -147,22 +146,9 @@ fn peak_memory(_: &std::process::Child) -> (Option<u64>, Option<u64>) {
     (None, None)
 }
 
-fn id(i: usize) -> String {
-    format!("doc{i:09}")
-}
-
 fn text_hash(i: usize, edited: bool) -> [u8; 32] {
     let v = if edited { " (edited)" } else { "" };
     *blake3::hash(format!("text of {i}{v}").as_bytes()).as_bytes()
-}
-
-fn write_ids(path: &Path, ids: impl Iterator<Item = usize>) -> Result<()> {
-    let mut f = BufWriter::new(File::create(path)?);
-    for i in ids {
-        writeln!(f, "{}", id(i))?;
-    }
-    f.into_inner()?.sync_all()?;
-    Ok(())
 }
 
 /// Arrow IPC table: `id`, optional `vector` (fixed-size list of f32), `text_hash`.

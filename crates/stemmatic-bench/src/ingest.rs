@@ -18,7 +18,7 @@ use serde::Serialize;
 use stemmatic_core::ingest::{Ids, MatrixFile};
 use stemmatic_core::{AddOptions, Store, add_matrix, shard};
 
-use crate::add::{ensure_space, write_npy};
+use crate::add::{ensure_space, fresh_dir, write_ids, write_npy};
 use crate::data;
 use crate::raw::for_each_parallel;
 
@@ -89,11 +89,7 @@ pub fn run(args: &crate::IngestArgs) -> Result<IngestResult> {
     let ids_path = dir.join("ingest.ids.txt");
     write_npy(&npy, &pool, rows, dims)?;
     drop(pool);
-    let mut f = std::io::BufWriter::new(File::create(&ids_path)?);
-    for i in 0..rows {
-        writeln!(f, "doc{i:09}")?;
-    }
-    f.into_inner()?.sync_all()?;
+    write_ids(&ids_path, 0..rows)?;
     let input = Input {
         data_offset: fs::metadata(&npy)?.len() - payload_bytes,
         dims,
@@ -116,10 +112,7 @@ pub fn run(args: &crate::IngestArgs) -> Result<IngestResult> {
             let case = names[i].as_str();
             std::thread::sleep(rest);
             let out = dir.join(format!("ingest-{i}"));
-            if out.exists() {
-                fs::remove_dir_all(&out)?;
-            }
-            fs::create_dir_all(&out)?;
+            fresh_dir(&out)?;
             let cli = case.starts_with("cli:").then(|| &stem[i - CASES.len()]);
             if let Some(exe) = cli {
                 stem_cmd(exe, &out, &["init"])?;

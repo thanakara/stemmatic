@@ -13,8 +13,7 @@ use anyhow::{Result, ensure};
 use arrow_buffer::ScalarBuffer;
 use serde::Serialize;
 use stemmatic_core::{
-    AddOptions, Commit, CommitOptions, Model, ObjectId, Store, add, checkout, checkout_orphan,
-    commit,
+    Commit, CommitOptions, ObjectId, Store, add, checkout, checkout_orphan, commit,
 };
 use tracing::Subscriber;
 use tracing::span::{Attributes, Id};
@@ -23,7 +22,10 @@ use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{Layer, registry};
 
+use crate::add::fresh_dir;
 use crate::data::{self, SplitMix64};
+use crate::diff::model;
+use crate::raw::median;
 
 /// 2026-01-01T00:00:00Z: a fixed commit time keeps ids reproducible across runs and builds.
 const CREATED_AT: u64 = 1_767_225_600;
@@ -103,11 +105,6 @@ fn cases(rows: usize, seed: u64) -> Vec<(&'static str, Vec<usize>)> {
     ]
 }
 
-fn median(mut xs: Vec<f64>) -> f64 {
-    xs.sort_by(f64::total_cmp);
-    xs[xs.len() / 2]
-}
-
 /// Median duration per phase name across repeats, in first-seen order.
 fn phase_medians(runs: &[Vec<(&'static str, Duration)>]) -> Vec<(String, f64)> {
     let mut names: Vec<&'static str> = Vec::new();
@@ -146,19 +143,9 @@ pub fn run(
     registry().with(phases.clone()).try_init()?;
 
     let work = dir.join(format!("commit-{rows}x{dims}"));
-    if work.exists() {
-        std::fs::remove_dir_all(&work)?;
-    }
-    std::fs::create_dir_all(&work)?;
+    fresh_dir(&work)?;
     let store = Store::init(&work)?;
-    let opts = AddOptions {
-        model: Some(Model {
-            name: "bench/a".into(),
-            revision: None,
-        }),
-        normalized: Some(true),
-        ..AddOptions::default()
-    };
+    let opts = model("bench/a");
     let ids: Vec<String> = (0..rows).map(|i| format!("doc{i:09}")).collect();
     let base: ScalarBuffer<f32> = data::vectors(seed, rows, dims).into();
     let message = |case: &str| CommitOptions {

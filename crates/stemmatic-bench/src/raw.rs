@@ -168,6 +168,11 @@ pub fn timed(f: impl FnOnce() -> Result<()>) -> Result<Duration> {
     Ok(start.elapsed())
 }
 
+pub fn median(mut xs: Vec<f64>) -> f64 {
+    xs.sort_by(f64::total_cmp);
+    xs[xs.len() / 2]
+}
+
 pub fn throughput(bytes: u64, write: Duration, read: Duration) -> Throughput {
     Throughput {
         write_gbps: gbps(bytes, write),

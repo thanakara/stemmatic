@@ -60,27 +60,17 @@ pub fn run(
     // The input .npy, then the raw files or the store (raw ones are deleted first).
     ensure_space(dir, payload_bytes * 2 + payload_bytes / 10)?;
     // One shard's worth of vectors, repeated; ids are unique, so every shard is distinct.
-    let pool: Vec<u8> = data::vectors(seed, shard::rows_per_shard(dims), dims)
-        .iter()
-        .flat_map(|x| x.to_le_bytes())
-        .collect();
+    let pool = data::vectors_le_bytes(seed, shard::rows_per_shard(dims), dims);
 
     let npy_path = dir.join("add-bench.npy");
     let ids_path = dir.join("add-bench-ids.txt");
     write_npy(&npy_path, &pool, rows, dims)?;
-    let mut ids = BufWriter::new(File::create(&ids_path)?);
-    for i in 0..rows {
-        writeln!(ids, "doc{i:09}")?;
-    }
-    ids.into_inner()?.sync_all()?;
+    write_ids(&ids_path, 0..rows)?;
 
     let raw = raw::sharded(dir, &pool, payload_bytes, threads)?;
 
     let workdir = dir.join("stem-add-bench");
-    if workdir.exists() {
-        fs::remove_dir_all(&workdir)?;
-    }
-    fs::create_dir_all(&workdir)?;
+    fresh_dir(&workdir)?;
     let store = Store::init(&workdir)?;
     let npy = MatrixFile::open(&npy_path)?;
     let start = Instant::now();
@@ -182,6 +172,29 @@ pub fn ensure_space(dir: &Path, need: u64) -> Result<()> {
         dir.display(),
         free as f64 / 1e9
     );
+    Ok(())
+}
+
+/// Empty `dir`, creating it if needed.
+pub fn fresh_dir(dir: &Path) -> Result<()> {
+    if dir.exists() {
+        fs::remove_dir_all(dir)?;
+    }
+    fs::create_dir_all(dir)?;
+    Ok(())
+}
+
+pub fn id(i: usize) -> String {
+    format!("doc{i:09}")
+}
+
+/// One [`id`] per line.
+pub fn write_ids(path: &Path, rows: impl Iterator<Item = usize>) -> Result<()> {
+    let mut f = BufWriter::new(File::create(path)?);
+    for i in rows {
+        writeln!(f, "{}", id(i))?;
+    }
+    f.into_inner()?.sync_all()?;
     Ok(())
 }
 

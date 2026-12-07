@@ -11,7 +11,7 @@ mod remote;
 mod shard;
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
@@ -243,15 +243,7 @@ fn main() -> Result<()> {
 fn run_ingest(args: &IngestArgs) -> Result<()> {
     fs::create_dir_all(&args.dir)?;
     let r = ingest::run(args)?;
-    let created_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    let out = args
-        .dir
-        .join("results")
-        .join(format!("ingest-{created_unix}.json"));
-    fs::create_dir_all(out.parent().unwrap())?;
-    fs::write(&out, serde_json::to_string_pretty(&r)?)?;
-    println!("results: {}", out.display());
-    Ok(())
+    save(&args.dir, "ingest", unix_now()?, &r)
 }
 
 fn run_cli(args: &CliArgs) -> Result<()> {
@@ -288,43 +280,19 @@ fn run_cli(args: &CliArgs) -> Result<()> {
             100.0 * v.store_bytes as f64 / v.copies_bytes as f64
         );
     }
-    let created_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    let out = args
-        .dir
-        .join("results")
-        .join(format!("cli-{created_unix}.json"));
-    fs::create_dir_all(out.parent().unwrap())?;
-    fs::write(&out, serde_json::to_string_pretty(&r)?)?;
-    println!("results: {}", out.display());
-    Ok(())
+    save(&args.dir, "cli", unix_now()?, &r)
 }
 
 fn run_diff(args: &DiffArgs) -> Result<()> {
     fs::create_dir_all(&args.dir)?;
     let r = diff::run(&args.dir, args.seed, args.dims, args.other_dims, args.rows)?;
-    let created_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    let out = args
-        .dir
-        .join("results")
-        .join(format!("diff-{created_unix}.json"));
-    fs::create_dir_all(out.parent().unwrap())?;
-    fs::write(&out, serde_json::to_string_pretty(&r)?)?;
-    println!("results: {}", out.display());
-    Ok(())
+    save(&args.dir, "diff", unix_now()?, &r)
 }
 
 fn run_commit(args: &CommitArgs) -> Result<()> {
     fs::create_dir_all(&args.dir)?;
     let r = commit::run(&args.dir, args.seed, args.dims, args.rows, args.repeats)?;
-    let created_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    let out = args
-        .dir
-        .join("results")
-        .join(format!("commit-{created_unix}.json"));
-    fs::create_dir_all(out.parent().unwrap())?;
-    fs::write(&out, serde_json::to_string_pretty(&r)?)?;
-    println!("results: {}", out.display());
-    Ok(())
+    save(&args.dir, "commit", unix_now()?, &r)
 }
 
 fn run_add(args: &AddArgs) -> Result<()> {
@@ -371,15 +339,7 @@ fn run_add(args: &AddArgs) -> Result<()> {
         ),
         None => println!("read vectors(HEAD): skipped"),
     }
-    let created_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    let out = args
-        .dir
-        .join("results")
-        .join(format!("add-{created_unix}.json"));
-    fs::create_dir_all(out.parent().unwrap())?;
-    fs::write(&out, serde_json::to_string_pretty(&r)?)?;
-    println!("results: {}", out.display());
-    Ok(())
+    save(&args.dir, "add", unix_now()?, &r)
 }
 
 fn run_remote(args: &RemoteArgs) -> Result<()> {
@@ -422,15 +382,7 @@ fn run_remote(args: &RemoteArgs) -> Result<()> {
         100.0 * r.incr_push.bytes as f64 / r.full_push.bytes as f64,
         r.verified
     );
-    let created_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    let out = args
-        .dir
-        .join("results")
-        .join(format!("remote-{created_unix}.json"));
-    fs::create_dir_all(out.parent().unwrap())?;
-    fs::write(&out, serde_json::to_string_pretty(&r)?)?;
-    println!("results: {}", out.display());
-    Ok(())
+    save(&args.dir, "remote", unix_now()?, &r)
 }
 
 fn run_shard(args: &ShardArgs) -> Result<()> {
@@ -459,15 +411,7 @@ fn run_shard(args: &ShardArgs) -> Result<()> {
         r.write_ratio * 100.0,
         r.read_ratio * 100.0
     );
-    let created_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    let out = args
-        .dir
-        .join("results")
-        .join(format!("shard-{created_unix}.json"));
-    fs::create_dir_all(out.parent().unwrap())?;
-    fs::write(&out, serde_json::to_string_pretty(&r)?)?;
-    println!("results: {}", out.display());
-    Ok(())
+    save(&args.dir, "shard", unix_now()?, &r)
 }
 
 fn run_raw(args: &RawArgs) -> Result<()> {
@@ -520,7 +464,7 @@ fn run_raw(args: &RawArgs) -> Result<()> {
         }
     }
 
-    let created_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let created_unix = unix_now()?;
     let report = Report {
         kind: "raw",
         created_unix,
@@ -536,12 +480,20 @@ fn run_raw(args: &RawArgs) -> Result<()> {
         io,
         skipped,
     };
-    let out = args
-        .dir
+    save(&args.dir, "raw", created_unix, &report)
+}
+
+fn unix_now() -> Result<u64> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
+}
+
+/// Write `report` to `<dir>/results/<kind>-<created_unix>.json` and print its path.
+fn save(dir: &Path, kind: &str, created_unix: u64, report: &impl Serialize) -> Result<()> {
+    let out = dir
         .join("results")
-        .join(format!("raw-{created_unix}.json"));
+        .join(format!("{kind}-{created_unix}.json"));
     fs::create_dir_all(out.parent().unwrap())?;
-    fs::write(&out, serde_json::to_string_pretty(&report)?)?;
+    fs::write(&out, serde_json::to_string_pretty(report)?)?;
     println!("results: {}", out.display());
     Ok(())
 }

@@ -8,7 +8,9 @@ use anyhow::{Result, ensure};
 use serde::Serialize;
 use stemmatic_core::{AddOptions, CommitOptions, Model, Store, add, checkout_orphan, commit, diff};
 
+use crate::add::fresh_dir;
 use crate::data;
+use crate::raw::median;
 
 #[derive(Serialize)]
 pub struct DiffCase {
@@ -25,7 +27,7 @@ pub struct DiffResult {
     pub cases: Vec<DiffCase>,
 }
 
-fn model(name: &str) -> AddOptions {
+pub fn model(name: &str) -> AddOptions {
     AddOptions {
         model: Some(Model {
             name: name.into(),
@@ -44,10 +46,7 @@ pub fn run(
     rows_n: usize,
 ) -> Result<DiffResult> {
     let work = dir.join(format!("diff-{rows_n}x{dims}"));
-    if work.exists() {
-        std::fs::remove_dir_all(&work)?;
-    }
-    std::fs::create_dir_all(&work)?;
+    fresh_dir(&work)?;
     let store = Store::init(&work)?;
     let ids: Vec<String> = (0..rows_n).map(|i| format!("doc-{i:09}")).collect();
     let none = CommitOptions::default();
@@ -85,7 +84,6 @@ pub fn run(
         ("1% contiguous", b, d, run.len()),
         ("cross-model", a, c, rows_n),
     ] {
-        // Median of 3.
         let mut times = Vec::new();
         let mut reembedded = 0;
         for _ in 0..3 {
@@ -93,8 +91,7 @@ pub fn run(
             reembedded = diff(&store, x, y, 10)?.reembedded;
             times.push(t.elapsed().as_secs_f64());
         }
-        times.sort_by(f64::total_cmp);
-        let seconds = times[1];
+        let seconds = median(times);
         ensure!(reembedded == want, "{case}: {reembedded} re-embedded");
         println!("{case:<14} {seconds:>6.3} s  re-embedded {reembedded}");
         cases.push(DiffCase {

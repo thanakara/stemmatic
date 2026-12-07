@@ -7,6 +7,7 @@ use anyhow::Result;
 use serde::Serialize;
 use stemmatic_core::{Shard, Store, shard};
 
+use crate::add::fresh_dir;
 use crate::{data, raw};
 
 #[derive(Serialize)]
@@ -42,10 +43,7 @@ pub fn run(
     let raw = raw::sharded(dir, &pool, payload_bytes, threads)?;
 
     let workdir = dir.join("stem-shard-bench");
-    if workdir.exists() {
-        fs::remove_dir_all(&workdir)?;
-    }
-    fs::create_dir_all(&workdir)?;
+    fresh_dir(&workdir)?;
     let store = Store::init(&workdir)?;
 
     let written = std::sync::Mutex::new(Vec::with_capacity(shards));

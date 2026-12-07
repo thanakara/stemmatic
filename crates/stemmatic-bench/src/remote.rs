@@ -113,9 +113,7 @@ pub fn run(
     dims: usize,
     keep: bool,
 ) -> Result<RemoteResult> {
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_secs();
+    let ts = crate::unix_now()?;
     let url = format!("hf://buckets/{bucket}/stemmatic-bench/{ts}");
     let remote = HfRemote::open(HfUrl::parse(&url)?)?;
     let work = dir.join(format!("remote-{ts}"));
