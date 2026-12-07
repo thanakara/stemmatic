@@ -1,5 +1,6 @@
 //! Branches: list (with how each relates to the current branch and its upstreams), create,
-//! delete, checkout (HEAD only: there is no working tree) and fast-forward merge. One branch per embedding space is the intended use (Design §2.5).
+//! delete, checkout (HEAD only: there is no working tree) and fast-forward merge. One branch
+//! per embedding space is the intended use (Design §2.5).
 
 use std::collections::HashSet;
 use std::fs;

@@ -35,6 +35,33 @@ pub struct Vectors {
     pub dims: usize,
 }
 
+pub(crate) const MISSING_SHARD: &str = "shard missing from the commit's shard list";
+
+pub(crate) fn corrupt_shard(store: &Store, id: ObjectId, message: impl Into<String>) -> Error {
+    Error::Corrupt {
+        path: store.object_path(id, ObjectKind::Arrow),
+        message: message.into(),
+    }
+}
+
+/// `loc`'s row in `shard`, checked: the row must exist and store `chunk_id`.
+pub(crate) fn checked_row(
+    store: &Store,
+    shard: &Shard,
+    chunk_id: &str,
+    loc: Location,
+) -> Result<usize> {
+    let row = loc.row as usize;
+    if row >= shard.rows() || shard.ids().value(row) != chunk_id {
+        return Err(corrupt_shard(
+            store,
+            loc.shard,
+            format!("row {row} does not hold {chunk_id:?}"),
+        ));
+    }
+    Ok(row)
+}
+
 /// Open the shards a commit references, in parallel.
 fn open_shards(store: &Store, commit: &Commit) -> Result<HashMap<ObjectId, Shard>> {
     let dims = commit.space.space.dims;
@@ -44,36 +71,25 @@ fn open_shards(store: &Store, commit: &Commit) -> Result<HashMap<ObjectId, Shard
         .map(|&id| {
             let shard = Shard::open(store, id)?;
             if shard.dims() != dims {
-                return Err(Error::Corrupt {
-                    path: store.object_path(id, ObjectKind::Arrow),
-                    message: format!("shard has {} dims, commit has {dims}", shard.dims()),
-                });
+                let message = format!("shard has {} dims, commit has {dims}", shard.dims());
+                return Err(corrupt_shard(store, id, message));
             }
             Ok((id, shard))
         })
         .collect()
 }
 
-/// The shard and row holding `chunk_id` at `loc`, checked: the row must exist and store
-/// `chunk_id`.
+/// The shard and row holding `chunk_id` at `loc`, checked as [`checked_row`] does.
 fn locate<'a>(
     store: &Store,
     shards: &'a HashMap<ObjectId, Shard>,
     chunk_id: &str,
     loc: Location,
 ) -> Result<(&'a Shard, usize)> {
-    let corrupt = |message: String| Error::Corrupt {
-        path: store.object_path(loc.shard, ObjectKind::Arrow),
-        message,
-    };
     let shard = shards
         .get(&loc.shard)
-        .ok_or_else(|| corrupt("shard missing from the commit's shard list".into()))?;
-    let row = loc.row as usize;
-    if row >= shard.rows() || shard.ids().value(row) != chunk_id {
-        return Err(corrupt(format!("row {row} does not hold {chunk_id:?}")));
-    }
-    Ok((shard, row))
+        .ok_or_else(|| corrupt_shard(store, loc.shard, MISSING_SHARD))?;
+    Ok((shard, checked_row(store, shard, chunk_id, loc)?))
 }
 
 /// All vectors of `commit_id`, in `chunk_id` order.

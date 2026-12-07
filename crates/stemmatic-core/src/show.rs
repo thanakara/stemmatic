@@ -8,10 +8,10 @@
 //! changed only when `text_hash` does, whether or not the text itself was stored.
 
 use crate::commit::Commit;
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::id::ObjectId;
 use crate::manifest::{self, ManifestEntry, Record};
-use crate::object::ObjectKind;
+use crate::read::checked_row;
 use crate::rev;
 use crate::shard::Shard;
 use crate::store::Store;
@@ -40,15 +40,8 @@ impl Commit {
 
 /// The vector a record points to, read from its (memory-mapped) shard.
 pub fn record_vector(store: &Store, record: &Record) -> Result<Vec<f32>> {
-    let loc = record.location;
-    let shard = Shard::open(store, loc.shard)?;
-    let row = loc.row as usize;
-    if row >= shard.rows() || shard.ids().value(row) != record.chunk_id {
-        return Err(Error::Corrupt {
-            path: store.object_path(loc.shard, ObjectKind::Arrow),
-            message: format!("row {row} does not hold {:?}", record.chunk_id),
-        });
-    }
+    let shard = Shard::open(store, record.location.shard)?;
+    let row = checked_row(store, &shard, &record.chunk_id, record.location)?;
     Ok(shard.vector(row).to_vec())
 }
 

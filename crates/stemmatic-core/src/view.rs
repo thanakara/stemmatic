@@ -9,10 +9,10 @@ use std::collections::{HashMap, HashSet};
 use rayon::prelude::*;
 
 use crate::commit::Commit;
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::id::ObjectId;
 use crate::manifest::{self, ManifestEntry, Record};
-use crate::object::ObjectKind;
+use crate::read::{MISSING_SHARD, checked_row, corrupt_shard};
 use crate::shard::Shard;
 use crate::store::Store;
 
@@ -61,10 +61,7 @@ impl CommitView {
                 .iter()
                 .find(|s| commit.shards.binary_search(s).is_err())
             {
-                return Err(Error::Corrupt {
-                    path: store.object_path(s, ObjectKind::Arrow),
-                    message: "shard missing from the commit's shard list".into(),
-                });
+                return Err(corrupt_shard(store, s, MISSING_SHARD));
             }
             seen.into_iter().collect()
         };
@@ -81,24 +78,15 @@ impl CommitView {
             .par_iter()
             .map(|r| {
                 let loc = r.location;
-                let corrupt = |message: String| Error::Corrupt {
-                    path: store.object_path(loc.shard, ObjectKind::Arrow),
-                    message,
-                };
                 let &i = slot
                     .get(&loc.shard)
-                    .ok_or_else(|| corrupt("shard missing from the commit's shard list".into()))?;
+                    .ok_or_else(|| corrupt_shard(store, loc.shard, MISSING_SHARD))?;
                 let shard = &shards[i as usize];
-                let row = loc.row as usize;
                 if shard.dims() != dims {
-                    return Err(corrupt(format!(
-                        "shard has {} dims, commit has {dims}",
-                        shard.dims()
-                    )));
+                    let message = format!("shard has {} dims, commit has {dims}", shard.dims());
+                    return Err(corrupt_shard(store, loc.shard, message));
                 }
-                if row >= shard.rows() || shard.ids().value(row) != r.chunk_id {
-                    return Err(corrupt(format!("row {row} does not hold {:?}", r.chunk_id)));
-                }
+                checked_row(store, shard, &r.chunk_id, loc)?;
                 Ok((i, loc.row))
             })
             .collect::<Result<_>>()?;
