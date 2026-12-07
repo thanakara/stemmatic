@@ -2,12 +2,13 @@
 //! a token, and `STEM_TEST_BUCKET=<owner>/<bucket>`. Run with `make remote-e2e`.
 //! Everything goes under a unique `stemmatic-e2e/<ts>` prefix, deleted afterwards.
 
+use std::collections::HashSet;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use arrow_buffer::ScalarBuffer;
 use stemmatic_core::{
-    AddOptions, CommitOptions, NoProgress, ObjectId, Remote, Store, add, commit, log, pull, push,
-    vectors,
+    AddOptions, CommitOptions, NoProgress, ObjectId, ObjectRef, Progress, Remote, Result, Store,
+    add, commit, log, pull, push, vectors,
 };
 use stemmatic_hf::{HfRemote, HfUrl};
 
@@ -22,37 +23,25 @@ fn timed<T>(what: &str, f: impl FnOnce() -> T) -> T {
 }
 
 impl Remote for Timed<'_> {
-    fn list_objects(
-        &self,
-    ) -> stemmatic_core::Result<std::collections::HashSet<stemmatic_core::ObjectRef>> {
+    fn list_objects(&self) -> Result<HashSet<ObjectRef>> {
         timed("list_objects", || self.0.list_objects())
     }
-    fn list_refs(&self) -> stemmatic_core::Result<Vec<(String, ObjectId)>> {
+    fn list_refs(&self) -> Result<Vec<(String, ObjectId)>> {
         timed("list_refs", || self.0.list_refs())
     }
-    fn read_ref(&self, b: &str) -> stemmatic_core::Result<Option<ObjectId>> {
+    fn read_ref(&self, b: &str) -> Result<Option<ObjectId>> {
         timed("read_ref", || self.0.read_ref(b))
     }
-    fn put_objects(
-        &self,
-        s: &Store,
-        o: &[stemmatic_core::ObjectRef],
-        p: &dyn stemmatic_core::Progress,
-    ) -> stemmatic_core::Result<()> {
+    fn put_objects(&self, s: &Store, o: &[ObjectRef], p: &dyn Progress) -> Result<()> {
         timed("put_objects", || self.0.put_objects(s, o, p))
     }
-    fn put_ref(&self, b: &str, id: ObjectId, h: bool) -> stemmatic_core::Result<()> {
+    fn put_ref(&self, b: &str, id: ObjectId, h: bool) -> Result<()> {
         timed("put_ref", || self.0.put_ref(b, id, h))
     }
-    fn delete_ref(&self, b: &str) -> stemmatic_core::Result<()> {
+    fn delete_ref(&self, b: &str) -> Result<()> {
         timed("delete_ref", || self.0.delete_ref(b))
     }
-    fn get_objects(
-        &self,
-        s: &Store,
-        o: &[stemmatic_core::ObjectRef],
-        p: &dyn stemmatic_core::Progress,
-    ) -> stemmatic_core::Result<()> {
+    fn get_objects(&self, s: &Store, o: &[ObjectRef], p: &dyn Progress) -> Result<()> {
         timed("get_objects", || self.0.get_objects(s, o, p))
     }
 }

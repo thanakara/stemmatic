@@ -2809,7 +2809,6 @@ dependencies = [
  "stemmatic-core",
  "tempfile",
  "tokio",
- "tracing",
 ]
 
 [[package]]

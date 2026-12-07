@@ -8,8 +8,8 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::Mutex;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, mpsc};
 
 use futures::StreamExt;
 use hf_hub::buckets::{BucketDownload, BucketTreeEntry, BucketUpload};
@@ -104,8 +104,26 @@ impl HfRemote {
         }
     }
 
+    fn ref_key(&self, branch: &str) -> String {
+        self.key(&format!("refs/heads/{branch}"))
+    }
+
     fn err(&self, e: HFError) -> Error {
         remote_err(&self.url, e)
+    }
+
+    fn fail(&self, message: String) -> Error {
+        Error::Remote {
+            remote: self.url.to_string(),
+            message,
+        }
+    }
+
+    fn parse_ref(&self, branch: &str, bytes: &[u8]) -> Result<ObjectId> {
+        std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|text| text.trim_end().parse().ok())
+            .ok_or_else(|| self.fail(format!("ref {branch} doesn't hold a commit id")))
     }
 
     /// Every file under `rel` (recursive), as bucket paths.
@@ -212,10 +230,6 @@ fn remote_err(url: &HfUrl, e: HFError) -> Error {
     }
 }
 
-fn parse_id(text: &[u8]) -> Option<ObjectId> {
-    std::str::from_utf8(text).ok()?.trim_end().parse().ok()
-}
-
 impl Remote for HfRemote {
     fn list_objects(&self) -> Result<HashSet<ObjectRef>> {
         let base = self.key("objects/");
@@ -239,40 +253,33 @@ impl Remote for HfRemote {
             .enumerate()
             .map(|(i, p)| BucketDownload::new(p.clone(), dir.join(i.to_string())))
             .collect();
-        let result = self
+        let refs = self
             .rt
             .block_on(self.bucket.download_files().files(files).send())
-            .map_err(|e| self.err(e));
-        let refs = result.and_then(|()| {
-            let mut out = Vec::new();
-            for (i, path) in paths.iter().enumerate() {
-                let file = dir.join(i.to_string());
-                let bytes = std::fs::read(&file).map_err(|e| Error::Remote {
-                    remote: self.url.to_string(),
-                    message: format!("reading downloaded ref {path}: {e}"),
-                })?;
-                let branch = path.strip_prefix(&base).unwrap_or(path);
-                let id = parse_id(&bytes).ok_or_else(|| Error::Remote {
-                    remote: self.url.to_string(),
-                    message: format!("ref {branch} doesn't hold a commit id"),
-                })?;
-                out.push((branch.to_owned(), id));
-            }
-            out.sort();
-            Ok(out)
-        });
+            .map_err(|e| self.err(e))
+            .and_then(|()| {
+                let mut refs = paths
+                    .iter()
+                    .enumerate()
+                    .map(|(i, path)| {
+                        let bytes = std::fs::read(dir.join(i.to_string())).map_err(|e| {
+                            self.fail(format!("reading downloaded ref {path}: {e}"))
+                        })?;
+                        let branch = path.strip_prefix(&base).unwrap_or(path);
+                        Ok((branch.to_owned(), self.parse_ref(branch, &bytes)?))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                refs.sort();
+                Ok(refs)
+            });
         let _ = std::fs::remove_dir_all(&dir);
         refs
     }
 
     fn read_ref(&self, branch: &str) -> Result<Option<ObjectId>> {
-        let Some(bytes) = self.read_small(self.key(&format!("refs/heads/{branch}")))? else {
-            return Ok(None);
-        };
-        parse_id(&bytes).map(Some).ok_or_else(|| Error::Remote {
-            remote: self.url.to_string(),
-            message: format!("ref {branch} doesn't hold a commit id"),
-        })
+        self.read_small(self.ref_key(branch))?
+            .map(|bytes| self.parse_ref(branch, &bytes))
+            .transpose()
     }
 
     fn put_objects(
@@ -314,10 +321,9 @@ impl Remote for HfRemote {
             })
             .collect();
         if let Some(missing) = keys.iter().find(|k| !found.contains(*k)) {
-            return Err(Error::Remote {
-                remote: self.url.to_string(),
-                message: format!("upload of {missing} was not registered; push again"),
-            });
+            return Err(self.fail(format!(
+                "upload of {missing} was not registered; push again"
+            )));
         }
         Ok(())
     }
@@ -328,15 +334,14 @@ impl Remote for HfRemote {
             let head = format!("ref: refs/heads/{branch}\n");
             self.upload_bytes(self.key("HEAD"), head.into_bytes())?;
         }
-        let key = self.key(&format!("refs/heads/{branch}"));
-        self.upload_bytes(key, format!("{id}\n").into_bytes())
+        self.upload_bytes(self.ref_key(branch), format!("{id}\n").into_bytes())
     }
 
     fn delete_ref(&self, branch: &str) -> Result<()> {
-        let key = self.key(&format!("refs/heads/{branch}"));
+        let paths = vec![self.ref_key(branch)];
         match self
             .rt
-            .block_on(self.bucket.delete_files().paths(vec![key]).send())
+            .block_on(self.bucket.delete_files().paths(paths).send())
         {
             Ok(_) | Err(HFError::EntryNotFound { .. }) => Ok(()),
             Err(e) => Err(self.err(e)),
@@ -385,8 +390,8 @@ impl Remote for HfRemote {
 
 /// A fresh temp directory for batched small downloads.
 fn tempfile_dir() -> Result<PathBuf> {
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("stemmatic-refs-{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| Error::Remote {
         remote: "local".into(),
@@ -403,7 +408,7 @@ enum Tick {
 /// Bridges hf-hub's `'static` progress handler to a borrowed [`Progress`]: the handler sends
 /// byte deltas over a channel that a scoped thread forwards.
 struct Forward {
-    tx: Mutex<mpsc::Sender<Tick>>,
+    tx: mpsc::Sender<Tick>,
     done: Mutex<u64>,
 }
 
@@ -411,7 +416,7 @@ impl Forward {
     fn completed(&self, bytes: u64) {
         let mut done = self.done.lock().unwrap();
         if bytes > *done {
-            let _ = self.tx.lock().unwrap().send(Tick::Advance(bytes - *done));
+            let _ = self.tx.send(Tick::Advance(bytes - *done));
             *done = bytes;
         }
     }
@@ -428,11 +433,7 @@ impl ProgressHandler for Forward {
                 total_files,
                 total_bytes,
             }) => {
-                let _ = self
-                    .tx
-                    .lock()
-                    .unwrap()
-                    .send(Tick::Start(*total_files, *total_bytes));
+                let _ = self.tx.send(Tick::Start(*total_files, *total_bytes));
             }
             ProgressEvent::Upload(UploadEvent::Progress {
                 bytes_completed, ..
@@ -451,7 +452,7 @@ fn with_progress<T>(
 ) -> T {
     let (tx, rx) = mpsc::channel();
     let handler = Forward {
-        tx: Mutex::new(tx),
+        tx,
         done: Mutex::new(0),
     };
     std::thread::scope(|s| {
