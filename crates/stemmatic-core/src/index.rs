@@ -3,6 +3,7 @@
 //! Entries are kept sorted by `chunk_id` and unique, so `commit` can merge them with the
 //! parent manifest in one linear pass. The index is replaced atomically on every change.
 
+use std::cmp::Ordering;
 use std::fs;
 use std::io::{Cursor, ErrorKind};
 use std::sync::Arc;
@@ -294,12 +295,12 @@ impl Index {
         loop {
             let take_new = match (old.peek(), new.peek()) {
                 (Some(o), Some(n)) => match o.chunk_id.cmp(&n.chunk_id) {
-                    std::cmp::Ordering::Less => false,
-                    std::cmp::Ordering::Equal => {
+                    Ordering::Less => false,
+                    Ordering::Equal => {
                         old.next();
                         true
                     }
-                    std::cmp::Ordering::Greater => true,
+                    Ordering::Greater => true,
                 },
                 (Some(_), None) => false,
                 (None, Some(_)) => true,
@@ -317,12 +318,13 @@ impl Index {
 pub(crate) fn space_mismatch(holder: &str, have: &Space, other: &Space) -> Error {
     let mut parts = Vec::new();
     if have.model != other.model {
-        parts.push(have.model.as_ref().map_or("without a model".into(), |m| {
-            let name = &m.name;
-            m.revision
-                .as_ref()
-                .map_or(format!("model {name}"), |r| format!("model {name}@{r}"))
-        }));
+        parts.push(match &have.model {
+            None => "without a model".into(),
+            Some(m) => match &m.revision {
+                None => format!("model {}", m.name),
+                Some(r) => format!("model {}@{r}", m.name),
+            },
+        });
     }
     if have.dims != other.dims {
         parts.push(format!("{}-d", have.dims));

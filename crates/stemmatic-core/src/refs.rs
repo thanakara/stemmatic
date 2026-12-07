@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::error::{Error, IoContext, Result};
 use crate::id::ObjectId;
@@ -47,51 +47,57 @@ impl Store {
     /// Commit a branch points to, or `None` if the branch has no commits yet.
     pub fn read_ref(&self, branch: &str) -> Result<Option<ObjectId>> {
         validate_branch(branch)?;
-        let path = self.root().join("refs/heads").join(branch);
-        match fs::read_to_string(&path) {
-            Ok(text) => text.trim_end().parse().map(Some),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e).at(&path),
-        }
+        read_ref_file(&self.root().join("refs/heads").join(branch))
     }
 
     /// Last known commit of `branch` on `remote` (updated by fetch and push).
     pub fn read_remote_ref(&self, remote: &str, branch: &str) -> Result<Option<ObjectId>> {
-        validate_remote(remote)?;
+        let dir = self.remote_refs_dir(remote)?;
         validate_branch(branch)?;
-        let path = self.root().join("refs/remotes").join(remote).join(branch);
-        match fs::read_to_string(&path) {
-            Ok(text) => text.trim_end().parse().map(Some),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e).at(&path),
-        }
+        read_ref_file(&dir.join(branch))
     }
 
     pub fn write_remote_ref(&self, remote: &str, branch: &str, id: ObjectId) -> Result<()> {
-        validate_remote(remote)?;
+        let dir = self.remote_refs_dir(remote)?;
         validate_branch(branch)?;
-        let path = self.root().join("refs/remotes").join(remote).join(branch);
-        self.write_atomic(&path, format!("{id}\n").as_bytes())
+        self.write_ref_file(&dir.join(branch), id)
     }
 
     /// Every tracking ref of `remote` as (branch, last known commit), sorted by branch.
     pub fn remote_refs(&self, remote: &str) -> Result<Vec<(String, ObjectId)>> {
-        validate_remote(remote)?;
-        crate::branch::scan_refs(&self.root().join("refs/remotes").join(remote))
+        crate::branch::scan_refs(&self.remote_refs_dir(remote)?)
     }
 
     /// Forget `<remote>/<branch>`, e.g. after the branch was deleted on the remote.
     pub fn delete_remote_ref(&self, remote: &str, branch: &str) -> Result<()> {
-        validate_remote(remote)?;
+        let dir = self.remote_refs_dir(remote)?;
         validate_branch(branch)?;
-        remove_ref_file(&self.root().join("refs/remotes").join(remote), branch)
+        remove_ref_file(&dir, branch)
     }
 
     /// Point `branch` at `id`, atomically.
     pub fn write_ref(&self, branch: &str, id: ObjectId) -> Result<()> {
         validate_branch(branch)?;
-        let path = self.root().join("refs/heads").join(branch);
-        self.write_atomic(&path, format!("{id}\n").as_bytes())
+        self.write_ref_file(&self.root().join("refs/heads").join(branch), id)
+    }
+
+    /// `refs/remotes/<remote>`, after checking the remote name.
+    fn remote_refs_dir(&self, remote: &str) -> Result<PathBuf> {
+        validate_remote(remote)?;
+        Ok(self.root().join("refs/remotes").join(remote))
+    }
+
+    fn write_ref_file(&self, path: &Path, id: ObjectId) -> Result<()> {
+        self.write_atomic(path, format!("{id}\n").as_bytes())
+    }
+}
+
+/// The commit in ref file `path`, or `None` if there is no such file.
+fn read_ref_file(path: &Path) -> Result<Option<ObjectId>> {
+    match fs::read_to_string(path) {
+        Ok(text) => text.trim_end().parse().map(Some),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).at(path),
     }
 }
 

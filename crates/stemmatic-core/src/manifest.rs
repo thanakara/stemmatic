@@ -118,8 +118,7 @@ pub fn segment_shards(store: &Store, id: ObjectId) -> Result<HashSet<ObjectId>> 
             .column(1)
             .as_dictionary::<UInt32Type>()
             .values()
-            .clone();
-        let values = values.as_fixed_size_binary();
+            .as_fixed_size_binary();
         out.extend(
             (0..values.len())
                 .map(|i| ObjectId::from_bytes(values.value(i).try_into().expect("32 bytes"))),

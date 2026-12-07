@@ -43,9 +43,6 @@ fn resolve_base(store: &Store, base: &str) -> Result<ObjectId> {
             Head::Detached(id) => Ok(id),
         };
     }
-    let is_hex = base.len() >= MIN_PREFIX
-        && base.len() <= ObjectId::HEX_LEN
-        && base.bytes().all(|b| b.is_ascii_hexdigit());
     // A branch shadows a hash prefix.
     match store.read_ref(base) {
         Ok(Some(id)) => return Ok(id),
@@ -58,6 +55,8 @@ fn resolve_base(store: &Store, base: &str) -> Result<ObjectId> {
     {
         return Ok(id);
     }
+    let is_hex = (MIN_PREFIX..=ObjectId::HEX_LEN).contains(&base.len())
+        && base.bytes().all(|b| b.is_ascii_hexdigit());
     if is_hex {
         resolve_prefix(store, &base.to_ascii_lowercase())
     } else {
@@ -67,20 +66,19 @@ fn resolve_base(store: &Store, base: &str) -> Result<ObjectId> {
 
 /// Find the unique commit whose id starts with `prefix` (lowercase hex, >= 4 chars).
 fn resolve_prefix(store: &Store, prefix: &str) -> Result<ObjectId> {
+    let unknown = || Error::UnknownRevision(prefix.to_owned());
     if prefix.len() == ObjectId::HEX_LEN {
         let id: ObjectId = prefix.parse()?;
         return if store.has(id, ObjectKind::Json) {
             Ok(id)
         } else {
-            Err(Error::UnknownRevision(prefix.to_owned()))
+            Err(unknown())
         };
     }
     let dir = store.root().join("objects").join(&prefix[..2]);
     let entries = match fs::read_dir(&dir) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            return Err(Error::UnknownRevision(prefix.to_owned()));
-        }
+        Err(e) if e.kind() == ErrorKind::NotFound => return Err(unknown()),
         Err(e) => return Err(e).at(&dir),
     };
     let mut matches = Vec::new();
@@ -94,7 +92,7 @@ fn resolve_prefix(store: &Store, prefix: &str) -> Result<ObjectId> {
         }
     }
     match matches.len() {
-        0 => Err(Error::UnknownRevision(prefix.to_owned())),
+        0 => Err(unknown()),
         1 => matches[0].parse(),
         count => Err(Error::AmbiguousRevision {
             prefix: prefix.to_owned(),

@@ -5,8 +5,6 @@ use std::str::FromStr;
 
 use crate::error::Error;
 
-const HEX: &[u8; 16] = b"0123456789abcdef";
-
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ObjectId([u8; 32]);
 
@@ -28,12 +26,10 @@ impl ObjectId {
     }
 
     pub fn to_hex(&self) -> String {
-        let mut s = String::with_capacity(Self::HEX_LEN);
-        for b in self.0 {
-            s.push(HEX[usize::from(b >> 4)] as char);
-            s.push(HEX[usize::from(b & 0xf)] as char);
-        }
-        s
+        blake3::Hash::from_bytes(self.0)
+            .to_hex()
+            .as_str()
+            .to_owned()
     }
 
     /// First 12 hex characters, for display.
@@ -64,22 +60,11 @@ impl From<blake3::Hash> for ObjectId {
 impl FromStr for ObjectId {
     type Err = Error;
 
+    /// 64 hex characters, either case.
     fn from_str(s: &str) -> Result<Self, Error> {
-        let invalid = || Error::InvalidObjectId(s.to_owned());
-        if s.len() != Self::HEX_LEN {
-            return Err(invalid());
-        }
-        let nibble = |c: u8| {
-            (c as char)
-                .to_digit(16)
-                .map(|d| d as u8)
-                .ok_or_else(invalid)
-        };
-        let mut out = [0u8; 32];
-        for (byte, [hi, lo]) in out.iter_mut().zip(s.as_bytes().as_chunks::<2>().0) {
-            *byte = nibble(*hi)? << 4 | nibble(*lo)?;
-        }
-        Ok(Self(out))
+        blake3::Hash::from_hex(s)
+            .map(Self::from)
+            .map_err(|_| Error::InvalidObjectId(s.to_owned()))
     }
 }
 
