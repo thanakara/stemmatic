@@ -93,7 +93,7 @@ class Plan:
     """Why every kept chunk is stale: "model" or "chunker" (it changed), "text_hash" /
     "source_hash" (the input has none of that hash, but the commit records it), or
     "unrecorded_text_hash" / "unrecorded_source_hash" (the input has that hash, but the commit
-    records none: its vectors were added without lineage)."""
+    records none, e.g. its vectors were added without lineage)."""
 
 
 @dataclass(frozen=True)

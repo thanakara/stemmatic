@@ -801,7 +801,7 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
                     kind.name()
                 ),
                 Some(stemmatic_core::StaleAll::Unrecorded(kind)) => println!(
-                    "all kept chunks are stale: {rev} records no {} (added without lineage)",
+                    "all kept chunks are stale: {rev} records no {}",
                     kind.name()
                 ),
                 None => {}

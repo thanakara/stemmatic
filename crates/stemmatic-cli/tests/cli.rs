@@ -565,7 +565,8 @@ fn status_and_plan() {
     let p = ok(d, &["plan", "chunks.arrow"]);
     assert!(p.contains("0 new, 3 stale, 0 deleted, 0 unchanged"), "{p}");
     assert!(
-        p.contains("all kept chunks are stale: HEAD records no text_hash (added without lineage)"),
+        p.lines()
+            .any(|l| l == "all kept chunks are stale: HEAD records no text_hash"),
         "{p}"
     );
 

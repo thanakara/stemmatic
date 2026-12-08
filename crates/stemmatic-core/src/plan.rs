@@ -58,7 +58,7 @@ pub enum StaleAll {
     /// emitting `source_hash`).
     MissingHash(HashKind),
     /// The other way round: the input has hashes of this kind, but the commit records none
-    /// for any kept chunk (its vectors were added without lineage).
+    /// for any kept chunk (e.g. its vectors were added without lineage).
     Unrecorded(HashKind),
 }
 
