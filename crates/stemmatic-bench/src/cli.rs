@@ -2,13 +2,18 @@
 //! session, and what 5 versions (1% re-embedded each) cost on disk vs a copy per version.
 //!
 //! Every command is a fresh process, as a user runs it, so the numbers include startup and
-//! opening the store. Memory is read from the exited process (Windows only): peak working set
-//! (RAM touched, mapped file pages included) and peak private bytes (heap and other memory no
-//! file backs).
+//! opening the store. Memory is read after exit (Windows only) from a job object holding the
+//! process and every process it starts, so a launcher (pip's `stem.exe`, a venv's `python.exe`)
+//! counts the Python process doing the work: peak private bytes (heap and other memory no file
+//! backs, the whole job at once) and peak working set (RAM touched, mapped file pages
+//! included). Windows keeps no job-wide working-set peak, so that column stays empty when the
+//! command ran in more than one process.
 
 use std::fs::{self, File};
+#[cfg(windows)]
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -82,9 +87,10 @@ impl Session {
             .stdin(Stdio::null())
             .spawn()
             .with_context(|| format!("run {}", self.stem.display()))?;
+        let job = Job::assign(&child)?;
         let status = child.wait()?;
         let seconds = start.elapsed().as_secs_f64();
-        let (peak_working_set, peak_private) = peak_memory(&child);
+        let (peak_working_set, peak_private) = job.peak_memory(&child);
         let text = fs::read_to_string(&out_path)?;
         ensure!(
             status.success(),
@@ -115,9 +121,10 @@ pub fn measure(cmd: &[String]) -> Result<()> {
     let (exe, args) = cmd.split_first().context("no command given")?;
     let start = Instant::now();
     let mut child = Command::new(exe).args(args).spawn()?;
+    let job = Job::assign(&child)?;
     let status = child.wait()?;
     let seconds = start.elapsed().as_secs_f64();
-    let (ws, private) = peak_memory(&child);
+    let (ws, private) = job.peak_memory(&child);
     let mb = |b: Option<u64>| b.map_or("-".into(), |b| format!("{:.0} MB", b as f64 / 1e6));
     println!(
         "{status}: {seconds:.2} s, peak working set {}, peak private {}",
@@ -128,8 +135,81 @@ pub fn measure(cmd: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// A job object holding a spawned command and every process it starts.
 #[cfg(windows)]
-fn peak_memory(child: &std::process::Child) -> (Option<u64>, Option<u64>) {
+struct Job(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Job {
+    /// Call right after spawn: a launcher starts its worker only after its own startup, and
+    /// processes inherit the job.
+    fn assign(child: &Child) -> Result<Self> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+        // SAFETY: no attributes and no name; `Job` closes the handle on drop.
+        let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        ensure!(
+            !handle.is_null(),
+            "job object: {}",
+            io::Error::last_os_error()
+        );
+        let job = Self(handle);
+        // SAFETY: both handles are open; `child` still owns its handle.
+        let ok = unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle()) };
+        ensure!(ok != 0, "job object: {}", io::Error::last_os_error());
+        Ok(job)
+    }
+
+    /// `T` must be the plain C struct Windows returns for `class`.
+    fn query<T>(
+        &self,
+        class: windows_sys::Win32::System::JobObjects::JOBOBJECTINFOCLASS,
+    ) -> Option<T> {
+        use windows_sys::Win32::System::JobObjects::QueryInformationJobObject;
+        // SAFETY: the job info structs are plain integers, valid all-zero, and `size` bounds the
+        // write.
+        let mut info: T = unsafe { std::mem::zeroed() };
+        let size = size_of::<T>() as u32;
+        let ok = unsafe {
+            QueryInformationJobObject(
+                self.0,
+                class,
+                (&raw mut info).cast(),
+                size,
+                std::ptr::null_mut(),
+            )
+        };
+        (ok != 0).then_some(info)
+    }
+
+    /// Peak working set (the spawned process's own, kept only when it was the job's only
+    /// process) and peak private bytes (the job's peak commit charge).
+    fn peak_memory(&self, child: &Child) -> (Option<u64>, Option<u64>) {
+        use windows_sys::Win32::System::JobObjects::{
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
+        };
+        let limits: Option<JOBOBJECT_EXTENDED_LIMIT_INFORMATION> =
+            self.query(JobObjectExtendedLimitInformation);
+        let counts: Option<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION> =
+            self.query(JobObjectBasicAccountingInformation);
+        let ws = counts
+            .filter(|c| c.TotalProcesses == 1)
+            .and_then(|_| peak_working_set(child));
+        (ws, limits.map(|l| l.PeakJobMemoryUsed as u64))
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Job {
+    fn drop(&mut self) {
+        // SAFETY: the handle is open and owned by `self`.
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
+#[cfg(windows)]
+fn peak_working_set(child: &Child) -> Option<u64> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::System::ProcessStatus::{
         GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
@@ -139,18 +219,21 @@ fn peak_memory(child: &std::process::Child) -> (Option<u64>, Option<u64>) {
     // stays queryable after the process exits.
     let mut c: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
     let ok = unsafe { GetProcessMemoryInfo(child.as_raw_handle(), &mut c, cb) };
-    if ok == 0 {
-        return (None, None);
-    }
-    (
-        Some(c.PeakWorkingSetSize as u64),
-        Some(c.PeakPagefileUsage as u64),
-    )
+    (ok != 0).then_some(c.PeakWorkingSetSize as u64)
 }
 
 #[cfg(not(windows))]
-fn peak_memory(_: &std::process::Child) -> (Option<u64>, Option<u64>) {
-    (None, None)
+struct Job;
+
+#[cfg(not(windows))]
+impl Job {
+    fn assign(_: &Child) -> Result<Self> {
+        Ok(Self)
+    }
+
+    fn peak_memory(&self, _: &Child) -> (Option<u64>, Option<u64>) {
+        (None, None)
+    }
 }
 
 fn text_hash(i: usize, edited: bool) -> [u8; 32] {
