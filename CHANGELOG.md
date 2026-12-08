@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.2](https://github.com/thanakara/stemmatic/compare/v0.10.1...v0.10.2) - 2026-12-08
+
+### <!-- 2 -->Bug Fixes
+
+- *(cli)* drop the wrong reason from plan's unrecorded-hash message
+
 ## [0.10.1](https://github.com/thanakara/stemmatic/compare/v0.10.0...v0.10.1) - 2026-12-07
 
 ### <!-- 3 -->Refactoring
