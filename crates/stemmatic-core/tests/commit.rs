@@ -2,7 +2,7 @@ use arrow_buffer::ScalarBuffer;
 use stemmatic_core::manifest::{self, SEG_MAX, SEG_MIN};
 use stemmatic_core::{
     AddOptions, Commit, CommitOptions, Error, Head, Index, Lineage, Location, ObjectId, ObjectKind,
-    Record, Store, add, add_with_lineage, commit, gc, rm,
+    Record, Shard, Store, add, add_with_lineage, commit, gc, rm, vectors,
 };
 
 mod common;
@@ -525,7 +525,8 @@ fn shard_list_stays_exact_when_shards_are_superseded() {
 }
 
 /// Re-adding identical vector bytes keeps the old location, so nothing is stored twice; a
-/// changed vector and new lineage still land, in a patch and in a whole set.
+/// changed vector and new lineage still land, in a patch and in a whole set. The re-add's
+/// shard keeps only the changed row.
 #[test]
 fn identical_readd_keeps_the_old_location() {
     let (_dir, store) = tmp_store();
@@ -553,15 +554,17 @@ fn identical_readd_keeps_the_old_location() {
     let (_, c2) = head_commit(&store);
     let after = c2.records(&store).unwrap();
     for (i, (a, b)) in before.iter().zip(&after).enumerate() {
-        let want = match i {
-            3 => Location {
-                shard: readd.shards[0],
-                row: 3,
-            },
-            _ => a.location,
-        };
-        assert_eq!(b.location, want, "{}", b.chunk_id);
+        if i != 3 {
+            assert_eq!(b.location, a.location, "{}", b.chunk_id);
+        }
     }
+    // The re-add's shard has nine dead rows: commit rewrote it with doc-000003 alone.
+    let fresh = after[3].location;
+    assert_ne!(fresh.shard, readd.shards[0]);
+    let shard = Shard::open(&store, fresh.shard).unwrap();
+    assert_eq!((shard.rows(), fresh.row), (1, 0));
+    assert_eq!(shard.ids().value(0), "doc-000003");
+    assert_eq!(shard.vector(0), &values[12..16]);
     assert!(after[5].text_hash.is_some(), "lineage comes from the add");
     assert_eq!(
         c2.shards.len(),
@@ -584,10 +587,60 @@ fn identical_readd_keeps_the_old_location() {
     assert_eq!(kept, want);
     assert_eq!(c3.shards, c2.shards);
     let garbage = gc(&store, true).unwrap();
-    assert!(
-        garbage
-            .objects
-            .iter()
-            .any(|((id, _), _)| *id == r.shards[0])
-    );
+    for staged in [readd.shards[0], r.shards[0]] {
+        assert!(garbage.objects.iter().any(|((id, _), _)| *id == staged));
+    }
+}
+
+/// A staged shard whose rows died before the commit (re-added identical, replaced by a later
+/// add, removed) is rewritten with its live rows; a shard with no dead row is kept as added.
+#[test]
+fn commit_drops_dead_rows_from_staged_shards() {
+    let (_dir, store) = tmp_store();
+    let opts = AddOptions::default();
+    // Unborn branch: doc-2/3 replaced by a later add, doc-5 removed.
+    let first = add(&store, &ids(0..6), vecs(6, 2, 0.0), 2, &opts).unwrap();
+    let second = add(&store, &ids(2..4), vecs(2, 2, 100.0), 2, &opts).unwrap();
+    rm(&store, &["doc-000005"]).unwrap();
+    let c1 = commit(&store, &at(1, "one")).unwrap();
+    let (_, c) = head_commit(&store);
+    assert!(c.shards.contains(&second.shards[0]), "no dead row: kept");
+    assert!(!c.shards.contains(&first.shards[0]));
+    let rewritten: Vec<_> = c
+        .shards
+        .iter()
+        .filter(|s| **s != second.shards[0])
+        .collect();
+    let shard = Shard::open(&store, *rewritten[0]).unwrap();
+    let ids_of = |s: &Shard| {
+        (0..s.rows())
+            .map(|i| s.ids().value(i).to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids_of(&shard), ["doc-000000", "doc-000001", "doc-000004"]);
+    let v = vectors(&store, c1).unwrap();
+    assert_eq!(v.ids, ids(0..5));
+    let mut want = vecs(6, 2, 0.0)[..10].to_vec();
+    want[4..8].copy_from_slice(&vecs(2, 2, 100.0));
+    assert_eq!(v.values, want);
+
+    // The whole set again with only doc-000001 changed: the new shard holds that row alone.
+    let mut again = want.clone();
+    again[2] = -7.0;
+    let third = add(&store, &ids(0..5), again.clone().into(), 2, &opts).unwrap();
+    let c2 = commit(&store, &at(2, "two")).unwrap();
+    let (_, c) = head_commit(&store);
+    assert!(!c.shards.contains(&third.shards[0]));
+    let fresh: Vec<_> = c
+        .shards
+        .iter()
+        .filter(|s| !rewritten.contains(s) && **s != second.shards[0])
+        .collect();
+    let shard = Shard::open(&store, *fresh[0]).unwrap();
+    assert_eq!(ids_of(&shard), ["doc-000001"]);
+    assert_eq!(vectors(&store, c2).unwrap().values, again);
+    let garbage = gc(&store, true).unwrap();
+    for staged in [first.shards[0], third.shards[0]] {
+        assert!(garbage.objects.iter().any(|((id, _), _)| *id == staged));
+    }
 }

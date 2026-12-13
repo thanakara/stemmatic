@@ -1,5 +1,6 @@
 //! `commit` cost by change shape: a full commit, then 1% / 0.1% changes spread over the id space,
-//! grouped into "documents", or in one contiguous run, each on its own branch off the same base.
+//! grouped into "documents", or in one contiguous run, each on its own branch off the same base;
+//! last, the whole set re-added with ~85% of its rows unchanged.
 //!
 //! Commits use a fixed `created_at`, so the same inputs give the same commit ids: comparing the
 //! ids of two builds checks that a commit change kept the output byte for byte.
@@ -13,7 +14,8 @@ use anyhow::{Result, ensure};
 use arrow_buffer::ScalarBuffer;
 use serde::Serialize;
 use stemmatic_core::{
-    AddOptions, Commit, CommitOptions, ObjectId, add, checkout, checkout_orphan, commit,
+    AddOptions, Commit, CommitOptions, ObjectId, Shard, Store, add, checkout, checkout_orphan,
+    commit,
 };
 use tracing::Subscriber;
 use tracing::span::{Attributes, Id};
@@ -40,6 +42,8 @@ pub struct CommitCase {
     pub parent_segments: usize,
     /// Segments in the new manifest that the parent doesn't have.
     pub written: usize,
+    /// Rows in the shards the parent doesn't reference (all shards for the full commit).
+    pub new_shard_rows: usize,
     pub median_s: f64,
     pub min_s: f64,
     pub commit: String,
@@ -181,8 +185,8 @@ pub fn run(
     let base_id = base_id.expect("repeats >= 1");
     let parent = Commit::read(&store, base_id)?;
     out.push(report(
-        "full", rows, None, &parent, &parent, base_id, times, &runs,
-    ));
+        &store, "full", rows, None, &parent, &parent, base_id, times, &runs,
+    )?);
 
     for (case, picked) in cases(rows, seed) {
         let case_ids: Vec<&str> = picked.iter().map(|&i| ids[i].as_str()).collect();
@@ -205,23 +209,59 @@ pub fn run(
         }
         let id = case_id.expect("repeats >= 1");
         let new = Commit::read(&store, id)?;
-        let reused: HashSet<ObjectId> = new.manifest.iter().map(|e| e.id).collect();
-        let touched = parent
-            .manifest
-            .iter()
-            .filter(|e| !reused.contains(&e.id))
-            .count();
         out.push(report(
+            &store,
             case,
             picked.len(),
-            Some(touched),
+            Some(touched(&parent, &new)),
             &parent,
             &new,
             id,
             times,
             &runs,
-        ));
+        )?);
     }
+
+    // The whole set again, 3 rows in every 20 re-embedded: ~85% of the staged rows are
+    // identical to the parent's.
+    drop(base);
+    let case = "85% same";
+    let changed: Vec<usize> = (0..rows).filter(|i| i % 20 < 3).collect();
+    let mut whole = data::vectors(seed, rows, dims);
+    let fresh = data::vectors(seed ^ 0x2, changed.len(), dims);
+    for (k, &i) in changed.iter().enumerate() {
+        whole[i * dims..][..dims].copy_from_slice(&fresh[k * dims..][..dims]);
+    }
+    drop(fresh);
+    let whole: ScalarBuffer<f32> = whole.into();
+    let (mut times, mut runs, mut case_id) = (Vec::new(), Vec::new(), None);
+    for r in 0..repeats {
+        checkout(&store, "main", false, false)?;
+        checkout(&store, &format!("85-same-{r}"), true, false)?;
+        add(&store, &ids, whole.clone(), dims, &opts)?;
+        phases.take();
+        let t = Instant::now();
+        let id = commit(&store, &message(case))?;
+        times.push(t.elapsed().as_secs_f64());
+        runs.push(phases.take());
+        ensure!(
+            *case_id.get_or_insert(id) == id,
+            "{case}: commit ids differ across repeats"
+        );
+    }
+    let id = case_id.expect("repeats >= 1");
+    let new = Commit::read(&store, id)?;
+    out.push(report(
+        &store,
+        case,
+        changed.len(),
+        Some(touched(&parent, &new)),
+        &parent,
+        &new,
+        id,
+        times,
+        &runs,
+    )?);
 
     drop(store);
     std::fs::remove_dir_all(&work)?;
@@ -233,8 +273,19 @@ pub fn run(
     })
 }
 
+/// Parent segments `new` doesn't reuse.
+fn touched(parent: &Commit, new: &Commit) -> usize {
+    let reused: HashSet<ObjectId> = new.manifest.iter().map(|e| e.id).collect();
+    parent
+        .manifest
+        .iter()
+        .filter(|e| !reused.contains(&e.id))
+        .count()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn report(
+    store: &Store,
     case: &str,
     rows: usize,
     touched: Option<usize>,
@@ -243,13 +294,19 @@ fn report(
     id: ObjectId,
     times: Vec<f64>,
     runs: &[Vec<(&'static str, Duration)>],
-) -> CommitCase {
+) -> Result<CommitCase> {
     let old: HashSet<ObjectId> = parent.manifest.iter().map(|e| e.id).collect();
     let written = if touched.is_none() {
         new.manifest.len()
     } else {
         new.manifest.iter().filter(|e| !old.contains(&e.id)).count()
     };
+    let mut shard_rows = 0;
+    for s in &new.shards {
+        if touched.is_none() || parent.shards.binary_search(s).is_err() {
+            shard_rows += Shard::open(store, *s)?.rows();
+        }
+    }
     let min_s = times.iter().copied().fold(f64::INFINITY, f64::min);
     let c = CommitCase {
         case: case.to_owned(),
@@ -257,6 +314,7 @@ fn report(
         touched,
         parent_segments: parent.manifest.len(),
         written,
+        new_shard_rows: shard_rows,
         median_s: median(times),
         min_s,
         commit: id.to_string()[..12].to_owned(),
@@ -271,15 +329,16 @@ fn report(
         .map(|(n, ms)| format!("{n} {ms:.0}"))
         .collect();
     println!(
-        "{:<14} {:>8} rows  touched {:>7}  written {:>4}  {:>6.3} s ({:.3})  {}  {}",
+        "{:<14} {:>8} rows  touched {:>7}  written {:>4}  new shard rows {:>8}  {:>6.3} s ({:.3})  {}  {}",
         c.case,
         c.rows,
         touched,
         c.written,
+        c.new_shard_rows,
         c.median_s,
         c.min_s,
         c.commit,
         phases.join(" · ")
     );
-    c
+    Ok(c)
 }

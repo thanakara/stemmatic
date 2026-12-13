@@ -22,7 +22,7 @@ use crate::manifest::{self, ManifestEntry, Record, Rows, SEG_MAX, SEG_MIN, Segme
 use crate::object::ObjectKind;
 use crate::read::corrupt_shard;
 use crate::refs::Head;
-use crate::shard::Shard;
+use crate::shard::{self, Shard};
 use crate::store::Store;
 
 /// A chunker fingerprint, as earlier versions recorded it. Read only: `commit` no longer
@@ -166,6 +166,8 @@ pub fn commit(store: &Store, opts: &CommitOptions) -> Result<ObjectId> {
                 replaced(base_iter, &mut staged, &mut pairs);
                 keep_identical(store, pairs)?;
             }
+            let kept = parent.as_ref().map_or(&[][..], |p| &p.shards[..]);
+            compact(store, kept, staged.iter_mut().collect())?;
             full(store, added_records(staged))?
         }
     };
@@ -361,6 +363,11 @@ fn incremental(
         })
         .collect();
     keep_identical(store, pairs)?;
+    compact(
+        store,
+        &parent.shards,
+        per_seg.iter_mut().flatten().collect(),
+    )?;
 
     let merging = debug_span!("merge").entered();
     let mut parts: Vec<Option<Part>> = decoded
@@ -538,6 +545,126 @@ fn keep_identical(store: &Store, mut pairs: Vec<(&mut Location, Location)>) -> R
         }
         Ok(())
     })
+}
+
+/// Rewrite each staged shard that has dead rows with its live rows only, in their order, and
+/// move the staged locations to the new shard. A row dies when an identical re-add kept the
+/// parent's copy, or a later add or rm in the same staging replaced it; without this, push
+/// would upload the dead rows and gc could never free them. Shards in `kept` (the parent's)
+/// are left alone, and a staged shard with no live row is simply no longer referenced: gc
+/// removes the old shards.
+#[tracing::instrument(level = "debug", skip_all)]
+fn compact(store: &Store, kept: &[ObjectId], mut staged: Vec<&mut Staged>) -> Result<()> {
+    // Live rows per shard; staged rows of one shard mostly come in runs, so count runs.
+    let live = staged
+        .par_chunks(65_536)
+        .map(|chunk| {
+            let mut live: HashMap<ObjectId, usize> = HashMap::new();
+            let mut run: Option<(ObjectId, usize)> = None;
+            for loc in chunk.iter().filter_map(|s| s.location) {
+                match &mut run {
+                    Some((shard, n)) if *shard == loc.shard => *n += 1,
+                    run => {
+                        if let Some((shard, n)) = run.replace((loc.shard, 1)) {
+                            *live.entry(shard).or_default() += n;
+                        }
+                    }
+                }
+            }
+            if let Some((shard, n)) = run {
+                *live.entry(shard).or_default() += n;
+            }
+            live
+        })
+        .reduce(HashMap::new, |mut a, b| {
+            for (shard, n) in b {
+                *a.entry(shard).or_default() += n;
+            }
+            a
+        });
+    let partly_dead: HashMap<ObjectId, Shard> = live
+        .into_par_iter()
+        .filter(|(id, _)| kept.binary_search(id).is_err())
+        .map(|(id, n)| Ok((id, Shard::open(store, id)?, n)))
+        .filter_map(|r| match r {
+            Ok((id, shard, n)) => (n < shard.rows()).then_some(Ok((id, shard))),
+            Err(e) => Some(Err(e)),
+        })
+        .collect::<Result<_>>()?;
+    if partly_dead.is_empty() {
+        return Ok(());
+    }
+
+    // The live (row, staged index) pairs of each partly dead shard, in row order.
+    let mut rows: HashMap<ObjectId, Vec<(u32, usize)>> = HashMap::new();
+    for (i, s) in staged.iter().enumerate() {
+        if let Some(loc) = s.location
+            && partly_dead.contains_key(&loc.shard)
+        {
+            rows.entry(loc.shard).or_default().push((loc.row, i));
+        }
+    }
+    let moved: Vec<(ObjectId, Vec<(u32, usize)>)> = rows
+        .into_par_iter()
+        .map(|(id, mut rows)| {
+            rows.sort_unstable();
+            let shard = &partly_dead[&id];
+            let ids: Vec<&str> = rows
+                .iter()
+                .map(|&(_, i)| staged[i].chunk_id.as_str())
+                .collect();
+            let values = read_rows(store, id, shard, rows.iter().map(|&(row, _)| row))?;
+            let new = shard::write_values(store, &ids, values.into(), shard.dims())?;
+            Ok((new, rows))
+        })
+        .collect::<Result<_>>()?;
+    for (new, rows) in moved {
+        for (row, (_, i)) in rows.into_iter().enumerate() {
+            staged[i].location = Some(Location {
+                shard: new,
+                row: row as u32,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The vectors of `rows` (ascending) of `shard`, one positioned read per run of consecutive rows.
+fn read_rows(
+    store: &Store,
+    id: ObjectId,
+    shard: &Shard,
+    rows: impl ExactSizeIterator<Item = u32>,
+) -> Result<Vec<f32>> {
+    let path = store.object_path(id, ObjectKind::Arrow);
+    let file = File::open(&path).at(&path)?;
+    let row_bytes = shard.dims() * 4;
+    let mut values = vec![0f32; rows.len() * shard.dims()];
+    // SAFETY: a byte view of the f32 buffer; any bytes are a valid f32. Shards store
+    // little-endian f32, as `Shard::vectors` already assumes.
+    let bytes = unsafe {
+        std::slice::from_raw_parts_mut(values.as_mut_ptr().cast::<u8>(), values.len() * 4)
+    };
+    let mut rows = rows.peekable();
+    let mut at = 0;
+    while let Some(first) = rows.next() {
+        let mut n = 1;
+        while rows.next_if_eq(&(first + n)).is_some() {
+            n += 1;
+        }
+        if (first + n) as usize > shard.rows() {
+            return Err(corrupt_shard(
+                store,
+                id,
+                format!("no row {}", first + n - 1),
+            ));
+        }
+        let len = n as usize * row_bytes;
+        let offset = shard.data_offset() + first as u64 * row_bytes as u64;
+        read_exact_at(&file, &mut bytes[at..at + len], offset).at(&path)?;
+        at += len;
+    }
+    Ok(values)
 }
 
 /// The staged adds as records (deletes dropped), moving strings, not cloning.
