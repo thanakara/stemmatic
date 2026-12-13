@@ -68,7 +68,7 @@ def test_history_time_travel_and_log(repo: stemmatic.Repo) -> None:
     x = embeddings(20)
     repo.add(ids(20), x)
     first = repo.commit("one")
-    repo.add(["doc0003"], np.full((1, 16), 0.25, dtype=np.float32))  # unit length
+    repo.add(["doc0003"], np.full((1, 16), 0.25, dtype=np.float32), patch=True)  # unit length
     repo.rm(["doc0004"])
     second = repo.commit("two")
 
@@ -209,12 +209,12 @@ def test_show_chunk_and_history(repo: stemmatic.Repo) -> None:
     x = embeddings(3)
     repo.add(["a", "b", "c"], x, texts=["A", "B", "C"])
     first = repo.commit("first")
-    repo.add(["b"], embeddings(1, seed=5), texts=["B"])
-    repo.add(["c"], x[2:3], texts=["C2"])  # same vector
+    repo.add(["b"], embeddings(1, seed=5), texts=["B"], patch=True)
+    repo.add(["c"], x[2:3], texts=["C2"], patch=True)  # same vector
     with pytest.raises(
         stemmatic.InvalidInputError, match=r"space mismatch: branch main is normalized$"
     ):
-        repo.add(["d"], 2 * embeddings(1))
+        repo.add(["d"], 2 * embeddings(1), patch=True)
     second = repo.commit("second")
 
     info = repo.show()
@@ -269,7 +269,7 @@ def test_status_and_plan(repo: stemmatic.Repo) -> None:
 
     repo.add(ids(6), embeddings(6), texts=texts)
     s = repo.status()
-    assert (s.new, s.existing, s.deleted, s.clean) == (6, 0, 0, False)
+    assert (s.new, s.existing, s.deleted, s.clean, s.patch) == (6, 0, 0, False, False)
     first = repo.commit("first")
     assert repo.status().clean
 
@@ -299,10 +299,16 @@ def test_status_and_plan(repo: stemmatic.Repo) -> None:
     assert (no_text.unchanged, no_text.all_stale) == (0, "text_hash")
 
     repo.rm(p.deleted)
-    assert (repo.status().deleted, repo.status().new) == (1, 0)
+    s = repo.status()
+    assert (s.deleted, s.new, s.patch) == (1, 0, True)
+    # rm is a patch: a whole set can't join it.
+    with pytest.raises(
+        stemmatic.InvalidInputError, match="staged changes are a patch; this add is a whole set"
+    ):
+        repo.add(ids(6), embeddings(6, seed=9))
 
     # The other way round: vectors added without lineage record no text hash.
-    repo.add(ids(6), embeddings(6, seed=9))
+    repo.add(ids(6), embeddings(6, seed=9), patch=True)
     repo.commit("no lineage")
     assert repo.plan(ids(6), texts=texts).all_stale == "unrecorded_text_hash"
 

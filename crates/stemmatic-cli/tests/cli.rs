@@ -120,7 +120,35 @@ fn add_commit_log_export_round_trip() {
     // Unchanged vectors still count as existing: status goes by id.
     ok(d, &["add", "vectors.npy"]);
     let s = ok(d, &["status"]);
-    assert!(s.contains("Staged: 0 new, 3 existing, 0 deleted"), "{s}");
+    assert!(
+        s.contains("Staged (whole set): 0 new, 3 existing, 0 deleted"),
+        "{s}"
+    );
+
+    // A whole set and a patch don't mix in one staging, in either order.
+    let err = fails(d, &["add", "vectors.npy", "--patch"], 1);
+    assert!(
+        err.contains("staged changes are a whole set; this add is a patch"),
+        "{err}"
+    );
+    let err = fails(d, &["rm", "a"], 1);
+    assert!(
+        err.contains("staged changes are a whole set; rm is a patch"),
+        "{err}"
+    );
+    ok(d, &["commit", "-m", "same"]);
+    ok(d, &["rm", "a"]);
+    let err = fails(d, &["add", "vectors.npy"], 1);
+    assert!(
+        err.contains("staged changes are a patch; this add is a whole set"),
+        "{err}"
+    );
+    ok(d, &["add", "unit.npy", "--patch"]);
+    let s = ok(d, &["status"]);
+    assert!(
+        s.contains("Staged (patch): 0 new, 3 existing, 0 deleted"),
+        "{s}"
+    );
 }
 
 #[test]
@@ -659,7 +687,8 @@ fn status_and_plan() {
     ok(d, &["add", "vectors.npy"]);
     let s = ok(d, &["status"]);
     assert!(
-        s.contains("Staged: 3 new, 0 existing, 0 deleted") && s.contains("space: m@r1, 4 x f32\n"),
+        s.contains("Staged (whole set): 3 new, 0 existing, 0 deleted")
+            && s.contains("space: m@r1, 4 x f32\n"),
         "{s}"
     );
     ok(d, &["commit", "-m", "first"]);
@@ -696,7 +725,7 @@ fn status_and_plan() {
 
     // The lists feed straight back into rm.
     ok(d, &["rm", "--from", "plan/deleted.txt"]);
-    assert!(ok(d, &["status"]).contains("Staged: 0 new, 0 existing, 2 deleted"));
+    assert!(ok(d, &["status"]).contains("Staged (patch): 0 new, 0 existing, 2 deleted"));
     let p = fails(d, &["plan", "vectors.npy"], 1);
     assert!(p.contains("expected .parquet, .arrow"), "{p}");
 }

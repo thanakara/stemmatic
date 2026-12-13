@@ -128,8 +128,10 @@ pub struct Staged {
 #[derive(Debug, Default)]
 pub struct Index {
     pub space: Option<Space>,
-    /// The staged adds are the complete set: on commit, everything else is deleted.
-    pub snapshot: bool,
+    /// The staged changes are a patch (`add --patch`, `rm`): rows not staged stay. Otherwise
+    /// the staged adds are the whole set, and on commit everything else is deleted. Fixed by
+    /// the first change staged.
+    pub patch: bool,
     entries: Vec<Staged>,
 }
 
@@ -137,6 +139,7 @@ pub struct Index {
 struct Meta {
     format_version: u32,
     kind: String,
+    /// `!Index::patch`: the key predates the whole set as the default.
     snapshot: bool,
     space: Option<Space>,
 }
@@ -171,7 +174,7 @@ impl Index {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty() && !self.snapshot
+        self.entries.is_empty()
     }
 
     /// Load `.stem/index`, or an empty index if there is none.
@@ -244,7 +247,7 @@ impl Index {
         }
         Ok(Self {
             space: meta.space,
-            snapshot: meta.snapshot,
+            patch: !meta.snapshot,
             entries,
         })
     }
@@ -261,7 +264,7 @@ impl Index {
         let meta = Meta {
             format_version: FORMAT_VERSION,
             kind: "index".into(),
-            snapshot: self.snapshot,
+            snapshot: !self.patch,
             space: self.space.clone(),
         };
         let schema = Arc::new(schema(&meta));
@@ -318,6 +321,23 @@ impl Index {
             Some(staged) if staged == space => Ok(()),
             Some(staged) => Err(space_mismatch(holder, staged, space)),
         }
+    }
+
+    /// The first change fixes whether the staging is a patch; `what` (`this add`, `rm`) of the
+    /// other kind is refused afterwards. On a branch with no commits (`born` false) both kinds
+    /// commit the same rows, so there they mix.
+    pub(crate) fn check_patch(&mut self, patch: bool, what: &str, born: bool) -> Result<()> {
+        let kind = |patch| if patch { "a patch" } else { "a whole set" };
+        if self.is_empty() {
+            self.patch = patch;
+        } else if born && patch != self.patch {
+            return Err(Error::MixedStaging(format!(
+                "staged changes are {}; {what} is {}",
+                kind(self.patch),
+                kind(patch)
+            )));
+        }
+        Ok(())
     }
 
     /// Merge `new` (unique ids, any order) into the index; `new` wins on equal ids.

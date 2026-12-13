@@ -187,7 +187,8 @@ pub struct Status {
     /// The commit HEAD points to (`None` on an unborn branch).
     pub commit: Option<ObjectId>,
     pub staged: StagedCounts,
-    pub snapshot: bool,
+    /// The staged changes are a patch; otherwise, when anything is staged, a whole set.
+    pub patch: bool,
     /// The space of the staged rows, when anything is staged.
     pub space: Option<Space>,
     pub upstreams: Vec<Upstream>,
@@ -219,8 +220,8 @@ pub fn status(store: &Store) -> Result<Status> {
             (false, false) => {} // deleting an id HEAD doesn't have changes nothing
         }
     }
-    if index.snapshot {
-        // Every HEAD row that isn't staged again goes.
+    if !index.is_empty() && !index.patch {
+        // A whole set: every HEAD row that isn't staged again goes.
         let count = parent.as_ref().map_or(0, |p| p.stats.count as usize);
         staged.deleted = count - staged.existing;
     }
@@ -236,7 +237,7 @@ pub fn status(store: &Store) -> Result<Status> {
         head,
         commit,
         staged,
-        snapshot: index.snapshot,
+        patch: index.patch,
         space: (!index.is_empty()).then_some(index.space).flatten(),
         upstreams,
     })

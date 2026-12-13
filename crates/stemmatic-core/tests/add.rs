@@ -286,17 +286,85 @@ fn add_waits_for_nobody_when_locked() {
 }
 
 #[test]
-fn snapshot_flag_and_index_persist() {
+fn patch_flag_and_index_persist() {
     let (dir, store) = tmp_store();
     let opts = AddOptions {
-        snapshot: true,
+        patch: true,
         ..AddOptions::default()
     };
     add(&store, &ids(0..2), vecs(2, 2, 0.0), 2, &opts).unwrap();
     let reopened = Store::open(dir.path()).unwrap();
     let index = Index::load(&reopened).unwrap();
-    assert!(index.snapshot);
+    assert!(index.patch);
     assert_eq!(index.entries().len(), 2);
+}
+
+#[test]
+fn whole_set_and_patch_dont_mix_once_the_branch_has_commits() {
+    let (_dir, store) = tmp_store();
+    let patch = AddOptions {
+        patch: true,
+        ..AddOptions::default()
+    };
+    let whole = AddOptions::default();
+    add(&store, &ids(0..4), vecs(4, 2, 0.0), 2, &whole).unwrap();
+    let one = CommitOptions {
+        message: "one".into(),
+        created_at: Some(1),
+    };
+    commit(&store, &one).unwrap();
+    let mixed = |r: Result<_, Error>, want: &str| match r {
+        Err(Error::MixedStaging(m)) => assert_eq!(m, want),
+        other => panic!("{other:?}"),
+    };
+
+    // A whole set staged: a patch add and rm are refused, the index untouched.
+    add(&store, &ids(0..3), vecs(3, 2, 0.0), 2, &whole).unwrap();
+    mixed(
+        add(&store, &ids(3..4), vecs(1, 2, 0.5), 2, &patch).map(|_| ()),
+        "staged changes are a whole set; this add is a patch",
+    );
+    mixed(
+        rm(&store, &ids(1..2)).map(|_| ()),
+        "staged changes are a whole set; rm is a patch",
+    );
+    let index = Index::load(&store).unwrap();
+    assert!(!index.patch);
+    assert_eq!(index.entries().len(), 3);
+    assert!(index.entries().iter().all(|e| e.location.is_some()));
+    // Another whole-set add joins it.
+    add(&store, &ids(5..6), vecs(1, 2, 0.5), 2, &whole).unwrap();
+
+    // A stray rm before a whole-set add: refused.
+    Index::default().save(&store).unwrap();
+    rm(&store, &ids(1..2)).unwrap();
+    mixed(
+        add(&store, &ids(0..4), vecs(4, 2, 0.0), 2, &whole).map(|_| ()),
+        "staged changes are a patch; this add is a whole set",
+    );
+    add(&store, &ids(3..4), vecs(1, 2, 0.5), 2, &patch).unwrap();
+    assert!(Index::load(&store).unwrap().patch);
+}
+
+#[test]
+fn whole_set_and_patch_mix_on_an_unborn_branch() {
+    let (_dir, store) = tmp_store();
+    let patch = AddOptions {
+        patch: true,
+        ..AddOptions::default()
+    };
+    add(
+        &store,
+        &ids(0..3),
+        vecs(3, 2, 0.0),
+        2,
+        &AddOptions::default(),
+    )
+    .unwrap();
+    rm(&store, &ids(2..3)).unwrap();
+    add(&store, &ids(3..4), vecs(1, 2, 0.5), 2, &patch).unwrap();
+    // The first change decides how status names it.
+    assert!(!Index::load(&store).unwrap().patch);
 }
 
 #[test]

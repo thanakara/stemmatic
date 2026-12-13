@@ -47,7 +47,7 @@ def test_diff_report_and_json(tmp_path: Path) -> None:
     assert stem(tmp_path, "commit", "-m", "one").returncode == 0
     np.save(tmp_path / "redo.npy", np.array([[0.6, 0.8, 0, 0]], dtype=np.float32))
     (tmp_path / "redo.ids.txt").write_text("a\n")
-    assert stem(tmp_path, "add", "redo.npy").returncode == 0
+    assert stem(tmp_path, "add", "redo.npy", "--patch").returncode == 0
     assert stem(tmp_path, "commit", "-m", "two").returncode == 0
 
     out = stem(tmp_path, "diff", "HEAD~1")
@@ -63,7 +63,7 @@ def test_diff_report_and_json(tmp_path: Path) -> None:
     # Float noise (b turned by 1e-3 rad: 1 - cos ~ 5e-7) shows as such, not as 0.0000.
     np.save(tmp_path / "noise.npy", np.array([[0, 1e-3, 1 - 5e-7, 0]], dtype=np.float32))
     (tmp_path / "noise.ids.txt").write_text("c\n")
-    assert stem(tmp_path, "add", "noise.npy").returncode == 0
+    assert stem(tmp_path, "add", "noise.npy", "--patch").returncode == 0
     assert stem(tmp_path, "commit", "-m", "three").returncode == 0
     out = stem(tmp_path, "diff", "HEAD~1").stdout
     assert re.search(r"max \d\.\d\de-7\n", out), out

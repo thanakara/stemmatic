@@ -15,7 +15,7 @@ fn commit_at(store: &Store, t: u64) -> ObjectId {
     commit(store, &opts).unwrap()
 }
 
-/// Stage `(id, vector x, text)` rows; vectors are `[x, 0]`.
+/// Stage `(id, vector x, text)` rows as a patch; vectors are `[x, 0]`.
 fn stage(store: &Store, rows: &[(&str, f32, &str)]) {
     let ids: Vec<&str> = rows.iter().map(|r| r.0).collect();
     let values: Vec<f32> = rows.iter().flat_map(|r| [r.1, 0.0]).collect();
@@ -26,7 +26,10 @@ fn stage(store: &Store, rows: &[(&str, f32, &str)]) {
             ..Lineage::default()
         })
         .collect();
-    let opts = AddOptions::default();
+    let opts = AddOptions {
+        patch: true,
+        ..AddOptions::default()
+    };
     add_with_lineage(store, &ids, values.into(), 2, lineage, &opts).unwrap();
 }
 
@@ -67,7 +70,10 @@ fn lookup_decodes_the_right_segment() {
         &["doc-077777"],
         ScalarBuffer::from(vec![-1.0, 1.0]),
         2,
-        &AddOptions::default(),
+        &AddOptions {
+            patch: true,
+            ..AddOptions::default()
+        },
     )
     .unwrap();
     let c2 = commit_at(&store, 2);

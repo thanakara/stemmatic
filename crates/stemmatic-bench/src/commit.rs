@@ -146,6 +146,10 @@ pub fn run(
     fresh_dir(&work)?;
     let store = init_store(&work, "bench/a")?;
     let opts = AddOptions::default();
+    let patch = AddOptions {
+        patch: true,
+        ..AddOptions::default()
+    };
     let ids: Vec<String> = (0..rows).map(id).collect();
     let base: ScalarBuffer<f32> = data::vectors(seed, rows, dims).into();
     let message = |case: &str| CommitOptions {
@@ -188,7 +192,7 @@ pub fn run(
             checkout(&store, "main", false, false)?;
             let branch = format!("{}-{r}", case.replace(['%', ' '], "-"));
             checkout(&store, &branch, true, false)?;
-            add(&store, &case_ids, fresh.clone(), dims, &opts)?;
+            add(&store, &case_ids, fresh.clone(), dims, &patch)?;
             phases.take();
             let t = Instant::now();
             let id = commit(&store, &message(case))?;

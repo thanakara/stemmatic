@@ -31,6 +31,10 @@ enum Command {
     /// Stage vectors: .npy / .safetensors (float32 rows x dims, ids from a sidecar), or
     /// .parquet / .arrow tables (id + vector columns, optional text/text_hash/source_hash).
     ///
+    /// By default the adds staged together are the whole set: on commit, rows none of them has
+    /// are deleted. With --patch only FILE's ids change; rm is a patch too, and the two kinds
+    /// don't mix in one staging.
+    ///
     /// The rows get the branch's model (`stem config model`). Normalization is detected: all
     /// rows unit length means normalized; most but not all is refused, as is a NaN or
     /// infinite value.
@@ -39,9 +43,9 @@ enum Command {
         /// Ids for .npy/.safetensors, one per line (default: <file stem>.ids.txt next to FILE).
         #[arg(long)]
         ids: Option<PathBuf>,
-        /// The added rows are the whole set; on commit, all other rows are deleted.
+        /// The rows replace or extend their own ids only; all other rows stay.
         #[arg(long)]
-        snapshot: bool,
+        patch: bool,
         /// Keep a table's `text` column in the manifest (by default only its hash is kept).
         #[arg(long)]
         store_text: bool,
@@ -49,7 +53,7 @@ enum Command {
         #[arg(long)]
         threads: Option<usize>,
     },
-    /// Stage deletion of chunk ids.
+    /// Stage deletion of chunk ids (a patch).
     Rm {
         ids: Vec<String>,
         /// Also read ids from a file, one per line.
@@ -665,13 +669,13 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
         Command::Add {
             file,
             ids,
-            snapshot,
+            patch,
             store_text,
             threads,
         } => {
             let store = open()?;
             let mut opts = AddOptions {
-                snapshot,
+                patch,
                 store_text,
                 ..AddOptions::default()
             };
@@ -751,12 +755,12 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
                 }
             }
             let st = &s.staged;
-            if st.is_empty() && !s.snapshot {
+            if st.is_empty() {
                 println!("Nothing staged");
             } else {
-                let snapshot = if s.snapshot { " (snapshot)" } else { "" };
+                let kind = if s.patch { "patch" } else { "whole set" };
                 println!(
-                    "Staged{snapshot}: {} new, {} existing, {} deleted",
+                    "Staged ({kind}): {} new, {} existing, {} deleted",
                     st.new, st.existing, st.deleted
                 );
                 if let Some(space) = &s.space {

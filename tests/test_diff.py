@@ -43,7 +43,7 @@ def test_cross_model(repo: stemmatic.Repo) -> None:
 
 def test_same_model_reembed_and_self_diff(repo: stemmatic.Repo) -> None:
     redo = ["doc010", "doc120", "doc250"]
-    repo.add(redo, unit(np.ones((3, D))))
+    repo.add(redo, unit(np.ones((3, D))), patch=True)
     repo.commit("re-embed three")
 
     r = repo.diff("HEAD~1")  # b defaults to HEAD

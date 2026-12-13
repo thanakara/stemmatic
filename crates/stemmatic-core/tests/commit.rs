@@ -19,6 +19,13 @@ fn vecs(rows: usize, dims: usize, salt: f32) -> ScalarBuffer<f32> {
         .into()
 }
 
+fn patch() -> AddOptions {
+    AddOptions {
+        patch: true,
+        ..AddOptions::default()
+    }
+}
+
 fn at(t: u64, message: &str) -> CommitOptions {
     CommitOptions {
         message: message.into(),
@@ -102,14 +109,7 @@ fn second_commit_applies_upserts_deletes_and_adds() {
     .unwrap();
     let first = commit(&store, &at(1, "one")).unwrap();
 
-    add(
-        &store,
-        &ids(3..7),
-        vecs(4, 2, 100.0),
-        2,
-        &AddOptions::default(),
-    )
-    .unwrap();
+    add(&store, &ids(3..7), vecs(4, 2, 100.0), 2, &patch()).unwrap();
     rm(&store, &["doc-000001"]).unwrap();
     commit(&store, &at(2, "two")).unwrap();
 
@@ -131,7 +131,7 @@ fn second_commit_applies_upserts_deletes_and_adds() {
 }
 
 #[test]
-fn snapshot_replaces_everything() {
+fn whole_set_replaces_everything() {
     let (_dir, store) = tmp_store();
     add(
         &store,
@@ -142,12 +142,15 @@ fn snapshot_replaces_everything() {
     )
     .unwrap();
     commit(&store, &at(1, "one")).unwrap();
-    let snap = AddOptions {
-        snapshot: true,
-        ..AddOptions::default()
-    };
-    add(&store, &ids(10..12), vecs(2, 2, 0.0), 2, &snap).unwrap();
-    commit(&store, &at(2, "snap")).unwrap();
+    add(
+        &store,
+        &ids(10..12),
+        vecs(2, 2, 0.0),
+        2,
+        &AddOptions::default(),
+    )
+    .unwrap();
+    commit(&store, &at(2, "whole set")).unwrap();
     let (_, c) = head_commit(&store);
     assert_eq!(chunk_ids(&store, &c), ids(10..12));
 }
@@ -328,14 +331,7 @@ fn one_row_change_rewrites_few_segments() {
     let (_, c1) = head_commit(&store);
     assert!(c1.manifest.len() >= 2, "{} segments", c1.manifest.len());
 
-    add(
-        &store,
-        &["doc-075000"],
-        vecs(1, 1, 9.0),
-        1,
-        &AddOptions::default(),
-    )
-    .unwrap();
+    add(&store, &["doc-075000"], vecs(1, 1, 9.0), 1, &patch()).unwrap();
     commit(&store, &at(2, "one row")).unwrap();
     let (_, c2) = head_commit(&store);
     let new = c2
@@ -372,14 +368,14 @@ fn spread_out_changes_equal_full_resegmentation() {
     // Every segment touched: re-embeds every 100th id, deletes every 777th, and inserts a
     // new id after every 1000th (boundaries shift all along the key range).
     let re: Vec<String> = (0..n).step_by(100).map(|i| format!("doc-{i:06}")).collect();
-    add(&store, &re, vecs(re.len(), 1, 0.5), 1, &opts).unwrap();
+    add(&store, &re, vecs(re.len(), 1, 0.5), 1, &patch()).unwrap();
     let gone: Vec<String> = (1..n).step_by(777).map(|i| format!("doc-{i:06}")).collect();
     rm(&store, &gone).unwrap();
     let new: Vec<String> = (0..n)
         .step_by(1000)
         .map(|i| format!("doc-{i:06}+"))
         .collect();
-    add(&store, &new, vecs(new.len(), 1, 7.0), 1, &opts).unwrap();
+    add(&store, &new, vecs(new.len(), 1, 7.0), 1, &patch()).unwrap();
     commit(&store, &at(2, "spread out")).unwrap();
 
     let (_, c2) = head_commit(&store);
@@ -413,18 +409,11 @@ fn incremental_commit_equals_full_resegmentation() {
         .step_by(997)
         .map(|i| format!("doc-{i:06}"))
         .collect();
-    add(
-        &store,
-        &re,
-        vecs(re.len(), 1, 0.5),
-        1,
-        &AddOptions::default(),
-    )
-    .unwrap();
+    add(&store, &re, vecs(re.len(), 1, 0.5), 1, &patch()).unwrap();
     let gone: Vec<String> = (50_000..90_000).map(|i| format!("doc-{i:06}")).collect();
     rm(&store, &gone).unwrap();
     let new = ["aaa-first", "doc-120000x", "zzz-last"];
-    add(&store, &new, vecs(3, 1, 7.0), 1, &AddOptions::default()).unwrap();
+    add(&store, &new, vecs(3, 1, 7.0), 1, &patch()).unwrap();
     commit(&store, &at(2, "mixed")).unwrap();
 
     let (_, c2) = head_commit(&store);
@@ -488,7 +477,10 @@ fn incremental_commit_with_lineage_equals_full_resegmentation() {
         vecs(re.len(), 1, 0.5),
         1,
         re_lineage,
-        &opts,
+        &AddOptions {
+            patch: true,
+            ..opts
+        },
     )
     .unwrap();
     let gone: Vec<String> = (1..n).step_by(301).map(|i| format!("doc-{i:06}")).collect();
@@ -518,7 +510,7 @@ fn shard_list_stays_exact_when_shards_are_superseded() {
     // Re-embed every row of B, and one row of A: B is gone, A stays, C is new.
     let mut again = ids(10..20);
     again.push("doc-000003".into());
-    add(&store, &again, vecs(11, 2, 1.0), 2, &opts).unwrap();
+    add(&store, &again, vecs(11, 2, 1.0), 2, &patch()).unwrap();
     commit(&store, &at(2, "supersede B")).unwrap();
     let (_, c2) = head_commit(&store);
     let referenced: std::collections::BTreeSet<ObjectId> = c2
@@ -533,7 +525,7 @@ fn shard_list_stays_exact_when_shards_are_superseded() {
 }
 
 /// Re-adding identical vector bytes keeps the old location, so nothing is stored twice; a
-/// changed vector and new lineage still land. Snapshot adds behave the same.
+/// changed vector and new lineage still land, in a patch and in a whole set.
 #[test]
 fn identical_readd_keeps_the_old_location() {
     let (_dir, store) = tmp_store();
@@ -554,7 +546,7 @@ fn identical_readd_keeps_the_old_location() {
         values.clone().into(),
         4,
         lineage,
-        &opts,
+        &patch(),
     )
     .unwrap();
     commit(&store, &at(2, "re-add")).unwrap();
@@ -577,13 +569,10 @@ fn identical_readd_keeps_the_old_location() {
         "the old shard, and the new one for doc-000003"
     );
 
-    // A snapshot of the first eight, unchanged: every location stays, and its shard is garbage.
-    let snap = AddOptions {
-        snapshot: true,
-        ..AddOptions::default()
-    };
-    let r = add(&store, &ids(0..8), values[..32].to_vec().into(), 4, &snap).unwrap();
-    commit(&store, &at(3, "snapshot")).unwrap();
+    // A whole set of the first eight, unchanged: every location stays, and its shard is garbage.
+    let whole = AddOptions::default();
+    let r = add(&store, &ids(0..8), values[..32].to_vec().into(), 4, &whole).unwrap();
+    commit(&store, &at(3, "whole set")).unwrap();
     let (_, c3) = head_commit(&store);
     let kept: Vec<Location> = c3
         .records(&store)

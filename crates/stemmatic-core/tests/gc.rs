@@ -18,6 +18,13 @@ fn add_ids(store: &Store, ids: &[String], salt: f32, opts: &AddOptions) {
     add(store, ids, ScalarBuffer::from(values), 2, opts).unwrap();
 }
 
+fn patch() -> AddOptions {
+    AddOptions {
+        patch: true,
+        ..AddOptions::default()
+    }
+}
+
 fn ids(range: std::ops::Range<usize>) -> Vec<String> {
     range.map(|i| format!("doc-{i:03}")).collect()
 }
@@ -57,7 +64,7 @@ fn removes_orphans_keeps_history_and_staged_shards() {
     let c2 = commit_at(&store, 2); //                             stays in history only
 
     // An add that is never committed leaves an orphan shard behind.
-    add_ids(&store, &ids(10..20), 3.0, &AddOptions::default());
+    add_ids(&store, &ids(10..20), 3.0, &patch());
     let orphan = store.list_objects().unwrap();
     checkout_orphan(&store, "tmp", true).unwrap(); // discards the index
     checkout(&store, "main", false, false).unwrap();
@@ -65,7 +72,7 @@ fn removes_orphans_keeps_history_and_staged_shards() {
     assert_eq!(orphan.len(), 1);
 
     // Staged (uncommitted) shards are kept.
-    add_ids(&store, &ids(20..25), 4.0, &AddOptions::default());
+    add_ids(&store, &ids(20..25), 4.0, &patch());
     let before = store.list_objects().unwrap();
 
     let dry = gc(&store, true).unwrap();
@@ -180,7 +187,10 @@ fn random_histories_never_lose_reachable_objects() {
                     let start = next(30) as usize;
                     let n = 1 + next(8) as usize;
                     let values = ScalarBuffer::from(vec![t as f32; 2 * n]);
-                    let opts = AddOptions::default();
+                    let opts = AddOptions {
+                        patch: next(2) == 0,
+                        ..AddOptions::default()
+                    };
                     let _ = add(&store, &ids(start..start + n), values, 2, &opts);
                 }
                 3 => {

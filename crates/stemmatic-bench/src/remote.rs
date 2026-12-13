@@ -91,7 +91,11 @@ impl Progress for Log {
 }
 
 fn add_commit(store: &Store, ids: &[String], vecs: Vec<f32>, dims: usize, t: u64) -> Result<()> {
-    add(store, ids, vecs.into(), dims, &AddOptions::default())?;
+    let opts = AddOptions {
+        patch: true, // on top of the branch
+        ..AddOptions::default()
+    };
+    add(store, ids, vecs.into(), dims, &opts)?;
     let opts = CommitOptions {
         message: format!("bench {t}"),
         created_at: Some(t),

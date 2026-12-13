@@ -377,7 +377,7 @@ pub fn run(
     for k in 1..=4 {
         s.run(
             &format!("add 1% .npy (v{})", k + 1),
-            &["add", &inp(&format!("v{k}.npy"))],
+            &["add", &inp(&format!("v{k}.npy")), "--patch"],
         )?;
         if k == 1 {
             s.run("status (1% staged)", &["status"])?;
@@ -426,7 +426,7 @@ pub fn run(
     // An abandoned 1% re-embed for gc to reclaim, on top of v5 (main~1 after promote).
     s.run("branch scratch main~1", &["branch", "scratch", "main~1"])?;
     s.run("checkout scratch", &["checkout", "scratch"])?;
-    s.run("add 1% .npy (scratch)", &["add", &inp("v5.npy")])?;
+    s.run("add 1% .npy (scratch)", &["add", &inp("v5.npy"), "--patch"])?;
     s.run("commit scratch", &["commit", "-m", "scratch"])?;
     s.run("checkout main", &["checkout", "main"])?;
     s.run("branch -D scratch", &["branch", "-D", "scratch"])?;

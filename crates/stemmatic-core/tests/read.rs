@@ -13,6 +13,7 @@ fn vec_for(n: usize, salt: f32) -> [f32; 3] {
     [x, x + 0.5, x + 0.25]
 }
 
+/// Stage docs `ns` as a patch.
 fn add_docs(store: &Store, ns: &[usize], salt: f32) {
     let ids: Vec<String> = ns.iter().map(|n| format!("doc-{n:03}")).collect();
     let values: ScalarBuffer<f32> = ns
@@ -21,6 +22,7 @@ fn add_docs(store: &Store, ns: &[usize], salt: f32) {
         .collect::<Vec<_>>()
         .into();
     let opts = AddOptions {
+        patch: true,
         rows_per_shard: Some(2),
         ..AddOptions::default()
     };

@@ -18,6 +18,7 @@ use crate::index::{
     Index, Lineage, Location, Space, Staged, check_lineage_len, describe_model, space_mismatch,
 };
 use crate::ingest::{Ids, MatrixFile};
+use crate::refs::Head;
 use crate::shard;
 use crate::store::Store;
 use crate::table::{self, Table, VectorBatches};
@@ -27,8 +28,9 @@ use crate::table::{self, Table, VectorBatches};
 /// normalization is detected while the shards are written.
 #[derive(Debug, Clone)]
 pub struct AddOptions {
-    /// The added rows are the complete set; on commit, all other rows are deleted.
-    pub snapshot: bool,
+    /// The added rows replace or extend their own ids only; other rows stay. Without it the
+    /// added rows are the whole set: on commit, all other rows are deleted.
+    pub patch: bool,
     pub threads: usize,
     /// Override the shard size (default: [`shard::rows_per_shard`]). Mostly for tests.
     pub rows_per_shard: Option<usize>,
@@ -39,7 +41,7 @@ pub struct AddOptions {
 impl Default for AddOptions {
     fn default() -> Self {
         Self {
-            snapshot: false,
+            patch: false,
             threads: default_threads(),
             rows_per_shard: None,
             store_text: false,
@@ -122,6 +124,7 @@ fn add_rows<S: AsRef<str> + Sync>(
     let _lock = store.lock()?;
     let mut index = Index::load(store)?;
     let (branch, tip) = commit::branch_tip(store)?;
+    index.check_patch(opts.patch, "this add", tip.is_some())?;
     let model = store
         .branch_model(&branch)?
         .ok_or_else(|| Error::NoModel(branch.clone()))?;
@@ -188,7 +191,6 @@ fn add_rows<S: AsRef<str> + Sync>(
             lineage,
         })
         .collect();
-    index.snapshot |= opts.snapshot;
     index.stage(staged)?;
     index.save(store)?;
     tracing::info!(rows, shards = shards.len(), "added");
@@ -457,10 +459,15 @@ pub fn add_matrix(
     )
 }
 
-/// Stage deletion of `ids`. Returns how many were staged.
+/// Stage deletion of `ids`, a patch. Returns how many were staged.
 pub fn rm<S: AsRef<str>>(store: &Store, ids: &[S]) -> Result<usize> {
     let _lock = store.lock()?;
     let mut index = Index::load(store)?;
+    let born = match store.head()? {
+        Head::Branch(b) => store.read_ref(&b)?.is_some(),
+        Head::Detached(_) => true,
+    };
+    index.check_patch(true, "rm", born)?;
     index.stage(
         ids.iter()
             .map(|id| Staged {

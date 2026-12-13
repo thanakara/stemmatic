@@ -21,8 +21,16 @@ fn msg(message: &str) -> CommitOptions {
     }
 }
 
+fn patch() -> AddOptions {
+    AddOptions {
+        patch: true,
+        ..AddOptions::default()
+    }
+}
+
+/// Commit `id` on top of the branch's rows.
 fn commit_one(store: &Store, id: &str, n: u64) -> ObjectId {
-    add_one(store, id, &AddOptions::default());
+    add_one(store, id, &patch());
     let opts = CommitOptions {
         message: format!("c{n}"),
         created_at: Some(n),
@@ -107,7 +115,7 @@ fn checkout_branch_detached_and_unborn() {
 fn checkout_b_keeps_index() {
     let (_dir, store) = tmp_store();
     commit_one(&store, "a", 1);
-    add_one(&store, "b", &AddOptions::default());
+    add_one(&store, "b", &patch());
     let co = checkout(&store, "next", true, false).unwrap();
     assert!(!co.discarded_index);
     let id = commit(&store, &msg("m")).unwrap();
@@ -134,12 +142,13 @@ fn merge_fast_forward_only() {
     assert!(matches!(err, Error::NotFastForward { .. }), "{err:?}");
 }
 
-/// Commit `ids` as 3-d vectors of model "b@r1" on the current (orphan) branch at time `t`.
+/// Commit `ids` as 3-d vectors of model "b@r1" on the current (orphan) branch at time `t`, on
+/// top of its rows.
 fn commit_model_b(store: &Store, ids: &[&str], t: u64) -> ObjectId {
     if stemmatic_core::model(store).unwrap().is_none() {
         common::configure(store, "b@r1");
     }
-    let opts = AddOptions::default();
+    let opts = patch();
     let values: ScalarBuffer<f32> = (0..ids.len() * 3)
         .map(|i| i as f32)
         .collect::<Vec<_>>()
@@ -477,11 +486,7 @@ fn branch_per_model() {
     let co = checkout_orphan(&store, "model/fresh", false).unwrap();
     assert_eq!(co.commit, None);
     common::configure(&store, "other@r1");
-    let other = AddOptions {
-        snapshot: true,
-        ..AddOptions::default()
-    };
-    add_one(&store, "a", &other);
+    add_one(&store, "a", &AddOptions::default());
     let id = commit(&store, &msg("m")).unwrap();
     assert!(
         stemmatic_core::Commit::read(&store, id)

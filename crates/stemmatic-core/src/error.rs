@@ -95,6 +95,9 @@ pub enum Error {
     NoModel(String),
     #[error("duplicate chunk id {0:?}")]
     DuplicateId(String),
+    /// A whole-set add and a patch (`add --patch`, `rm`) in one staging.
+    #[error("{0}")]
+    MixedStaging(String),
     /// What the existing side is, in the fields that differ: `branch main is normalized`.
     #[error("embedding space mismatch: {0}")]
     SpaceMismatch(String),

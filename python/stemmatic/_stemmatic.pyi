@@ -23,7 +23,7 @@ class Repo:
         ids: list[str],
         vectors: np.ndarray,
         *,
-        snapshot: bool = False,
+        patch: bool = False,
         threads: int | None = None,
         texts: list[str | None] | None = None,
         source_hashes: list[str | None] | None = None,
@@ -34,7 +34,7 @@ class Repo:
         path: Path,
         *,
         ids: Path | None = None,
-        snapshot: bool = False,
+        patch: bool = False,
         threads: int | None = None,
         store_text: bool = False,
     ) -> tuple[int, int]: ...

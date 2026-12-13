@@ -353,6 +353,7 @@ mod tests {
         let ids: Vec<String> = ns.iter().map(|n| format!("doc-{n:03}")).collect();
         let values: Vec<f32> = ns.iter().flat_map(|&n| [n as f32 + salt, -1.0]).collect();
         let opts = AddOptions {
+            patch: true,
             rows_per_shard: Some(4),
             ..AddOptions::default()
         };

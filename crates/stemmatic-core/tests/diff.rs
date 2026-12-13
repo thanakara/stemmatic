@@ -34,12 +34,14 @@ fn ids(n: usize) -> Vec<String> {
     (0..n).map(|i| format!("doc-{i:05}")).collect()
 }
 
-/// Stage on the current branch, configured as the local `<model>@r1` if it has no model yet.
+/// Stage on the current branch as a patch, configured as the local `<model>@r1` if it has no
+/// model yet.
 fn stage(store: &Store, ids: &[String], values: Vec<f32>, dims: usize, model: &str) {
     if stemmatic_core::model(store).unwrap().is_none() {
         common::configure(store, &format!("{model}@r1"));
     }
     let opts = AddOptions {
+        patch: true,
         rows_per_shard: Some(300),
         ..AddOptions::default()
     };
@@ -203,6 +205,7 @@ fn shared_segments_are_not_read() {
     let store = common::init(dir.path());
     let (n, d) = (200_000, 2);
     let opts = AddOptions {
+        patch: true,
         rows_per_shard: Some(10_000),
         ..AddOptions::default()
     };

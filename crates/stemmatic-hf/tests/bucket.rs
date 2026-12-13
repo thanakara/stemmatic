@@ -53,6 +53,7 @@ fn add_commit(store: &Store, range: std::ops::Range<usize>, salt: f32, t: u64) -
         .collect::<Vec<_>>()
         .into();
     let opts = AddOptions {
+        patch: true, // on top of the branch
         rows_per_shard: Some(2048),
         ..AddOptions::default()
     };

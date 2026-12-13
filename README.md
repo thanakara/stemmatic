@@ -49,7 +49,7 @@ stem add emb.npy --model BAAI/bge-m3 --normalized   # ids from emb.ids.txt
 stem commit -m "first embeddings"
 
 stem plan chunks.parquet -o todo/   # after your docs change: new / stale / deleted ids
-stem add changed.parquet            # re-embedded chunks only
+stem add changed.parquet --patch    # re-embedded chunks only
 stem commit -m "re-embed changed docs"
 
 stem log --oneline

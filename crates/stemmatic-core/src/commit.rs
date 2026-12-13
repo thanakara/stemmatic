@@ -153,11 +153,11 @@ pub fn commit(store: &Store, opts: &CommitOptions) -> Result<ObjectId> {
         (None, None) => return Err(Error::NothingToCommit),
     };
 
-    let snapshot = index.snapshot;
+    let patch = index.patch;
     let mut staged = index.into_entries();
     let (manifest, shards) = match &parent {
-        Some(p) if !snapshot && !p.manifest.is_empty() => incremental(store, p, staged)?,
-        // A snapshot (or an empty parent) keeps no parent row: the adds are the whole set.
+        Some(p) if patch && !p.manifest.is_empty() => incremental(store, p, staged)?,
+        // A whole set (or an empty parent) keeps no parent row: the adds are all there is.
         parent => {
             if let Some(p) = parent {
                 let mut pairs = Vec::new();

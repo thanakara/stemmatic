@@ -32,10 +32,11 @@ fn name(n: usize) -> String {
     format!("chunk-{n:02}")
 }
 
-fn add_rows(store: &Store, ns: &[usize], g: usize) {
+fn add_rows(store: &Store, ns: &[usize], g: usize, patch: bool) {
     let ids: Vec<String> = ns.iter().map(|&n| name(n)).collect();
     let values: Vec<f32> = ns.iter().flat_map(|&n| vector(n, g)).collect();
     let opts = AddOptions {
+        patch,
         rows_per_shard: Some(6),
         threads: 1,
         ..AddOptions::default()
@@ -55,10 +56,10 @@ fn commit_at(store: &Store, t: u64, message: &str) {
 fn build(workdir: &Path) -> Store {
     let store = Store::init(workdir).unwrap();
     common::configure(&store, "fixture/model@rev1");
-    add_rows(&store, &(0..16).collect::<Vec<_>>(), 0);
+    add_rows(&store, &(0..16).collect::<Vec<_>>(), 0, false);
     commit_at(&store, 1_800_000_000, "v1 fixture: initial");
     rm(&store, &[name(3), name(7)]).unwrap();
-    add_rows(&store, &[5, 16, 17], 1);
+    add_rows(&store, &[5, 16, 17], 1, true);
     commit_at(&store, 1_800_000_100, "v1 fixture: update");
     store
 }

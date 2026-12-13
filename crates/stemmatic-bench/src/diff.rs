@@ -61,6 +61,10 @@ pub fn run(
 
     println!("setup: {rows_n} x {dims} (main), 1% re-embed, {rows_n} x {other_dims} (model/b)");
     let a_opts = AddOptions::default();
+    let patch = AddOptions {
+        patch: true,
+        ..AddOptions::default()
+    };
     add(
         &store,
         &ids,
@@ -72,12 +76,12 @@ pub fn run(
     // 1% re-embed, spread over the whole key range (the hard case for segment reuse).
     let picked: Vec<String> = ids.iter().step_by(100).cloned().collect();
     let fresh = data::vectors(seed ^ 0x1, picked.len(), dims);
-    add(&store, &picked, fresh.into(), dims, &a_opts)?;
+    add(&store, &picked, fresh.into(), dims, &patch)?;
     let b = commit(&store, &none)?;
     // Then 1% in one contiguous run: diff b..d decodes only the segments it touches.
     let run = &ids[rows_n / 2..rows_n / 2 + rows_n / 100];
     let fresh = data::vectors(seed ^ 0x3, run.len(), dims);
-    add(&store, run, fresh.into(), dims, &a_opts)?;
+    add(&store, run, fresh.into(), dims, &patch)?;
     let d = commit(&store, &none)?;
     checkout_orphan(&store, "model/b", false)?;
     configure(&store, "model-b")?;

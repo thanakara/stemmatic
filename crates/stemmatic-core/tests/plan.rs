@@ -3,9 +3,9 @@ use std::sync::Arc;
 use arrow_array::{ArrayRef, RecordBatch, StringArray};
 use stemmatic_core::table::Table;
 use stemmatic_core::{
-    AddOptions, CommitOptions, Error, HashKind, Head, Lineage, LocalRemote, Model, NoProgress,
-    ObjectId, PlanOptions, StagedCounts, StaleAll, Store, add_with_lineage, commit, plan, push, rm,
-    status,
+    AddOptions, CommitOptions, Error, HashKind, Head, Index, Lineage, LocalRemote, Model,
+    NoProgress, ObjectId, PlanOptions, StagedCounts, StaleAll, Store, add_with_lineage, commit,
+    plan, push, rm, status,
 };
 
 mod common;
@@ -41,17 +41,18 @@ fn chunks(range: std::ops::Range<usize>) -> (Vec<String>, Vec<Lineage>) {
         .unzip()
 }
 
+/// Stage `ids` as a patch.
 fn stage(store: &Store, ids: &[String], lineage: Vec<Lineage>) {
+    stage_as(store, ids, lineage, true);
+}
+
+fn stage_as(store: &Store, ids: &[String], lineage: Vec<Lineage>, patch: bool) {
     let values: Vec<f32> = (0..ids.len()).flat_map(|i| [i as f32, 2.0]).collect();
-    add_with_lineage(
-        store,
-        ids,
-        values.into(),
-        2,
-        lineage,
-        &AddOptions::default(),
-    )
-    .unwrap();
+    let opts = AddOptions {
+        patch,
+        ..AddOptions::default()
+    };
+    add_with_lineage(store, ids, values.into(), 2, lineage, &opts).unwrap();
 }
 
 fn commit_at(store: &Store, t: u64) -> ObjectId {
@@ -297,19 +298,19 @@ fn status_counts_staged_changes_and_upstreams() {
         existing: 2,
         deleted: 1,
     };
-    assert_eq!(status(&store).unwrap().staged, want);
-
-    // As a snapshot, every HEAD row not staged again goes.
-    let (ids, lineage) = chunks(0..2);
-    stage(&store, &ids, lineage.clone());
-    let opts = AddOptions {
-        snapshot: true,
-        ..AddOptions::default()
-    };
-    add_with_lineage(&store, &ids, vec![0.0; 4].into(), 2, lineage, &opts).unwrap();
     let s = status(&store).unwrap();
-    assert!(s.snapshot);
-    // Staged: doc-00, doc-01 (existing), doc-04..06 (2 kept + 1 new); 6 - 4 kept = 2 deleted.
+    assert_eq!(s.staged, want);
+    assert!(s.patch);
+
+    // As a whole set, every HEAD row not staged again goes.
+    Index::default().save(&store).unwrap();
+    for range in [0..2, 4..7] {
+        let (ids, lineage) = chunks(range);
+        stage_as(&store, &ids, lineage, false);
+    }
+    let s = status(&store).unwrap();
+    assert!(!s.patch);
+    // Staged: doc-00, doc-01, doc-04, doc-05 (existing), doc-06 (new); 6 - 4 kept = 2 deleted.
     assert_eq!(
         s.staged,
         StagedCounts {
@@ -358,7 +359,11 @@ fn status_across_segments() {
     let missing = ["a", "doc-000001", "doc-150001", "doc-299999", "zzz"].map(String::from);
     let staged: Vec<String> = existing.iter().chain(&missing).cloned().collect();
     let values: Vec<f32> = vec![2.0; staged.len() * 2];
-    stemmatic_core::add(&store, &staged, values.into(), 2, &AddOptions::default()).unwrap();
+    let patch = AddOptions {
+        patch: true,
+        ..AddOptions::default()
+    };
+    stemmatic_core::add(&store, &staged, values.into(), 2, &patch).unwrap();
     let s = status(&store).unwrap().staged;
     assert_eq!(
         (s.existing, s.new, s.deleted),

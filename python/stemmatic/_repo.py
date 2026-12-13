@@ -82,13 +82,14 @@ class Status:
     """Staged ids HEAD already has; their vectors are compared with HEAD's at commit."""
     deleted: int
     """What committing the staged changes would do, relative to HEAD, counted by id."""
-    snapshot: bool
+    patch: bool
+    """The staged changes are a patch (`add(patch=True)`, `rm`); otherwise a whole set."""
     upstreams: list[Upstream]
 
     @property
     def clean(self) -> bool:
         """Nothing is staged."""
-        return not (self.new or self.existing or self.deleted or self.snapshot)
+        return not (self.new or self.existing or self.deleted)
 
 
 @dataclass(frozen=True)
@@ -322,13 +323,17 @@ class Repo:
         ids: Sequence[str],
         vectors: np.ndarray,
         *,
-        snapshot: bool = False,
+        patch: bool = False,
         threads: int | None = None,
         texts: Sequence[str | None] | None = None,
         source_hashes: Sequence[bytes | str | None] | None = None,
         store_text: bool = False,
     ) -> int:
         """Stage `vectors` (rows x dims) under `ids`; returns the number of rows staged.
+
+        By default the adds staged together are the whole set: on commit, ids none of them has
+        are deleted. With `patch=True` only these ids change; `rm` is a patch too, and the two
+        kinds don't mix in one staging (InvalidInputError).
 
         A C-contiguous float32 array is read in place, without copying; don't modify it while
         `add` runs. Anything else (other dtypes, strided views) is converted first, which copies.
@@ -354,7 +359,7 @@ class Repo:
         rows, shards = self._inner.add(
             list(ids),
             converted,
-            snapshot=snapshot,
+            patch=patch,
             threads=threads,
             texts=None if texts is None else list(texts),
             source_hashes=_hexes(source_hashes),
@@ -368,17 +373,17 @@ class Repo:
         path: str | os.PathLike[str],
         *,
         ids_path: str | os.PathLike[str] | None = None,
-        snapshot: bool = False,
+        patch: bool = False,
         threads: int | None = None,
         store_text: bool = False,
     ) -> int:
         """Stage a file: `.npy` / `.safetensors` (ids from `ids_path`, default `<stem>.ids.txt`)
-        or a `.parquet` / `.arrow` table (`id`, `vector`, optional lineage columns). Model and
-        normalization as in `add`."""
+        or a `.parquet` / `.arrow` table (`id`, `vector`, optional lineage columns). Whole set
+        or patch, model and normalization as in `add`."""
         rows, shards = self._inner.add_file(
             Path(path),
             ids=None if ids_path is None else Path(ids_path),
-            snapshot=snapshot,
+            patch=patch,
             threads=threads,
             store_text=store_text,
         )
@@ -386,7 +391,7 @@ class Repo:
         return rows
 
     def rm(self, ids: Sequence[str]) -> int:
-        """Stage deletion of `ids`."""
+        """Stage deletion of `ids` (a patch)."""
         return self._inner.rm(list(ids))
 
     def commit(self, message: str) -> str:
