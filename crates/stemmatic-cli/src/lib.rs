@@ -113,8 +113,8 @@ enum Command {
         #[arg(long)]
         chunk: bool,
     },
-    /// Compare revision A with B: added / removed / re-embedded chunks, and cosine drift when
-    /// both are in the same embedding space.
+    /// Compare revision A with B: added / removed / changed chunks (vector bytes differ), and
+    /// cosine drift when both are in the same embedding space.
     Diff {
         a: String,
         #[arg(default_value = "HEAD")]
@@ -1119,13 +1119,13 @@ fn print_diff(
         );
     }
     println!(
-        "chunks: {} added, {} removed, {} re-embedded, {} unchanged",
-        r.added, r.removed, r.reembedded, r.unchanged
+        "chunks: {} added, {} removed, {} changed, {} unchanged",
+        r.added, r.removed, r.changed, r.unchanged
     );
     match &r.drift {
         Some(d) if d.count > 0 => {
             println!(
-                "drift (1 - cos) of the {} re-embedded: mean {}  p50 {}  p95 {}  max {}",
+                "drift (1 - cos) of the {} changed: mean {}  p50 {}  p95 {}  max {}",
                 d.count,
                 sig3(d.mean),
                 sig3(d.p50.into()),
@@ -1137,7 +1137,7 @@ fn print_diff(
                 println!("  {:>8}  {}", sig3(m.distance.into()), m.chunk_id);
             }
         }
-        Some(_) => println!("drift:  none (no chunk was re-embedded)"),
+        Some(_) => println!("drift:  none (no vector changed)"),
         None => {} // across spaces: the space line says why
     }
     Ok(())
@@ -1204,7 +1204,7 @@ fn describe_change(kind: stemmatic_core::ChangeKind) -> String {
             text,
             source,
         } => [
-            (vector, "re-embedded"),
+            (vector, "vector changed"),
             (text, "text changed"),
             (source, "source changed"),
         ]

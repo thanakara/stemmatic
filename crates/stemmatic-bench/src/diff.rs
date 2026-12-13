@@ -16,7 +16,7 @@ use crate::raw::median;
 pub struct DiffCase {
     pub case: &'static str,
     pub seconds: f64,
-    pub reembedded: usize,
+    pub changed: usize,
 }
 
 #[derive(Serialize)]
@@ -88,19 +88,19 @@ pub fn run(
         ("cross-model", a, c, rows_n),
     ] {
         let mut times = Vec::new();
-        let mut reembedded = 0;
+        let mut changed = 0;
         for _ in 0..3 {
             let t = Instant::now();
-            reembedded = diff(&store, x, y, 10)?.reembedded;
+            changed = diff(&store, x, y, 10)?.changed;
             times.push(t.elapsed().as_secs_f64());
         }
         let seconds = median(times);
-        ensure!(reembedded == want, "{case}: {reembedded} re-embedded");
-        println!("{case:<14} {seconds:>6.3} s  re-embedded {reembedded}");
+        ensure!(changed == want, "{case}: {changed} changed");
+        println!("{case:<14} {seconds:>6.3} s  changed {changed}");
         cases.push(DiffCase {
             case,
             seconds,
-            reembedded,
+            changed,
         });
     }
     drop(store);

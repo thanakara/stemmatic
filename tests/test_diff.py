@@ -36,7 +36,7 @@ def test_cross_model(repo: stemmatic.Repo) -> None:
     r = repo.diff("main", "model/b")
     assert not r.same_space
     assert r.drift is None, "no drift across models"
-    assert (r.added, r.removed, r.reembedded, r.unchanged) == (0, 0, N, 0)
+    assert (r.added, r.removed, r.changed, r.unchanged) == (0, 0, N, 0)
 
 
 def test_same_model_reembed_and_self_diff(repo: stemmatic.Repo) -> None:
@@ -46,7 +46,7 @@ def test_same_model_reembed_and_self_diff(repo: stemmatic.Repo) -> None:
 
     r = repo.diff("HEAD~1")  # b defaults to HEAD
     assert r.same_space
-    assert (r.added, r.removed, r.reembedded, r.unchanged) == (0, 0, 3, N - 3)
+    assert (r.added, r.removed, r.changed, r.unchanged) == (0, 0, 3, N - 3)
     assert r.drift is not None
     assert r.drift.count == 3
     assert {m.chunk_id for m in r.drift.most_moved} == set(redo)
@@ -54,7 +54,7 @@ def test_same_model_reembed_and_self_diff(repo: stemmatic.Repo) -> None:
     assert r.drift.max == r.drift.most_moved[0].distance
 
     same = repo.diff("main", "main")
-    assert (same.added, same.removed, same.reembedded) == (0, 0, 0)
+    assert (same.added, same.removed, same.changed) == (0, 0, 0)
     assert same.drift is not None
     assert (same.drift.count, same.drift.max) == (0, 0.0)
 

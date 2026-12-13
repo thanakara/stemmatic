@@ -130,7 +130,7 @@ class Moved:
 
 @dataclass(frozen=True)
 class Drift:
-    """Cosine distance of the re-embedded chunks (all zero when none were)."""
+    """Cosine distance of the changed chunks (all zero when none were)."""
 
     count: int
     mean: float
@@ -149,7 +149,7 @@ class DiffReport:
     """Both commits have the same space fingerprint (model, dims, dtype, normalized)."""
     added: int
     removed: int
-    reembedded: int
+    changed: int
     """In both, with different vector bytes."""
     unchanged: int
     drift: Drift | None
@@ -573,26 +573,26 @@ class Repo:
         return None if d is None else ChunkInfo(**d)
 
     def chunk_history(self, chunk_id: str, revision: str = "HEAD") -> list[ChunkChange]:
-        """Commits from `revision` back where `chunk_id` was added, deleted, re-embedded or had
-        its text/source change, newest first."""
+        """Commits from `revision` back where `chunk_id` was added, deleted, or had its vector
+        or text/source change, newest first."""
         return [ChunkChange(**d) for d in self._inner.chunk_history(chunk_id, revision)]
 
     def diff(self, a: str, b: str = "HEAD", *, top: int = 10) -> DiffReport:
-        """Compare revision `a` with `b`: added / removed / re-embedded chunks, and cosine
-        drift when both are in the same embedding space (`same_space`). `top` caps the
-        most-moved list.
+        """Compare revision `a` with `b`: added / removed / changed chunks (vector bytes
+        differ), and cosine drift when both are in the same embedding space (`same_space`).
+        `top` caps the most-moved list.
 
         stemmatic reports what changed, not whether it got better: to judge a model, search
         `vectors(rev)` with your own queries and metrics.
         """
         report = DiffReport._from(self._inner.diff(a, b, top=top))
         logger.info(
-            "diff %s..%s: %d added, %d removed, %d re-embedded, %d unchanged",
+            "diff %s..%s: %d added, %d removed, %d changed, %d unchanged",
             a,
             b,
             report.added,
             report.removed,
-            report.reembedded,
+            report.changed,
             report.unchanged,
         )
         return report

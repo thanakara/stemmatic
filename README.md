@@ -22,8 +22,8 @@ stale](https://raw.githubusercontent.com/thanakara/stemmatic/main/docs/img/workf
 - **Fast storage**: write embeddings at close to disk speed, push only what changed.
 - **Lineage**: every vector records the source content, chunker config and model that produced it.
 - **Incremental re-embedding**: find exactly which chunks are new or stale.
-- **Diff**: which chunks were added, removed or re-embedded between two versions, and how far they
-  moved.
+- **Diff**: which chunks were added, removed or changed (vector bytes differ) between two versions,
+  and how far they moved.
 - **Model migration**: one branch per embedding model; promote one to `main` when you decide, roll
   back with one command.
 
@@ -53,7 +53,7 @@ stem add changed.parquet            # re-embedded chunks only
 stem commit -m "re-embed changed docs"
 
 stem log --oneline
-stem diff HEAD~1                    # added / removed / re-embedded, cosine drift
+stem diff HEAD~1                    # added / removed / changed, cosine drift
 stem export HEAD~1 -o before.npy
 
 stem remote add origin hf://buckets/<user>/<bucket>   # or a local directory

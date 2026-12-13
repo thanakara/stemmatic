@@ -3,8 +3,8 @@
 //! A lookup decodes only the manifest segment whose key range covers the chunk (found by binary
 //! search on `manifest[].first`). History walks first parents and skips a commit when its
 //! covering segment is the same object as its parent's, since identical segments hold
-//! identical records. A chunk counts as re-embedded only when its vector bytes changed: a new
-//! location with the same vector (re-adding unchanged data) isn't a change. Text counts as
+//! identical records. A chunk's vector counts as changed only when its bytes changed: a new
+//! location with the same vector (adding unchanged data again) isn't a change. Text counts as
 //! changed only when `text_hash` does, whether or not the text itself was stored.
 
 use crate::commit::Commit;
@@ -68,7 +68,7 @@ pub struct ChunkChange {
 }
 
 /// Commits from `start` back to the root (first parents) where `chunk_id` was added, deleted,
-/// re-embedded or had its text/source hash change, newest first.
+/// had its vector change or had its text/source hash change, newest first.
 pub fn chunk_history(store: &Store, chunk_id: &str, start: ObjectId) -> Result<Vec<ChunkChange>> {
     let mut out = Vec::new();
     let mut log = rev::log(store, start).peekable();

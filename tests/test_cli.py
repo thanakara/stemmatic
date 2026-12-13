@@ -47,11 +47,11 @@ def test_diff_report_and_json(tmp_path: Path) -> None:
 
     out = stem(tmp_path, "diff", "HEAD~1")
     assert out.returncode == 0, out.stderr
-    assert "chunks: 0 added, 0 removed, 1 re-embedded, 3 unchanged" in out.stdout
+    assert "chunks: 0 added, 0 removed, 1 changed, 3 unchanged" in out.stdout
     assert "   0.400  a" in out.stdout  # 1 - cos = 1 - 0.6, 3 significant digits
 
     report = json.loads(stem(tmp_path, "diff", "HEAD~1", "--json").stdout)
-    assert report["reembedded"] == 1
+    assert report["changed"] == 1
     assert report["drift"]["most_moved"] == [{"chunk_id": "a", "distance": pytest.approx(0.4)}]
     assert "eval" not in report
 

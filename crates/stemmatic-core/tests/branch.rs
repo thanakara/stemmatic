@@ -212,7 +212,7 @@ fn promote_switches_main_to_another_models_vectors_and_keeps_history() {
     assert_eq!((&rc.manifest, &rc.shards), (&c2c.manifest, &c2c.shards));
     assert_eq!(rc.space, c2c.space);
     let d = stemmatic_core::diff(&store, c2, r.new, 0).unwrap();
-    assert_eq!((d.added, d.removed, d.reembedded), (0, 0, 0));
+    assert_eq!((d.added, d.removed, d.changed), (0, 0, 0));
     let ids: Vec<ObjectId> = log(&store, r.new).map(|c| c.unwrap().0).collect();
     assert_eq!(ids, vec![r.new, p.new, c2, c1], "history kept");
 }

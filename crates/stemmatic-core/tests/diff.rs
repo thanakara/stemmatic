@@ -82,10 +82,7 @@ fn self_diff_is_identity() {
 
     let r = diff(&store, a, a, 10).unwrap();
     assert!(r.same_space);
-    assert_eq!(
-        (r.added, r.removed, r.reembedded, r.unchanged),
-        (0, 0, 0, n)
-    );
+    assert_eq!((r.added, r.removed, r.changed, r.unchanged), (0, 0, 0, n));
     let drift = r.drift.unwrap();
     assert_eq!((drift.count, drift.mean, drift.max), (0, 0.0, 0.0));
     assert!(drift.most_moved.is_empty());
@@ -112,13 +109,10 @@ fn self_diff_is_identity() {
     assert_eq!(relocated, 0, "identical re-adds keep their location");
     drop((va, vb));
     let r = diff(&store, a, b, 10).unwrap();
-    assert_eq!(
-        (r.added, r.removed, r.reembedded, r.unchanged),
-        (0, 0, 0, n)
-    );
+    assert_eq!((r.added, r.removed, r.changed, r.unchanged), (0, 0, 0, n));
 }
 
-/// A 1% re-embed shows exactly those ids as re-embedded, with drift > 0.
+/// A 1% re-embed shows exactly those ids as changed, with drift > 0.
 #[test]
 fn one_percent_reembed() {
     let dir = tempfile::tempdir().unwrap();
@@ -140,7 +134,7 @@ fn one_percent_reembed() {
     let r = diff(&store, a, b, 100).unwrap();
     assert!(r.same_space);
     assert_eq!(
-        (r.added, r.removed, r.reembedded, r.unchanged),
+        (r.added, r.removed, r.changed, r.unchanged),
         (3, 2, 10, n - 2 - 10)
     );
     let drift = r.drift.unwrap();
@@ -178,11 +172,11 @@ fn one_percent_reembed() {
     assert_eq!(capped.most_moved[..], drift.most_moved[..3]);
     // The reverse direction swaps added and removed.
     let r = diff(&store, b, a, 3).unwrap();
-    assert_eq!((r.added, r.removed, r.reembedded), (2, 3, 10));
+    assert_eq!((r.added, r.removed, r.changed), (2, 3, 10));
 }
 
 /// A model relabel (another space, same dims, identical vectors) changes nothing, even
-/// though the spaces differ; one really re-embedded row still counts.
+/// though the spaces differ; one row with other vector bytes still counts.
 #[test]
 fn relabel_across_spaces_compares_bytes() {
     let dir = tempfile::tempdir().unwrap();
@@ -199,7 +193,7 @@ fn relabel_across_spaces_compares_bytes() {
     let r = diff(&store, a, b, 10).unwrap();
     assert!(!r.same_space && r.drift.is_none());
     assert_eq!(
-        (r.added, r.removed, r.reembedded, r.unchanged),
+        (r.added, r.removed, r.changed, r.unchanged),
         (0, 0, 1, n - 1)
     );
 }
@@ -270,13 +264,13 @@ fn shared_segments_are_not_read() {
 
     let r = diff(&store, a, b, 10).unwrap();
     assert_eq!(
-        (r.added, r.removed, r.reembedded, r.unchanged),
+        (r.added, r.removed, r.changed, r.unchanged),
         (0, 0, 100, n - 100)
     );
     assert_eq!(r.drift.unwrap().count, 100);
 }
 
-/// Across models (another width) there is no drift, and every common id counts as re-embedded
+/// Across models (another width) there is no drift, and every common id counts as changed
 /// without reading a vector; added and removed ids still count.
 #[test]
 fn cross_model() {
@@ -295,7 +289,7 @@ fn cross_model() {
     assert!(!r.same_space);
     assert!(r.drift.is_none(), "no drift across spaces");
     assert_eq!(
-        (r.added, r.removed, r.reembedded, r.unchanged),
+        (r.added, r.removed, r.changed, r.unchanged),
         (2, 1, n - 1, 0),
         "different dims: every common vector differs"
     );

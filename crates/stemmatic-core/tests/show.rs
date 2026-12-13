@@ -79,14 +79,14 @@ fn lookup_decodes_the_right_segment() {
         let h = chunk_history(&store, id, c2).unwrap();
         h.into_iter().map(|ch| (ch.commit, ch.kind)).collect()
     };
-    let reembedded = ChangeKind::Modified {
+    let vector_changed = ChangeKind::Modified {
         vector: true,
         text: false,
         source: false,
     };
     assert_eq!(
         kinds("doc-077777"),
-        vec![(c2, reembedded), (c1, ChangeKind::Added)]
+        vec![(c2, vector_changed), (c1, ChangeKind::Added)]
     );
     assert_eq!(kinds("doc-000000"), vec![(c1, ChangeKind::Added)]);
     assert_eq!(kinds("doc-149999"), vec![(c1, ChangeKind::Added)]);
@@ -100,7 +100,7 @@ fn history_reports_real_changes_only() {
         &[("a", 1.0, "alpha"), ("b", 2.0, "beta"), ("c", 3.0, "gamma")],
     );
     let c1 = commit_at(&store, 1);
-    stage(&store, &[("b", 2.5, "beta")]); // re-embedded
+    stage(&store, &[("b", 2.5, "beta")]); // vector changed
     let c2 = commit_at(&store, 2);
     // `a` staged again unchanged (new shard, same bytes); `c` gets new text, same vector.
     stage(&store, &[("a", 1.0, "alpha"), ("c", 3.0, "gamma v2")]);

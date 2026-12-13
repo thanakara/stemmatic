@@ -5,7 +5,7 @@
 //! The rest of both record lists is sorted by `chunk_id`, so one merge-join gives the added
 //! (B only), removed (A only) and common ids. A common id at the same location is unchanged
 //! without reading anything; otherwise its vector bytes are compared, and it counts as
-//! re-embedded only if they differ (the rule `show --history` uses), across spaces too: a model
+//! changed only if they differ (the rule `show --history` uses), across spaces too: a model
 //! relabel with the same vectors is no change. Vectors of different widths can't match, so they
 //! aren't read. Vectors are read in place from the mapped shards ([`CommitView`]), so memory
 //! stays at about the two decoded record lists.
@@ -35,14 +35,14 @@ pub struct DiffReport {
     /// In A only.
     pub removed: usize,
     /// In both, with different vector bytes.
-    pub reembedded: usize,
+    pub changed: usize,
     /// In both, with identical vectors.
     pub unchanged: usize,
-    /// Over the re-embedded chunks; `None` across spaces.
+    /// Over the changed chunks; `None` across spaces.
     pub drift: Option<Drift>,
 }
 
-/// Cosine distance (`1 - cos`) of the re-embedded chunks; all zero when there are none.
+/// Cosine distance (`1 - cos`) of the changed chunks; all zero when there are none.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Drift {
     pub count: usize,
@@ -136,15 +136,15 @@ pub fn diff(store: &Store, a: ObjectId, b: ObjectId, top: usize) -> Result<DiffR
     } else {
         vec![Some(0.0); moved.len()]
     };
-    let reembedded = distances.iter().flatten().count();
-    let unchanged = shared_rows + same_location + distances.len() - reembedded;
+    let changed = distances.iter().flatten().count();
+    let unchanged = shared_rows + same_location + distances.len() - changed;
 
     let drift = same_space.then(|| {
-        let changed = moved
+        let rows = moved
             .iter()
             .zip(&distances)
             .filter_map(|(&(i, _), d)| d.map(|d| (ra[i].chunk_id.as_str(), d)));
-        drift_stats(changed.collect(), top)
+        drift_stats(rows.collect(), top)
     });
     Ok(DiffReport {
         a,
@@ -152,7 +152,7 @@ pub fn diff(store: &Store, a: ObjectId, b: ObjectId, top: usize) -> Result<DiffR
         same_space,
         added,
         removed,
-        reembedded,
+        changed,
         unchanged,
         drift,
     })

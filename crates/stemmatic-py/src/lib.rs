@@ -272,7 +272,7 @@ fn diff_dict<'py>(py: Python<'py>, r: &stemmatic_core::DiffReport) -> PyResult<B
     d.set_item("same_space", r.same_space)?;
     d.set_item("added", r.added)?;
     d.set_item("removed", r.removed)?;
-    d.set_item("reembedded", r.reembedded)?;
+    d.set_item("changed", r.changed)?;
     d.set_item("unchanged", r.unchanged)?;
     let drift = r
         .drift
