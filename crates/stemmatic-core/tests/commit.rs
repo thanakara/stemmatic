@@ -5,11 +5,8 @@ use stemmatic_core::{
     Record, Store, add, add_with_lineage, commit, gc, rm,
 };
 
-fn tmp_store() -> (tempfile::TempDir, Store) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::init(dir.path()).unwrap();
-    (dir, store)
-}
+mod common;
+use common::tmp_store;
 
 fn ids(range: std::ops::Range<usize>) -> Vec<String> {
     range.map(|i| format!("doc-{i:06}")).collect()
@@ -184,14 +181,7 @@ fn refuses_empty_and_detached() {
     ));
 
     store.set_head(&Head::Detached(id)).unwrap();
-    add(
-        &store,
-        &ids(1..2),
-        vecs(1, 2, 0.0),
-        2,
-        &AddOptions::default(),
-    )
-    .unwrap();
+    rm(&store, &ids(0..1)).unwrap();
     assert!(matches!(
         commit(&store, &at(0, "m")),
         Err(Error::DetachedHead)

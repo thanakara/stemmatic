@@ -14,18 +14,19 @@ use rayon::prelude::*;
 use crate::commit::{self, Commit};
 use crate::error::{Error, Result};
 use crate::id::ObjectId;
-use crate::index::{Index, Lineage, Location, Model, Space, Staged, check_lineage_len};
+use crate::index::{
+    Index, Lineage, Location, Space, Staged, check_lineage_len, describe_model, space_mismatch,
+};
 use crate::ingest::{Ids, MatrixFile};
 use crate::shard;
 use crate::store::Store;
 use crate::table::{self, Table, VectorBatches};
 
+/// The space of added rows comes from the branch and the data, never from options: the model
+/// is the one configured for the branch (`stem config model`), dims come from the input, and
+/// normalization is detected while the shards are written.
 #[derive(Debug, Clone)]
 pub struct AddOptions {
-    /// `None` reuses the model of the branch's tip commit (none on an unborn branch).
-    pub model: Option<Model>,
-    /// `None` reuses the branch tip's normalization (`false` on an unborn branch).
-    pub normalized: Option<bool>,
     /// The added rows are the complete set; on commit, all other rows are deleted.
     pub snapshot: bool,
     pub threads: usize,
@@ -38,8 +39,6 @@ pub struct AddOptions {
 impl Default for AddOptions {
     fn default() -> Self {
         Self {
-            model: None,
-            normalized: None,
             snapshot: false,
             threads: default_threads(),
             rows_per_shard: None,
@@ -58,9 +57,10 @@ pub struct AddReport {
     pub rows: usize,
     pub dims: usize,
     pub shards: Vec<ObjectId>,
-    /// The model the rows were staged with (given, or the branch's).
-    pub model: Option<Model>,
 }
+
+/// A row counts as unit length when its L2 norm is within this of 1.
+const UNIT_TOLERANCE: f64 = 1e-4;
 
 /// Add `ids` with row-major `vectors` (`ids.len() * dims` floats, not copied).
 pub fn add<S: AsRef<str> + Sync>(
@@ -121,22 +121,24 @@ fn add_rows<S: AsRef<str> + Sync>(
     }
     let _lock = store.lock()?;
     let mut index = Index::load(store)?;
+    let (branch, tip) = commit::branch_tip(store)?;
+    let model = store
+        .branch_model(&branch)?
+        .ok_or_else(|| Error::NoModel(branch.clone()))?;
     // The branch's space is fixed by its commits; fail here, not at commit time.
-    let (branch, branch_space) = match commit::branch_tip(store) {
-        Ok((name, Some(tip))) => (name, Some(Commit::read(store, tip)?.space.space)),
-        Ok((name, None)) => (name, None),
-        Err(Error::DetachedHead) => (String::new(), None),
-        Err(e) => return Err(e),
-    };
-    // Model or normalization not given: the branch's (unborn and detached have none to offer).
-    let model = opts
-        .model
-        .clone()
-        .or_else(|| branch_space.as_ref().and_then(|s| s.model.clone()));
-    let normalized = opts
-        .normalized
-        .or_else(|| branch_space.as_ref().map(|s| s.normalized))
-        .unwrap_or(false);
+    let branch_space = tip
+        .map(|tip| Commit::read(store, tip))
+        .transpose()?
+        .map(|c| c.space.space);
+    if let Some(s) = &branch_space
+        && s.model.as_ref() != Some(&model)
+    {
+        return Err(Error::SpaceMismatch(format!(
+            "branch {branch} is {}, config.toml says {}",
+            describe_model(s.model.as_ref()),
+            describe_model(Some(&model))
+        )));
+    }
     if index.space.is_none() {
         index.space.clone_from(&branch_space);
     }
@@ -145,13 +147,25 @@ fn add_rows<S: AsRef<str> + Sync>(
     } else {
         "staged vectors are".to_owned()
     };
-    index.check_space(&Space::f32(dims, model.clone(), normalized), &holder)?;
+    // All but normalization is known before anything is written.
+    if let Some(have) = &index.space {
+        let want = Space::f32(dims, Some(model.clone()), have.normalized);
+        if *have != want {
+            return Err(space_mismatch(&holder, have, &want));
+        }
+    }
     validate_ids(ids)?;
 
     let ranges = shard_ranges(rows, per_shard(opts, dims));
+    let unit = AtomicUsize::new(0);
     let shards = write_shards(&ranges, opts.threads, &|start, len| {
-        shard::write_values(store, &ids[start..start + len], read(start, len)?, dims)
+        let ids = &ids[start..start + len];
+        let values = read(start, len)?;
+        unit.fetch_add(unit_rows(ids, &values, dims)?, Ordering::Relaxed);
+        shard::write_values(store, ids, values, dims)
     })?;
+    let normalized = is_normalized(unit.into_inner(), rows)?;
+    index.check_space(&Space::f32(dims, Some(model), normalized), &holder)?;
 
     let locations = ranges.iter().zip(&shards).flat_map(|(&(_, len), &shard)| {
         (0..len).map(move |row| Location {
@@ -178,12 +192,52 @@ fn add_rows<S: AsRef<str> + Sync>(
     index.stage(staged)?;
     index.save(store)?;
     tracing::info!(rows, shards = shards.len(), "added");
-    Ok(AddReport {
-        rows,
-        dims,
-        shards,
-        model,
-    })
+    Ok(AddReport { rows, dims, shards })
+}
+
+/// How many rows of `values` have unit length. A row with a NaN or infinite value is refused
+/// (its id named), before its shard is written.
+fn unit_rows<S: AsRef<str>>(ids: &[S], values: &[f32], dims: usize) -> Result<usize> {
+    let mut unit = 0;
+    for (id, row) in ids.iter().zip(values.chunks_exact(dims)) {
+        let squares = sum_of_squares(row);
+        if !squares.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "vector {:?} has a NaN or infinite value",
+                id.as_ref()
+            )));
+        }
+        unit += usize::from((squares.sqrt() - 1.0).abs() <= UNIT_TOLERANCE);
+    }
+    Ok(unit)
+}
+
+/// In f64, so it is finite exactly when every value is (no f32 overflow); eight independent
+/// sums let the compiler vectorize it.
+fn sum_of_squares(row: &[f32]) -> f64 {
+    let mut sums = [0f64; 8];
+    let (lanes, rest) = row.as_chunks::<8>();
+    let rest: f64 = rest.iter().map(|&x| f64::from(x).powi(2)).sum();
+    for lane in lanes {
+        for (sum, &x) in sums.iter_mut().zip(lane) {
+            *sum += f64::from(x) * f64::from(x);
+        }
+    }
+    sums.iter().sum::<f64>() + rest
+}
+
+/// Every row unit length: normalized. Most but not all: refused, as a normalized set with
+/// stray rows. Otherwise not normalized: unnormalized vectors can land near length 1 by chance.
+fn is_normalized(unit: usize, rows: usize) -> Result<bool> {
+    if unit == rows {
+        Ok(true)
+    } else if unit * 2 > rows {
+        Err(Error::InvalidInput(format!(
+            "{unit} of {rows} vectors have unit length"
+        )))
+    } else {
+        Ok(false)
+    }
 }
 
 /// Add any supported file by extension: `.npy` / `.safetensors` (ids from `ids`, default

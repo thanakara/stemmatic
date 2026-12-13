@@ -4,11 +4,8 @@ use stemmatic_core::{
     AddOptions, CommitOptions, Error, ObjectKind, Store, add, commit, export, resolve, rm, vectors,
 };
 
-fn tmp_store() -> (tempfile::TempDir, Store) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::init(dir.path()).unwrap();
-    (dir, store)
-}
+mod common;
+use common::tmp_store;
 
 /// Vector for `id` in the tests: [n, n + 0.5, n + 0.25] for "doc-n" (+ salt).
 fn vec_for(n: usize, salt: f32) -> [f32; 3] {
@@ -126,7 +123,7 @@ fn mismatched_shard_is_reported_not_served() {
     let commit = stemmatic_core::Commit::read(&store, head).unwrap();
     // Overwrite the shard file in place with a different (valid) shard.
     let other = tempfile::tempdir().unwrap();
-    let other_store = Store::init(other.path()).unwrap();
+    let other_store = common::init(other.path());
     let decoy = stemmatic_core::shard::write(&other_store, &["x", "y"], &[0.0; 6], 3).unwrap();
     std::fs::copy(
         other_store.object_path(decoy, ObjectKind::Arrow),

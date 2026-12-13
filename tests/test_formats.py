@@ -30,7 +30,9 @@ def write_safetensors(path: Path, tensors: dict[str, np.ndarray]) -> None:
 
 @pytest.fixture
 def repo(tmp_path: Path) -> stemmatic.Repo:
-    return stemmatic.Repo.init(tmp_path)
+    repo = stemmatic.Repo.init(tmp_path)
+    repo.set_model("m@r1", local=True)
+    return repo
 
 
 def vectors(n: int, dims: int = 8) -> np.ndarray:
@@ -86,7 +88,7 @@ def test_lineage_arguments(repo: stemmatic.Repo) -> None:
 def test_cli_adds_safetensors(tmp_path: Path) -> None:
     write_safetensors(tmp_path / "v.safetensors", {"embeddings": vectors(3)})
     (tmp_path / "v.ids.txt").write_text("a\nb\nc\n")
-    stemmatic.Repo.init(tmp_path)
+    stemmatic.Repo.init(tmp_path).set_model("m@r1", local=True)
     cwd = Path.cwd()
     os.chdir(tmp_path)
     try:

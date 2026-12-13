@@ -9,7 +9,7 @@
 use crate::commit::Commit;
 use crate::error::{Error, Result};
 use crate::id::ObjectId;
-use crate::index::{Model, describe_model};
+use crate::index::{Index, Model, describe_model};
 use crate::refs::Head;
 use crate::store::Store;
 
@@ -30,8 +30,8 @@ pub fn model(store: &Store) -> Result<Option<Model>> {
 
 /// Configure the current branch's model and return it as written. A Hub model is pinned to
 /// the full sha of `model.revision` (default: its default branch); with `local`, the model
-/// is kept as given and needs a revision. Refused when the branch already has commits with
-/// another model: switching models is `promote`'s job.
+/// is kept as given and needs a revision. Refused when the branch already has commits, or
+/// staged vectors, with another model: switching models is `promote`'s job.
 pub fn set_model(
     store: &Store,
     model: Model,
@@ -60,14 +60,23 @@ pub fn set_model(
         }
     };
     let _lock = store.lock()?;
-    if let Some(tip) = store.read_ref(&branch)? {
-        let tip_model = Commit::read(store, tip)?.space.space.model;
-        if tip_model.as_ref() != Some(&pinned) {
-            return Err(Error::SpaceMismatch(format!(
-                "branch {branch} is {}",
-                describe_model(tip_model.as_ref())
-            )));
-        }
+    let mismatch = |holder: &str, have: Option<Model>| {
+        (have.as_ref() != Some(&pinned))
+            .then(|| Error::SpaceMismatch(format!("{holder} {}", describe_model(have.as_ref()))))
+    };
+    if let Some(tip) = store.read_ref(&branch)?
+        && let Some(e) = mismatch(
+            &format!("branch {branch} is"),
+            Commit::read(store, tip)?.space.space.model,
+        )
+    {
+        return Err(e);
+    }
+    // Staged vectors carry the model they were added with; commit records it.
+    if let Some(staged) = Index::load(store)?.space
+        && let Some(e) = mismatch("staged vectors are", staged.model)
+    {
+        return Err(e);
     }
     store.set_branch_model(&branch, Some(&pinned))?;
     Ok(pinned)

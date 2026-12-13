@@ -10,9 +10,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use stemmatic_core::{
-    AddOptions, Commit, CommitOptions, FORMAT_VERSION, Model, Store, add, commit, resolve, rm,
-    vectors,
+    AddOptions, Commit, CommitOptions, FORMAT_VERSION, Store, add, commit, resolve, rm, vectors,
 };
+
+mod common;
 
 const DIMS: usize = 8;
 
@@ -35,11 +36,6 @@ fn add_rows(store: &Store, ns: &[usize], g: usize) {
     let ids: Vec<String> = ns.iter().map(|&n| name(n)).collect();
     let values: Vec<f32> = ns.iter().flat_map(|&n| vector(n, g)).collect();
     let opts = AddOptions {
-        model: Some(Model {
-            name: "fixture/model".into(),
-            revision: Some("rev1".into()),
-        }),
-        normalized: Some(false),
         rows_per_shard: Some(6),
         threads: 1,
         ..AddOptions::default()
@@ -58,6 +54,7 @@ fn commit_at(store: &Store, t: u64, message: &str) {
 /// The scenario: 16 rows in 3 shards, then delete 2, re-embed 1, add 2.
 fn build(workdir: &Path) -> Store {
     let store = Store::init(workdir).unwrap();
+    common::configure(&store, "fixture/model@rev1");
     add_rows(&store, &(0..16).collect::<Vec<_>>(), 0);
     commit_at(&store, 1_800_000_000, "v1 fixture: initial");
     rm(&store, &[name(3), name(7)]).unwrap();
@@ -68,6 +65,7 @@ fn build(workdir: &Path) -> Store {
 
 /// Every persistent file under `root`, by `/`-separated relative path. Excluded: lock, tmp/,
 /// index, and `.gitignore` (not part of the format; a `*` in the fixture would hide it from git).
+/// `config.toml` is compared without its `[branch]` tables: local settings, like the index.
 fn snapshot(root: &Path) -> BTreeMap<String, Vec<u8>> {
     fn walk(dir: &Path, root: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
         for entry in fs::read_dir(dir).unwrap() {
@@ -83,6 +81,8 @@ fn snapshot(root: &Path) -> BTreeMap<String, Vec<u8>> {
             }
             if path.is_dir() {
                 walk(&path, root, out);
+            } else if rel == "config.toml" {
+                out.insert(rel, without_branches(&fs::read_to_string(&path).unwrap()));
             } else {
                 out.insert(rel, fs::read(&path).unwrap());
             }
@@ -91,6 +91,15 @@ fn snapshot(root: &Path) -> BTreeMap<String, Vec<u8>> {
     let mut out = BTreeMap::new();
     walk(root, root, &mut out);
     out
+}
+
+/// `config` as stemmatic writes it with no `[branch]` tables (unchanged when it has none).
+fn without_branches(config: &str) -> Vec<u8> {
+    let mut table: toml::Table = toml::from_str(config).unwrap();
+    match table.remove("branch") {
+        Some(_) => toml::to_string(&table).unwrap().into_bytes(),
+        None => config.as_bytes().to_vec(),
+    }
 }
 
 #[test]

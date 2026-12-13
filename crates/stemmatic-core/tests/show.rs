@@ -4,11 +4,8 @@ use stemmatic_core::{
     chunk_history, commit, record_vector, rm,
 };
 
-fn tmp_store() -> (tempfile::TempDir, Store) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::init(dir.path()).unwrap();
-    (dir, store)
-}
+mod common;
+use common::tmp_store;
 
 fn commit_at(store: &Store, t: u64) -> ObjectId {
     let opts = CommitOptions {

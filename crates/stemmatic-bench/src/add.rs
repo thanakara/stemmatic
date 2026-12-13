@@ -8,10 +8,9 @@ use std::time::Instant;
 use anyhow::Result;
 use serde::Serialize;
 use stemmatic_core::ingest::{Ids, MatrixFile};
-use stemmatic_core::{
-    AddOptions, CommitOptions, Store, add, add_matrix, commit, resolve, shard, vectors,
-};
+use stemmatic_core::{AddOptions, CommitOptions, add, add_matrix, commit, resolve, shard, vectors};
 
+use crate::diff::init_store;
 use crate::{data, raw};
 
 #[derive(Serialize)]
@@ -71,7 +70,7 @@ pub fn run(
 
     let workdir = dir.join("stem-add-bench");
     fresh_dir(&workdir)?;
-    let store = Store::init(&workdir)?;
+    let store = init_store(&workdir, "bench/model")?;
     let npy = MatrixFile::open(&npy_path)?;
     let start = Instant::now();
     let ids = Ids::read(&ids_path, npy.rows())?;

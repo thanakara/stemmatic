@@ -30,6 +30,10 @@ enum Command {
     Init { dir: Option<PathBuf> },
     /// Stage vectors: .npy / .safetensors (float32 rows x dims, ids from a sidecar), or
     /// .parquet / .arrow tables (id + vector columns, optional text/text_hash/source_hash).
+    ///
+    /// The rows get the branch's model (`stem config model`). Normalization is detected: all
+    /// rows unit length means normalized; most but not all is refused, as is a NaN or
+    /// infinite value.
     Add {
         file: PathBuf,
         /// Ids for .npy/.safetensors, one per line (default: <file stem>.ids.txt next to FILE).
@@ -38,12 +42,6 @@ enum Command {
         /// The added rows are the whole set; on commit, all other rows are deleted.
         #[arg(long)]
         snapshot: bool,
-        /// Model that produced the vectors, as NAME or NAME@REVISION (default: the branch's).
-        #[arg(long)]
-        model: Option<String>,
-        /// The vectors are L2-normalised (default: the branch's; not normalized on a new branch).
-        #[arg(long)]
-        normalized: bool,
         /// Keep a table's `text` column in the manifest (by default only its hash is kept).
         #[arg(long)]
         store_text: bool,
@@ -668,16 +666,11 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
             file,
             ids,
             snapshot,
-            model,
-            normalized,
             store_text,
             threads,
         } => {
             let store = open()?;
-            let given = model.is_some();
             let mut opts = AddOptions {
-                model: model.as_deref().map(Model::parse),
-                normalized: normalized.then_some(true),
                 snapshot,
                 store_text,
                 ..AddOptions::default()
@@ -696,9 +689,6 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
                 report.shards.len(),
                 gb / secs.max(1e-9)
             );
-            if !given && let Some(m) = &report.model {
-                println!("model: {m}");
-            }
         }
         Command::Rm { mut ids, from } => {
             if let Some(path) = from {

@@ -8,7 +8,10 @@ import stemmatic
 
 @pytest.fixture
 def repo(tmp_path: Path) -> stemmatic.Repo:
-    return stemmatic.Repo.init(tmp_path)
+    """A new repository with main's model configured (local models: no network)."""
+    repo = stemmatic.Repo.init(tmp_path)
+    repo.set_model("m@r1", local=True)
+    return repo
 
 
 def embeddings(n: int, dims: int = 16, seed: int = 0) -> np.ndarray:
@@ -23,7 +26,7 @@ def ids(n: int, start: int = 0) -> list[str]:
 def test_round_trip_sorted_by_id(repo: stemmatic.Repo) -> None:
     x = embeddings(100)
     names = ids(100)[::-1]  # unsorted input
-    assert repo.add(names, x, model="BAAI/bge-m3", normalized=True) == 100
+    assert repo.add(names, x) == 100
     commit_id = repo.commit("first")
 
     out_ids, out = repo.vectors()
@@ -35,9 +38,12 @@ def test_round_trip_sorted_by_id(repo: stemmatic.Repo) -> None:
     assert repo.resolve("HEAD") == commit_id
 
 
-def test_model_is_configured_per_branch(repo: stemmatic.Repo) -> None:
+def test_model_is_configured_per_branch(tmp_path: Path) -> None:
     # Local models only: a Hub name would need the network.
+    repo = stemmatic.Repo.init(tmp_path)
     assert repo.model() is None
+    with pytest.raises(stemmatic.InvalidInputError, match='branch "main" has no model configured'):
+        repo.add(ids(2), embeddings(2))
     with pytest.raises(stemmatic.InvalidInputError, match="a local model needs a revision"):
         repo.set_model("my/model", local=True)
     m = repo.set_model("my/model@v3", local=True)
@@ -62,7 +68,7 @@ def test_history_time_travel_and_log(repo: stemmatic.Repo) -> None:
     x = embeddings(20)
     repo.add(ids(20), x)
     first = repo.commit("one")
-    repo.add(["doc0003"], np.full((1, 16), 9.0, dtype=np.float32))
+    repo.add(["doc0003"], np.full((1, 16), 0.25, dtype=np.float32))  # unit length
     repo.rm(["doc0004"])
     second = repo.commit("two")
 
@@ -77,7 +83,7 @@ def test_history_time_travel_and_log(repo: stemmatic.Repo) -> None:
 
     now_ids, now = repo.vectors()
     assert "doc0004" not in now_ids
-    assert (now[now_ids.index("doc0003")] == 9.0).all()
+    assert (now[now_ids.index("doc0003")] == 0.25).all()
     old_ids, old = repo.vectors("HEAD~1")
     assert old_ids == ids(20)
     np.testing.assert_array_equal(old, x)
@@ -149,7 +155,7 @@ def test_remotes(repo: stemmatic.Repo) -> None:
 
 
 def test_branches_checkout_and_merge(repo: stemmatic.Repo) -> None:
-    repo.add(ids(10), embeddings(10), normalized=True)
+    repo.add(ids(10), embeddings(10))
     first = repo.commit("first")
     assert repo.head == "main"
     assert repo.branch("side") == first
@@ -168,7 +174,8 @@ def test_branches_checkout_and_merge(repo: stemmatic.Repo) -> None:
     assert repo.head is None
     co = repo.checkout("model/other", orphan=True)
     assert (co.branch, co.commit) == ("model/other", None)
-    repo.add(ids(5), embeddings(5, dims=8), model="other")
+    repo.set_model("other@r1", local=True)
+    repo.add(ids(5), embeddings(5, dims=8))
     with pytest.raises(stemmatic.InvalidInputError, match="staged changes"):
         repo.checkout("main")
     assert repo.checkout("main", force=True).discarded_index
@@ -200,15 +207,14 @@ def test_gc_removes_only_unreachable_objects(repo: stemmatic.Repo) -> None:
 
 def test_show_chunk_and_history(repo: stemmatic.Repo) -> None:
     x = embeddings(3)
-    repo.add(["a", "b", "c"], x, model="m", normalized=True, texts=["A", "B", "C"])
+    repo.add(["a", "b", "c"], x, texts=["A", "B", "C"])
     first = repo.commit("first")
-    # Model and normalization default to the branch's.
     repo.add(["b"], embeddings(1, seed=5), texts=["B"])
     repo.add(["c"], x[2:3], texts=["C2"])  # same vector
     with pytest.raises(
         stemmatic.InvalidInputError, match=r"space mismatch: branch main is normalized$"
     ):
-        repo.add(["d"], embeddings(1), normalized=False)
+        repo.add(["d"], 2 * embeddings(1))
     second = repo.commit("second")
 
     info = repo.show()
@@ -234,10 +240,11 @@ def test_show_chunk_and_history(repo: stemmatic.Repo) -> None:
 
 
 def test_rollback(repo: stemmatic.Repo) -> None:
-    repo.add(ids(3), embeddings(3), model="a")
+    repo.add(ids(3), embeddings(3))
     first = repo.commit("a")
     repo.checkout("model/b", orphan=True)
-    repo.add(ids(2), embeddings(2, dims=8), model="b")
+    repo.set_model("b@r1", local=True)
+    repo.add(ids(2), embeddings(2, dims=8))
     repo.commit("b")
     repo.checkout("main")
     promoted = repo.promote("model/b").new
@@ -260,7 +267,7 @@ def test_status_and_plan(repo: stemmatic.Repo) -> None:
     p = repo.plan(ids(6), texts=texts)
     assert (p.commit, p.new) == (None, ids(6))
 
-    repo.add(ids(6), embeddings(6), model="m", texts=texts)
+    repo.add(ids(6), embeddings(6), texts=texts)
     s = repo.status()
     assert (s.new, s.existing, s.deleted, s.clean) == (6, 0, 0, False)
     first = repo.commit("first")
@@ -298,3 +305,21 @@ def test_status_and_plan(repo: stemmatic.Repo) -> None:
     repo.add(ids(6), embeddings(6, seed=9))
     repo.commit("no lineage")
     assert repo.plan(ids(6), texts=texts).all_stale == "unrecorded_text_hash"
+
+
+def test_normalization_is_detected_and_nan_refused(repo: stemmatic.Repo) -> None:
+    repo.add(ids(4), embeddings(4))
+    repo.commit("unit rows")
+    info = repo.show()
+    assert (info.normalized, info.model, info.model_revision) == (True, "m", "r1")
+    x = 3 * embeddings(4, seed=1)
+    x[0] /= 3  # one unit-length row of four: not a normalized set
+    with pytest.raises(stemmatic.InvalidInputError, match=r"branch main is normalized$"):
+        repo.add(ids(4, start=10), x)
+    x = embeddings(4, seed=2)
+    x[3] *= 2  # three of four: refused
+    with pytest.raises(stemmatic.InvalidInputError, match="3 of 4 vectors have unit length"):
+        repo.add(ids(4, start=20), x)
+    x[3, 0] = np.nan
+    with pytest.raises(stemmatic.InvalidInputError, match='vector "doc0023" has a NaN'):
+        repo.add(ids(4, start=20), x)

@@ -24,6 +24,10 @@ def test_console_script_round_trip(tmp_path: Path) -> None:
     (tmp_path / "emb.ids.txt").write_text("b\na\nc\n")
 
     assert stem(tmp_path, "init").returncode == 0
+    no_model = stem(tmp_path, "add", "emb.npy")
+    assert no_model.returncode == 1
+    assert no_model.stderr == 'error: branch "main" has no model configured\n'
+    assert stem(tmp_path, "config", "model", "m@r1", "--local").returncode == 0
     added = stem(tmp_path, "add", "emb.npy")
     assert added.returncode == 0
     assert "staged 3 rows" in added.stdout
@@ -38,11 +42,12 @@ def test_diff_report_and_json(tmp_path: Path) -> None:
     np.save(tmp_path / "emb.npy", x)
     (tmp_path / "emb.ids.txt").write_text("a\nb\nc\nd\n")
     assert stem(tmp_path, "init").returncode == 0
-    assert stem(tmp_path, "add", "emb.npy", "--model", "m", "--normalized").returncode == 0
+    assert stem(tmp_path, "config", "model", "m@r1", "--local").returncode == 0
+    assert stem(tmp_path, "add", "emb.npy").returncode == 0
     assert stem(tmp_path, "commit", "-m", "one").returncode == 0
     np.save(tmp_path / "redo.npy", np.array([[0.6, 0.8, 0, 0]], dtype=np.float32))
     (tmp_path / "redo.ids.txt").write_text("a\n")
-    assert stem(tmp_path, "add", "redo.npy", "--model", "m", "--normalized").returncode == 0
+    assert stem(tmp_path, "add", "redo.npy").returncode == 0
     assert stem(tmp_path, "commit", "-m", "two").returncode == 0
 
     out = stem(tmp_path, "diff", "HEAD~1")
@@ -58,7 +63,7 @@ def test_diff_report_and_json(tmp_path: Path) -> None:
     # Float noise (b turned by 1e-3 rad: 1 - cos ~ 5e-7) shows as such, not as 0.0000.
     np.save(tmp_path / "noise.npy", np.array([[0, 1e-3, 1 - 5e-7, 0]], dtype=np.float32))
     (tmp_path / "noise.ids.txt").write_text("c\n")
-    assert stem(tmp_path, "add", "noise.npy", "--model", "m", "--normalized").returncode == 0
+    assert stem(tmp_path, "add", "noise.npy").returncode == 0
     assert stem(tmp_path, "commit", "-m", "three").returncode == 0
     out = stem(tmp_path, "diff", "HEAD~1").stdout
     assert re.search(r"max \d\.\d\de-7\n", out), out
@@ -79,22 +84,25 @@ def test_promote_push_pull_and_push_delete(tmp_path: Path) -> None:
     for name in ("small", "large"):
         (a / f"{name}.ids.txt").write_text("a\nb\nc\n")
     assert (a / ".stem" / ".gitignore").read_text() == "*\n"
-    assert stem(a, "add", "small.npy", "--model", "small").returncode == 0
+    assert stem(a, "config", "model", "small@r1", "--local").returncode == 0
+    assert stem(a, "add", "small.npy").returncode == 0
     assert stem(a, "commit", "-m", "small").returncode == 0
-    out = stem(a, "add", "small.npy")  # no --model: the branch's
-    assert out.stdout.splitlines()[-1] == "model: small"
+    assert stem(a, "add", "small.npy").returncode == 0
     assert stem(a, "commit", "-m", "small again").returncode == 0
     assert stem(a, "push").returncode == 0
     assert stem(b, "pull").returncode == 0
 
     assert stem(a, "checkout", "--orphan", "model/large").returncode == 0
-    assert stem(a, "add", "large.npy", "--model", "large").returncode == 0
+    assert stem(a, "config", "model", "large@r1", "--local").returncode == 0
+    assert stem(a, "add", "large.npy").returncode == 0
     assert stem(a, "commit", "-m", "large").returncode == 0
     assert stem(a, "push", "origin", "model/large").returncode == 0
     assert stem(a, "checkout", "main").returncode == 0
 
     out = stem(a, "diff", "main", "model/large").stdout
-    assert "space:  small, 3 x f32 -> large, 5 x f32; vectors not comparable" in out
+    assert (
+        "space:  small@r1, 3 x f32, normalized -> large@r1, 5 x f32; vectors not comparable" in out
+    )
     assert "drift" not in out
 
     out = stem(a, "promote", "model/large")

@@ -60,14 +60,14 @@ fn config(store: &Store) -> String {
     std::fs::read_to_string(store.root().join("config.toml")).unwrap()
 }
 
-/// Stage one row `id` with `model` and commit it at time `t`.
+/// Stage one row `id` with `model` (configured first when the branch has none) and commit it
+/// at time `t`.
 fn commit_row(store: &Store, id: &str, model: &str, t: u64) -> ObjectId {
-    let opts = AddOptions {
-        model: Some(m(model)),
-        ..AddOptions::default()
-    };
+    if stemmatic_core::model(store).unwrap().is_none() {
+        set_model(store, m(model), true, &Offline).unwrap();
+    }
     let values: ScalarBuffer<f32> = vec![t as f32, 1.0].into();
-    add(store, &[id], values, 2, &opts).unwrap();
+    add(store, &[id], values, 2, &AddOptions::default()).unwrap();
     let opts = CommitOptions {
         message: format!("c{t}"),
         created_at: Some(t),

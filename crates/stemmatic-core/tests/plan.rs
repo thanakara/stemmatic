@@ -8,9 +8,13 @@ use stemmatic_core::{
     status,
 };
 
+mod common;
+
+/// A store whose `main` is configured as `m1@r1`, the model these plans compare with.
 fn tmp_store() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::init(dir.path()).unwrap();
+    common::configure(&store, "m1@r1");
     (dir, store)
 }
 
@@ -38,12 +42,16 @@ fn chunks(range: std::ops::Range<usize>) -> (Vec<String>, Vec<Lineage>) {
 }
 
 fn stage(store: &Store, ids: &[String], lineage: Vec<Lineage>) {
-    let values: Vec<f32> = (0..ids.len()).flat_map(|i| [i as f32, 1.0]).collect();
-    let opts = AddOptions {
-        model: Some(model("m1", Some("r1"))),
-        ..AddOptions::default()
-    };
-    add_with_lineage(store, ids, values.into(), 2, lineage, &opts).unwrap();
+    let values: Vec<f32> = (0..ids.len()).flat_map(|i| [i as f32, 2.0]).collect();
+    add_with_lineage(
+        store,
+        ids,
+        values.into(),
+        2,
+        lineage,
+        &AddOptions::default(),
+    )
+    .unwrap();
 }
 
 fn commit_at(store: &Store, t: u64) -> ObjectId {
@@ -295,7 +303,6 @@ fn status_counts_staged_changes_and_upstreams() {
     let (ids, lineage) = chunks(0..2);
     stage(&store, &ids, lineage.clone());
     let opts = AddOptions {
-        model: Some(model("m1", Some("r1"))),
         snapshot: true,
         ..AddOptions::default()
     };

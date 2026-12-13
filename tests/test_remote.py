@@ -22,6 +22,7 @@ def pair(tmp_path: Path) -> tuple[stemmatic.Repo, stemmatic.Repo]:
     a, b = stemmatic.Repo.init(tmp_path / "a"), stemmatic.Repo.init(tmp_path / "b")
     for repo in (a, b):
         repo.remote_add("origin", url)
+    a.set_model("small@r1", local=True)
     return a, b
 
 
@@ -106,13 +107,14 @@ def test_promote_another_model_then_push_pull_and_delete(
     pair: tuple[stemmatic.Repo, stemmatic.Repo],
 ) -> None:
     a, b = pair
-    a.add(ids(50), embeddings(50, dims=8), model="small", normalized=False)
+    a.add(ids(50), embeddings(50, dims=8))
     old = a.commit("small")
     a.push(progress=False)
     b.pull(progress=False)
 
     a.checkout("model/large", orphan=True)
-    a.add(ids(48), embeddings(48, dims=32, seed=1), model="large")  # from an older corpus
+    a.set_model("large@r1", local=True)
+    a.add(ids(48), embeddings(48, dims=32, seed=1))  # from an older corpus
     large = a.commit("large")
     a.push("origin", "model/large", progress=False)
     a.checkout("main")

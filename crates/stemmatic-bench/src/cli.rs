@@ -364,11 +364,12 @@ pub fn run(
     };
 
     s.run("init", &["init"])?;
-    let base = inp("base.npy");
     s.run(
-        "add base .npy",
-        &["add", &base, "--model", "model-a", "--normalized"],
+        "config model (local)",
+        &["config", "model", "model-a@bench", "--local"],
     )?;
+    let base = inp("base.npy");
+    s.run("add base .npy", &["add", &base])?;
     s.run("status (all rows staged)", &["status"])?;
     s.run("commit v1", &["commit", "-m", "v1"])?;
     version(1)?;
@@ -376,7 +377,7 @@ pub fn run(
     for k in 1..=4 {
         s.run(
             &format!("add 1% .npy (v{})", k + 1),
-            &["add", &inp(&format!("v{k}.npy")), "--normalized"],
+            &["add", &inp(&format!("v{k}.npy"))],
         )?;
         if k == 1 {
             s.run("status (1% staged)", &["status"])?;
@@ -400,14 +401,12 @@ pub fn run(
         &["checkout", "--orphan", "model-b"],
     )?;
     s.run(
+        "config model (local)",
+        &["config", "model", "model-b@bench", "--local"],
+    )?;
+    s.run(
         "add model-b .arrow (+text_hash)",
-        &[
-            "add",
-            &inp("model-b.arrow"),
-            "--model",
-            "model-b",
-            "--normalized",
-        ],
+        &["add", &inp("model-b.arrow")],
     )?;
     s.run("commit model-b", &["commit", "-m", "model-b"])?;
     let p = s.run(
@@ -427,10 +426,7 @@ pub fn run(
     // An abandoned 1% re-embed for gc to reclaim, on top of v5 (main~1 after promote).
     s.run("branch scratch main~1", &["branch", "scratch", "main~1"])?;
     s.run("checkout scratch", &["checkout", "scratch"])?;
-    s.run(
-        "add 1% .npy (scratch)",
-        &["add", &inp("v5.npy"), "--normalized"],
-    )?;
+    s.run("add 1% .npy (scratch)", &["add", &inp("v5.npy")])?;
     s.run("commit scratch", &["commit", "-m", "scratch"])?;
     s.run("checkout main", &["checkout", "main"])?;
     s.run("branch -D scratch", &["branch", "-D", "scratch"])?;

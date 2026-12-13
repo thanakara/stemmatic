@@ -23,10 +23,12 @@ def unit(x: np.ndarray) -> np.ndarray:
 def repo(tmp_path: Path) -> stemmatic.Repo:
     """`main` on model-a, `model/b` on an orphan branch with model-b."""
     repo = stemmatic.Repo.init(tmp_path)
-    repo.add(IDS, unit(DOCS), model="model-a", normalized=True)
+    repo.set_model("model-a@r1", local=True)
+    repo.add(IDS, unit(DOCS))
     repo.commit("model a")
     repo.checkout("model/b", orphan=True)
-    repo.add(IDS, unit(DOCS @ ROTATION), model="model-b", normalized=True)
+    repo.set_model("model-b@r1", local=True)
+    repo.add(IDS, unit(DOCS @ ROTATION))
     repo.commit("model b")
     repo.checkout("main")
     return repo
@@ -41,7 +43,7 @@ def test_cross_model(repo: stemmatic.Repo) -> None:
 
 def test_same_model_reembed_and_self_diff(repo: stemmatic.Repo) -> None:
     redo = ["doc010", "doc120", "doc250"]
-    repo.add(redo, unit(np.ones((3, D))), model="model-a", normalized=True)
+    repo.add(redo, unit(np.ones((3, D))))
     repo.commit("re-embed three")
 
     r = repo.diff("HEAD~1")  # b defaults to HEAD

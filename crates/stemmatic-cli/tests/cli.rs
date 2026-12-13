@@ -38,13 +38,36 @@ fn fails(dir: &Path, args: &[&str], code: i32) -> String {
     String::from_utf8(out.stderr).unwrap()
 }
 
-/// A repo with `vectors.npy` (+ `vectors.ids.txt` = c, a, b) ready to add.
-fn workspace() -> tempfile::TempDir {
+/// A repo with `vectors.npy` (+ `vectors.ids.txt` = c, a, b), main with no model yet.
+fn bare_workspace() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     fs::copy(fixture(), dir.path().join("vectors.npy")).unwrap();
     fs::write(dir.path().join("vectors.ids.txt"), "c\na\nb\n").unwrap();
     assert!(ok(dir.path(), &["init"]).contains("Initialized empty stemmatic repository"));
     dir
+}
+
+/// [`bare_workspace`] with main's model configured as the local `m@r1`: ready to add.
+fn workspace() -> tempfile::TempDir {
+    let dir = bare_workspace();
+    configure(dir.path(), "m@r1");
+    dir
+}
+
+/// Configure the current branch's model as the local `spec`.
+fn configure(dir: &Path, spec: &str) {
+    ok(dir, &["config", "model", spec, "--local"]);
+}
+
+/// `unit.npy` (+ `unit.ids.txt` = c, a, b): `vectors.npy`'s shape, every row unit length.
+fn unit_vectors(dir: &Path) {
+    let mut bytes = fs::read(fixture()).unwrap();
+    let start = 10 + u16::from_le_bytes([bytes[8], bytes[9]]) as usize;
+    for (i, b) in bytes[start..].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        *b = f32::from(u8::from(i % 5 == 0)).to_le_bytes();
+    }
+    fs::write(dir.join("unit.npy"), bytes).unwrap();
+    fs::write(dir.join("unit.ids.txt"), "c\na\nb\n").unwrap();
 }
 
 fn floats(npy: &Path) -> Vec<f32> {
@@ -62,16 +85,10 @@ fn floats(npy: &Path) -> Vec<f32> {
 fn add_commit_log_export_round_trip() {
     let dir = workspace();
     let d = dir.path();
-    let out = ok(
-        d,
-        &[
-            "add",
-            "vectors.npy",
-            "--model",
-            "BAAI/bge-m3@abc123",
-            "--normalized",
-        ],
-    );
+    configure(d, "BAAI/bge-m3@abc123");
+    unit_vectors(d);
+    fs::copy(d.join("unit.npy"), d.join("vectors.npy")).unwrap();
+    let out = ok(d, &["add", "vectors.npy"]);
     assert!(out.contains("staged 3 rows x 4 dims"), "{out}");
     let out = ok(d, &["commit", "-m", "first vectors\n\nmore detail"]);
     assert!(
@@ -93,15 +110,14 @@ fn add_commit_log_export_round_trip() {
         fs::read_to_string(d.join("out.ids.txt")).unwrap(),
         "a\nb\nc\n"
     );
-    let input: Vec<f32> = (0..12).map(|i| i as f32 * 0.5).collect();
+    let input = floats(&d.join("unit.npy"));
     let want: Vec<f32> = [1, 2, 0]
         .iter()
         .flat_map(|&r| input[r * 4..r * 4 + 4].to_vec())
         .collect();
     assert_eq!(floats(&d.join("out.npy")), want);
 
-    // Neither --model nor --normalized: both are the branch's. Unchanged vectors still count
-    // as existing: status goes by id.
+    // Unchanged vectors still count as existing: status goes by id.
     ok(d, &["add", "vectors.npy"]);
     let s = ok(d, &["status"]);
     assert!(s.contains("Staged: 0 new, 3 existing, 0 deleted"), "{s}");
@@ -139,6 +155,11 @@ fn history_rm_and_revisions() {
 fn errors_are_reported_with_exit_codes() {
     let outside = tempfile::tempdir().unwrap();
     assert!(fails(outside.path(), &["log"], 1).contains("not a stemmatic repository"));
+    let bare = bare_workspace();
+    assert_eq!(
+        fails(bare.path(), &["add", "vectors.npy"], 1),
+        "error: branch \"main\" has no model configured\n"
+    );
 
     let dir = workspace();
     let d = dir.path();
@@ -213,7 +234,7 @@ fn remote_add_list_remove() {
 /// Local models only: a Hub name would need the network.
 #[test]
 fn config_model() {
-    let dir = workspace();
+    let dir = bare_workspace();
     let d = dir.path();
     assert_eq!(ok(d, &["config", "model"]), "");
     assert_eq!(
@@ -235,11 +256,16 @@ fn config_model() {
     // `checkout -b` copies it; a branch whose commits use another model refuses a change.
     ok(d, &["checkout", "-b", "side"]);
     assert_eq!(ok(d, &["config", "model"]), "my/model@v3\n");
-    ok(d, &["add", "vectors.npy", "--model", "m@r1"]);
+    ok(d, &["add", "vectors.npy"]);
+    // Staged vectors keep the model they were added with.
+    assert_eq!(
+        fails(d, &["config", "model", "m@r1", "--local"], 1),
+        "error: embedding space mismatch: staged vectors are model my/model@v3\n"
+    );
     ok(d, &["commit", "-m", "first"]);
     assert_eq!(
-        fails(d, &["config", "model", "my/model@v3", "--local"], 1),
-        "error: embedding space mismatch: branch side is model m@r1\n"
+        fails(d, &["config", "model", "m@r1", "--local"], 1),
+        "error: embedding space mismatch: branch side is model my/model@v3\n"
     );
 }
 
@@ -345,7 +371,7 @@ fn branch_checkout_merge() {
     assert!(ok(d, &["branch", "side"]).starts_with("Created branch side at "));
     assert_eq!(
         ok(d, &["branch"]),
-        "(unspecified)  4-d\n  * main\n    side  in main\n"
+        "m@r1  4-d\n  * main\n    side  in main\n"
     );
 
     assert!(ok(d, &["checkout", "side"]).starts_with("Switched to branch side"));
@@ -359,9 +385,7 @@ fn branch_checkout_merge() {
     assert!(ok(d, &["checkout", "HEAD~1"]).starts_with("HEAD is now detached at "));
     assert!(ok(d, &["branch"]).contains("* (HEAD detached at "));
     assert!(ok(d, &["checkout", "--orphan", "model/b"]).contains("(no commits yet)"));
-    assert!(
-        ok(d, &["branch"]).starts_with("(no commits yet)\n  * model/b\n\n(unspecified)  4-d\n")
-    );
+    assert!(ok(d, &["branch"]).starts_with("(no commits yet)\n  * model/b\n\nm@r1  4-d\n"));
     ok(d, &["checkout", "main"]);
     assert!(ok(d, &["branch", "-d", "side"]).starts_with("Deleted branch side"));
 }
@@ -380,15 +404,19 @@ fn branch_lists_each_space_once_and_notes_only_exceptions() {
             &remote.path().display().to_string(),
         ],
     );
-    ok(d, &["add", "vectors.npy", "--model", "m1"]);
+    configure(d, "m1@r1");
+    ok(d, &["add", "vectors.npy"]);
     ok(d, &["commit", "-m", "one"]);
     ok(d, &["push"]);
     ok(d, &["branch", "keep"]); // stays at main's old tip
     ok(d, &["checkout", "--orphan", "cand"]);
-    ok(d, &["add", "vectors.npy", "--model", "m2"]);
+    configure(d, "m2@r1");
+    ok(d, &["add", "vectors.npy"]);
     ok(d, &["commit", "-m", "two"]);
     ok(d, &["checkout", "--orphan", "norm"]); // m1 again, but normalized: another space
-    ok(d, &["add", "vectors.npy", "--model", "m1", "--normalized"]);
+    configure(d, "m1@r1");
+    unit_vectors(d);
+    ok(d, &["add", "unit.npy"]);
     ok(d, &["commit", "-m", "three"]);
     ok(d, &["checkout", "main"]);
     ok(d, &["promote", "cand"]);
@@ -398,13 +426,13 @@ fn branch_lists_each_space_once_and_notes_only_exceptions() {
     assert_eq!(ok(d, &["branch", "--show-current"]), "main\n");
     assert_eq!(
         ok(d, &["branch"]),
-        "m2  4-d\n  * main  origin: 2 ahead\n    cand  promoted to main\n\n\
-         m1  4-d, not normalized\n    keep  in main\n\n\
-         m1  4-d, normalized\n    norm\n"
+        "m2@r1  4-d\n  * main  origin: 2 ahead\n    cand  promoted to main\n\n\
+         m1@r1  4-d, not normalized\n    keep  in main\n\n\
+         m1@r1  4-d, normalized\n    norm\n"
     );
     let v = ok(d, &["branch", "-v"]);
-    assert!(v.starts_with("m2, 4 x f32  fp "), "{v}");
-    assert!(v.contains("\nm1, 4 x f32, normalized  fp "), "{v}");
+    assert!(v.starts_with("m2@r1, 4 x f32  fp "), "{v}");
+    assert!(v.contains("\nm1@r1, 4 x f32, normalized  fp "), "{v}");
     let main = v.lines().find(|l| l.starts_with("  * main")).unwrap();
     let cand = v.lines().find(|l| l.starts_with("    cand")).unwrap();
     let cand = cand.split_whitespace().nth(1).unwrap();
@@ -423,14 +451,14 @@ fn branch_lists_each_space_once_and_notes_only_exceptions() {
         v.contains(&format!("[origin: up to date] promote {cand}")),
         "{v}"
     );
-    assert_eq!(ok(d, &["branch", "-r"]), "m2  4-d\n    origin/main\n");
+    assert_eq!(ok(d, &["branch", "-r"]), "m2@r1  4-d\n    origin/main\n");
     fails(d, &["branch", "-r", "x"], 2);
 
     // An unborn current branch heads the list; with no current tip, nothing is "in" it.
     ok(d, &["checkout", "--orphan", "next"]);
     let list = ok(d, &["branch"]);
     assert!(
-        list.starts_with("(no commits yet)\n  * next\n\nm2  4-d\n    cand\n"),
+        list.starts_with("(no commits yet)\n  * next\n\nm2@r1  4-d\n    cand\n"),
         "{list}"
     );
     assert_eq!(ok(d, &["branch", "--show-current"]), "next\n");
@@ -441,7 +469,7 @@ fn branch_lists_each_space_once_and_notes_only_exceptions() {
     let list = ok(d, &["branch"]);
     assert!(
         list.starts_with(&format!(
-            "m2  4-d\n  * (HEAD detached at {cand})\n    cand\n"
+            "m2@r1  4-d\n  * (HEAD detached at {cand})\n    cand\n"
         )),
         "{list}"
     );
@@ -458,9 +486,10 @@ fn gc_dry_run_then_delete() {
 
     // Re-stage the same file under another branch, then throw the index away.
     ok(d, &["checkout", "--orphan", "scratch"]);
-    ok(d, &["add", "vectors.npy", "--model", "other"]);
+    configure(d, "other@r1");
+    ok(d, &["add", "vectors.npy"]);
     fs::write(d.join("vectors.ids.txt"), "x\ny\nz\n").unwrap();
-    ok(d, &["add", "vectors.npy", "--model", "other"]);
+    ok(d, &["add", "vectors.npy"]);
     ok(d, &["checkout", "main", "--force"]);
 
     let dry = ok(d, &["gc", "--dry-run"]);
@@ -489,7 +518,7 @@ fn with_legacy_chunker(dir: &Path, fingerprint: &str) {
 fn show_commit_and_chunk_lineage() {
     let dir = workspace();
     let d = dir.path();
-    ok(d, &["add", "vectors.npy", "--model", "m@r1"]);
+    ok(d, &["add", "vectors.npy"]);
     ok(d, &["commit", "-m", "first"]);
     with_legacy_chunker(d, "fp-1");
     ok(d, &["rm", "a"]);
@@ -572,10 +601,12 @@ fn promote_notes_lost_lineage_and_rollback_goes_back() {
     let dir = workspace();
     let d = dir.path();
     vector_table(&d.join("chunks.arrow"), &[("a", "A"), ("b", "B")]);
-    ok(d, &["add", "chunks.arrow", "--model", "m1"]);
+    configure(d, "m1@r1");
+    ok(d, &["add", "chunks.arrow"]);
     ok(d, &["commit", "-m", "with lineage"]);
     ok(d, &["checkout", "--orphan", "cand"]);
-    ok(d, &["add", "vectors.npy", "--model", "m2"]); // a .npy: no lineage
+    configure(d, "m2@r1");
+    ok(d, &["add", "vectors.npy"]); // a .npy: no lineage
     ok(d, &["commit", "-m", "cand"]);
     ok(d, &["checkout", "main"]);
     let out = ok(d, &["promote", "cand"]);
@@ -625,9 +656,12 @@ fn status_and_plan() {
     );
 
     // Commit the vectors for a, b, c (from a .npy, so with no lineage).
-    ok(d, &["add", "vectors.npy", "--model", "m"]);
+    ok(d, &["add", "vectors.npy"]);
     let s = ok(d, &["status"]);
-    assert!(s.contains("Staged: 3 new, 0 existing, 0 deleted") && s.contains("space: m, 4 x f32"));
+    assert!(
+        s.contains("Staged: 3 new, 0 existing, 0 deleted") && s.contains("space: m@r1, 4 x f32\n"),
+        "{s}"
+    );
     ok(d, &["commit", "-m", "first"]);
     let s = ok(d, &["status"]);
     let tip = &ok(d, &["log", "--oneline"])[..12];
@@ -649,7 +683,10 @@ fn status_and_plan() {
     chunk_table(&d.join("edit.arrow"), &[("a", "A"), ("d", "D")]);
     let p = ok(d, &["plan", "edit.arrow", "--model", "other", "-o", "plan"]);
     assert!(p.contains("1 new, 1 stale, 2 deleted"), "{p}");
-    assert!(p.contains("every chunk is stale: model m -> other"), "{p}");
+    assert!(
+        p.contains("every chunk is stale: model m@r1 -> other"),
+        "{p}"
+    );
     assert_eq!(fs::read_to_string(d.join("plan/new.txt")).unwrap(), "d\n");
     assert_eq!(fs::read_to_string(d.join("plan/stale.txt")).unwrap(), "a\n");
     assert_eq!(

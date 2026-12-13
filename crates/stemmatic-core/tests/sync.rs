@@ -5,10 +5,12 @@ use std::sync::Mutex;
 
 use arrow_buffer::ScalarBuffer;
 use stemmatic_core::{
-    AddOptions, Commit, CommitOptions, Error, LocalRemote, Model, NoProgress, ObjectId, ObjectKind,
+    AddOptions, Commit, CommitOptions, Error, LocalRemote, NoProgress, ObjectId, ObjectKind,
     ObjectRef, Progress, PromoteOptions, Remote, Store, add, checkout, checkout_orphan, commit,
     create_branch, delete_branch, fetch, gc, log, promote, pull, push, push_delete, vectors,
 };
+
+mod common;
 
 /// Wraps a remote, recording each call; can fail the ref update to simulate a crash between
 /// the two push phases.
@@ -90,8 +92,8 @@ struct Setup {
 
 fn setup() -> Setup {
     let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
-    let a = Store::init(dirs[0].path()).unwrap();
-    let b = Store::init(dirs[1].path()).unwrap();
+    let a = common::init(dirs[0].path());
+    let b = common::init(dirs[1].path());
     let remote = LocalRemote::new(dirs[2].path().join("origin"));
     for s in [&a, &b] {
         s.add_remote("origin", &remote.root().display().to_string())
@@ -147,14 +149,9 @@ fn promoted_main_pushes_and_pulls_as_a_fast_forward_and_push_delete_removes_the_
     pull(&s.b, "origin", &s.remote, None, &NoProgress).unwrap();
 
     checkout_orphan(&s.a, "model/b", false).unwrap();
+    common::configure(&s.a, "b@r1");
     let ids: Vec<String> = (0..100).map(|i| format!("doc-{i:06}")).collect();
-    let opts = AddOptions {
-        model: Some(Model {
-            name: "b".into(),
-            revision: None,
-        }),
-        ..AddOptions::default()
-    };
+    let opts = AddOptions::default();
     let values: ScalarBuffer<f32> = (0..100 * 8).map(|i| i as f32).collect::<Vec<_>>().into();
     add(&s.a, &ids, values, 8, &opts).unwrap();
     let opts = CommitOptions {
@@ -193,7 +190,7 @@ fn promoted_main_pushes_and_pulls_as_a_fast_forward_and_push_delete_removes_the_
     assert!(matches!(err, Error::Remote { .. }), "{err:?}");
     // main still fetches whole: b1's objects stay on the remote.
     let dir = tempfile::tempdir().unwrap();
-    let c = Store::init(dir.path()).unwrap();
+    let c = common::init(dir.path());
     c.add_remote("origin", &s.remote.root().display().to_string())
         .unwrap();
     pull(&c, "origin", &s.remote, None, &NoProgress).unwrap();
@@ -208,6 +205,7 @@ fn fetch_prune_drops_tracking_refs_of_branches_deleted_on_the_remote() {
     let main = add_commit(&s.a, 0..100, 0.0, 1);
     push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap();
     checkout_orphan(&s.a, "model/exp", false).unwrap();
+    common::configure(&s.a, "exp@r1");
     let exp = add_commit(&s.a, 1000..1100, 9.0, 2);
     push(&s.a, "origin", &s.remote, "model/exp", false, &NoProgress).unwrap();
 

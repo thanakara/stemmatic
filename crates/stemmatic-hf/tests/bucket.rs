@@ -7,10 +7,10 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use arrow_buffer::ScalarBuffer;
 use stemmatic_core::{
-    AddOptions, CommitOptions, NoProgress, ObjectId, ObjectRef, Progress, Remote, Result, Store,
-    add, commit, log, pull, push, vectors,
+    AddOptions, CommitOptions, Model, NoProgress, ObjectId, ObjectRef, Progress, Remote, Result,
+    Store, add, commit, log, pull, push, set_model, vectors,
 };
-use stemmatic_hf::{HfRemote, HfUrl};
+use stemmatic_hf::{HfRemote, HfUrl, HubModels};
 
 /// Logs how long each remote call takes, to see where push/pull time goes.
 struct Timed<'a>(&'a HfRemote);
@@ -79,6 +79,8 @@ fn push_pull_round_trip_on_a_real_bucket() {
     let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let a = Store::init(da.path()).unwrap();
     let b = Store::init(db.path()).unwrap();
+    // A local model: never looked up on the Hub.
+    set_model(&a, Model::parse("e2e/model@r1"), true, &HubModels).unwrap();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         add_commit(&a, 0..10_000, 0.0, 1);
         let t = Instant::now();

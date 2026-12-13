@@ -10,8 +10,10 @@ use arrow_schema::{DataType, Field, Schema};
 use stemmatic_core::ingest::MatrixFile;
 use stemmatic_core::table::Table;
 use stemmatic_core::{
-    AddOptions, CommitOptions, Error, Lineage, Store, add, add_with_lineage, commit, resolve,
+    AddOptions, CommitOptions, Error, Lineage, add, add_with_lineage, commit, resolve,
 };
+
+mod common;
 
 fn bad_file<T: std::fmt::Debug>(r: stemmatic_core::Result<T>) -> String {
     match r {
@@ -254,7 +256,7 @@ fn safetensors_rejections() {
 #[test]
 fn lineage_flows_through_add_and_commit() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::init(dir.path()).unwrap();
+    let store = common::init(dir.path());
     let lineage = vec![
         Lineage {
             text: Some("alpha".into()),
@@ -352,7 +354,7 @@ fn multi_batch_tables_stream_into_shards() {
         ..AddOptions::default()
     };
     for path in [ipc, parquet] {
-        let store = Store::init(&dir.path().join(path.extension().unwrap())).unwrap();
+        let store = common::init(&dir.path().join(path.extension().unwrap()));
         let report = stemmatic_core::add_file(&store, &path, None, &opts).unwrap();
         assert_eq!((report.rows, report.shards.len()), (35, 9));
         commit(&store, &message()).unwrap();

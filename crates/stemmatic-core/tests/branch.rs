@@ -6,11 +6,8 @@ use stemmatic_core::{
     merge_ff_only, promote, resolve, rollback,
 };
 
-fn tmp_store() -> (tempfile::TempDir, Store) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::init(dir.path()).unwrap();
-    (dir, store)
-}
+mod common;
+use common::tmp_store;
 
 fn add_one(store: &Store, id: &str, opts: &AddOptions) {
     let values: ScalarBuffer<f32> = vec![1.0, 0.0].into();
@@ -87,7 +84,11 @@ fn checkout_branch_detached_and_unborn() {
     let co = checkout(&store, &c1.to_hex()[..8], false, false).unwrap();
     assert_eq!(co.head, Head::Detached(c1));
     assert_eq!(current_branch(&store).unwrap(), None);
-    add_one(&store, "c", &AddOptions::default());
+    // No branch, so no model to add with; a deletion stages, but doesn't commit.
+    let values = vec![1.0, 0.0].into();
+    let err = add(&store, &["c"], values, 2, &AddOptions::default()).unwrap_err();
+    assert!(matches!(err, Error::DetachedHead), "{err:?}");
+    stemmatic_core::rm(&store, &["a"]).unwrap();
     let err = commit(&store, &msg("m")).unwrap_err();
     assert!(matches!(err, Error::DetachedHead), "{err:?}");
 
@@ -133,15 +134,12 @@ fn merge_fast_forward_only() {
     assert!(matches!(err, Error::NotFastForward { .. }), "{err:?}");
 }
 
-/// Commit `ids` as 3-d vectors of model "b" on the current (orphan) branch at time `t`.
+/// Commit `ids` as 3-d vectors of model "b@r1" on the current (orphan) branch at time `t`.
 fn commit_model_b(store: &Store, ids: &[&str], t: u64) -> ObjectId {
-    let opts = AddOptions {
-        model: Some(Model {
-            name: "b".into(),
-            revision: None,
-        }),
-        ..AddOptions::default()
-    };
+    if stemmatic_core::model(store).unwrap().is_none() {
+        common::configure(store, "b@r1");
+    }
+    let opts = AddOptions::default();
     let values: ScalarBuffer<f32> = (0..ids.len() * 3)
         .map(|i| i as f32)
         .collect::<Vec<_>>()
@@ -215,66 +213,28 @@ fn promote_switches_main_to_another_models_vectors_and_keeps_history() {
     assert_eq!(ids, vec![r.new, p.new, c2, c1], "history kept");
 }
 
-/// `add` without a model or normalization reuses the branch tip's; an orphan has neither.
+/// `add` takes the branch's configured model; detected normalization must match its commits.
 #[test]
-fn add_defaults_to_the_branchs_space() {
+fn add_takes_the_branchs_space() {
     let (_dir, store) = tmp_store();
     checkout_orphan(&store, "model/b", false).unwrap();
-    let with_rev = AddOptions {
-        model: Some(Model {
-            name: "b".into(),
-            revision: Some("r1".into()),
-        }),
-        normalized: Some(true),
-        ..AddOptions::default()
-    };
-    add_one(&store, "a", &with_rev);
+    common::configure(&store, "b@r1");
+    add_one(&store, "a", &AddOptions::default()); // one unit-length row: normalized
     commit(&store, &msg("m")).unwrap();
 
-    let r = add(
-        &store,
-        &["c"],
-        vec![0.0, 1.0].into(),
-        2,
-        &AddOptions::default(),
-    )
-    .unwrap();
-    assert_eq!(r.model, with_rev.model);
-    let id = commit(&store, &msg("m")).unwrap();
-    let space = Commit::read(&store, id).unwrap().space.space;
-    assert_eq!((space.model, space.normalized), (with_rev.model, true));
-
-    // An explicit other value is still refused, naming only the branch's differing field.
-    let refused = |opts: AddOptions| {
-        add(&store, &["d"], vec![0.0, 1.0].into(), 2, &opts)
-            .unwrap_err()
-            .to_string()
-    };
-    let other_model = AddOptions {
-        model: Some(Model {
-            name: "b".into(),
-            revision: None,
-        }),
-        ..AddOptions::default()
-    };
+    let opts = AddOptions::default();
+    let err = add(&store, &["d"], vec![0.0, 2.0].into(), 2, &opts).unwrap_err();
     assert_eq!(
-        refused(other_model),
-        "embedding space mismatch: branch model/b is model b@r1"
-    );
-    let not_normalized = AddOptions {
-        normalized: Some(false),
-        ..AddOptions::default()
-    };
-    assert_eq!(
-        refused(not_normalized),
+        err.to_string(),
         "embedding space mismatch: branch model/b is normalized"
     );
-
-    // An orphan branch has no default: no model, not normalized.
-    checkout_orphan(&store, "fresh", false).unwrap();
-    add_one(&store, "d", &AddOptions::default());
-    let staged = stemmatic_core::Index::load(&store).unwrap().space.unwrap();
-    assert_eq!((staged.model, staged.normalized), (None, false));
+    add(&store, &["c"], vec![0.0, 1.0].into(), 2, &opts).unwrap();
+    let id = commit(&store, &msg("m")).unwrap();
+    let space = Commit::read(&store, id).unwrap().space.space;
+    assert_eq!(
+        (space.model, space.normalized),
+        (Some(Model::parse("b@r1")), true)
+    );
 }
 
 /// `commit` words a space mismatch like `add`: the branch's side, differing fields only.
@@ -283,16 +243,14 @@ fn commit_names_the_branchs_space_on_mismatch() {
     let (_dir, store) = tmp_store();
     let c1 = commit_one(&store, "a", 1);
     checkout_orphan(&store, "fresh", false).unwrap();
-    let normalized = AddOptions {
-        normalized: Some(true),
-        ..AddOptions::default()
-    };
-    add_one(&store, "b", &normalized);
+    common::configure(&store, common::MODEL);
+    let not_normalized = vec![0.0, 2.0].into();
+    add(&store, &["b"], not_normalized, 2, &AddOptions::default()).unwrap();
     store.write_ref("fresh", c1).unwrap(); // the branch moved after the add
     let err = commit(&store, &msg("m")).unwrap_err();
     assert_eq!(
         err.to_string(),
-        "embedding space mismatch: branch fresh is not normalized"
+        "embedding space mismatch: branch fresh is normalized"
     );
 }
 
@@ -511,22 +469,18 @@ fn branch_per_model() {
     let (_dir, store) = tmp_store();
     commit_one(&store, "a", 1);
     checkout(&store, "model/other", true, false).unwrap();
+    // `-b` inherits main's model from its tip, so a different one is refused...
+    let err = common::try_configure(&store, "other@r1").unwrap_err();
+    assert!(matches!(err, Error::SpaceMismatch(_)), "{err:?}");
+
+    // ...while an orphan branch starts unborn and takes any model.
+    let co = checkout_orphan(&store, "model/fresh", false).unwrap();
+    assert_eq!(co.commit, None);
+    common::configure(&store, "other@r1");
     let other = AddOptions {
-        model: Some(Model {
-            name: "other".into(),
-            revision: None,
-        }),
         snapshot: true,
         ..AddOptions::default()
     };
-    // `-b` inherits main's space from its tip, so a different model is refused...
-    let values: ScalarBuffer<f32> = vec![1.0, 0.0].into();
-    let err = add(&store, &["a"], values, 2, &other).unwrap_err();
-    assert!(matches!(err, Error::SpaceMismatch(_)), "{err:?}");
-
-    // ...while an orphan branch starts unborn and takes any space.
-    let co = checkout_orphan(&store, "model/fresh", false).unwrap();
-    assert_eq!(co.commit, None);
     add_one(&store, "a", &other);
     let id = commit(&store, &msg("m")).unwrap();
     assert!(

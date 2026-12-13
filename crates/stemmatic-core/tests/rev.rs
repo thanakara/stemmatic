@@ -3,16 +3,13 @@ use stemmatic_core::{
     AddOptions, CommitOptions, Error, Head, ObjectId, ObjectKind, Store, add, commit, log, resolve,
 };
 
-fn tmp_store() -> (tempfile::TempDir, Store) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::init(dir.path()).unwrap();
-    (dir, store)
-}
+mod common;
+use common::tmp_store;
 
 /// Three commits on main: c1 <- c2 <- c3.
 fn chain(store: &Store) -> [ObjectId; 3] {
     [1, 2, 3].map(|n| {
-        let values: ScalarBuffer<f32> = vec![n as f32, 0.0].into();
+        let values: ScalarBuffer<f32> = vec![n as f32, 1.0].into();
         add(
             store,
             &[format!("doc-{n}")],

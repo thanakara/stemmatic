@@ -91,6 +91,8 @@ pub enum Error {
     EmptyMessage,
     #[error("not on a branch (HEAD is detached)")]
     DetachedHead,
+    #[error("branch {0:?} has no model configured")]
+    NoModel(String),
     #[error("duplicate chunk id {0:?}")]
     DuplicateId(String),
     /// What the existing side is, in the fields that differ: `branch main is normalized`.

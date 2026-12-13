@@ -13,7 +13,7 @@ use anyhow::{Result, ensure};
 use arrow_buffer::ScalarBuffer;
 use serde::Serialize;
 use stemmatic_core::{
-    Commit, CommitOptions, ObjectId, Store, add, checkout, checkout_orphan, commit,
+    AddOptions, Commit, CommitOptions, ObjectId, add, checkout, checkout_orphan, commit,
 };
 use tracing::Subscriber;
 use tracing::span::{Attributes, Id};
@@ -24,7 +24,7 @@ use tracing_subscriber::{Layer, registry};
 
 use crate::add::{fresh_dir, id};
 use crate::data::{self, SplitMix64};
-use crate::diff::model;
+use crate::diff::{configure, init_store};
 use crate::raw::median;
 
 /// 2026-01-01T00:00:00Z: a fixed commit time keeps ids reproducible across runs and builds.
@@ -144,8 +144,8 @@ pub fn run(
 
     let work = dir.join(format!("commit-{rows}x{dims}"));
     fresh_dir(&work)?;
-    let store = Store::init(&work)?;
-    let opts = model("bench/a");
+    let store = init_store(&work, "bench/a")?;
+    let opts = AddOptions::default();
     let ids: Vec<String> = (0..rows).map(id).collect();
     let base: ScalarBuffer<f32> = data::vectors(seed, rows, dims).into();
     let message = |case: &str| CommitOptions {
@@ -161,6 +161,7 @@ pub fn run(
     for r in 0..repeats {
         if r > 0 {
             checkout_orphan(&store, &format!("full-{r}"), false)?;
+            configure(&store, "bench/a")?;
         }
         add(&store, &ids, base.clone(), dims, &opts)?;
         phases.take();

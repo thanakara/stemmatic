@@ -4,16 +4,13 @@ use std::time::{Duration, SystemTime};
 
 use arrow_buffer::ScalarBuffer;
 use stemmatic_core::{
-    AddOptions, CommitOptions, Error, GcReport, LocalRemote, Model, NoProgress, ObjectId,
-    ObjectKind, ObjectRef, Store, TMP_GRACE, add, branches, checkout, checkout_orphan, commit,
-    delete_branch, fetch, gc, push, reachable, rm, vectors,
+    AddOptions, CommitOptions, Error, GcReport, LocalRemote, NoProgress, ObjectId, ObjectKind,
+    ObjectRef, Store, TMP_GRACE, add, branches, checkout, checkout_orphan, commit, delete_branch,
+    fetch, gc, push, reachable, rm, vectors,
 };
 
-fn tmp_store() -> (tempfile::TempDir, Store) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::init(dir.path()).unwrap();
-    (dir, store)
-}
+mod common;
+use common::tmp_store;
 
 /// One shard holding `ids`, each vector `[salt, i]`.
 fn add_ids(store: &Store, ids: &[String], salt: f32, opts: &AddOptions) {
@@ -101,14 +98,8 @@ fn tracking_refs_and_detached_head_are_roots() {
     add_ids(&store, &ids(0..4), 1.0, &AddOptions::default());
     commit_at(&store, 1);
     checkout_orphan(&store, "side", false).unwrap();
-    let other = AddOptions {
-        model: Some(Model {
-            name: "other".into(),
-            revision: None,
-        }),
-        ..AddOptions::default()
-    };
-    add_ids(&store, &ids(0..4), 9.0, &other);
+    common::configure(&store, "other@r1");
+    add_ids(&store, &ids(0..4), 9.0, &AddOptions::default());
     let side = commit_at(&store, 2);
 
     // Push `side`, then drop the local branch: only origin/side still reaches it.
@@ -188,14 +179,8 @@ fn random_histories_never_lose_reachable_objects() {
                 0..=2 => {
                     let start = next(30) as usize;
                     let n = 1 + next(8) as usize;
-                    let opts = AddOptions {
-                        model: Some(Model {
-                            name: format!("m{model}"),
-                            revision: None,
-                        }),
-                        ..AddOptions::default()
-                    };
                     let values = ScalarBuffer::from(vec![t as f32; 2 * n]);
+                    let opts = AddOptions::default();
                     let _ = add(&store, &ids(start..start + n), values, 2, &opts);
                 }
                 3 => {
@@ -217,7 +202,9 @@ fn random_histories_never_lose_reachable_objects() {
                 }
                 6 => {
                     model += 1;
-                    let _ = checkout_orphan(&store, &format!("o{}", next(4)), true);
+                    if checkout_orphan(&store, &format!("o{}", next(4)), true).is_ok() {
+                        common::configure(&store, &format!("m{model}@r1"));
+                    }
                 }
                 _ => {
                     let _ = delete_branch(&store, &format!("b{}", next(4)), true);

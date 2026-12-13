@@ -212,6 +212,7 @@ fn to_py(e: Error) -> PyErr {
         | Error::BranchNotMerged(_)
         | Error::IndexNotEmpty
         | Error::EmptyMessage
+        | Error::NoModel(_)
         | Error::Model { .. } => InvalidInputError::new_err(msg),
         _ => StemmaticError::new_err(msg),
     }
@@ -315,18 +316,9 @@ fn to_model(name: Option<String>, revision: Option<String>) -> Option<Model> {
     name.map(|name| Model { name, revision })
 }
 
-fn add_options(
-    model: Option<String>,
-    model_revision: Option<String>,
-    normalized: Option<bool>,
-    snapshot: bool,
-    threads: Option<usize>,
-    store_text: bool,
-) -> AddOptions {
+fn add_options(snapshot: bool, threads: Option<usize>, store_text: bool) -> AddOptions {
     let defaults = AddOptions::default();
     AddOptions {
-        model: to_model(model, model_revision),
-        normalized,
         snapshot,
         threads: threads.unwrap_or(defaults.threads),
         store_text,
@@ -424,16 +416,13 @@ impl Repo {
     /// (rows, shards). The array is read in place without copying; don't mutate it meanwhile.
     /// Optional lineage: `texts` (hashed; kept only with `store_text`) and `source_hashes`
     /// (64-char hex), each one per id.
-    #[pyo3(signature = (ids, vectors, *, model=None, model_revision=None, normalized=None, snapshot=false, threads=None, texts=None, source_hashes=None, store_text=false))]
+    #[pyo3(signature = (ids, vectors, *, snapshot=false, threads=None, texts=None, source_hashes=None, store_text=false))]
     #[allow(clippy::too_many_arguments)]
     fn add(
         &self,
         py: Python<'_>,
         ids: Vec<String>,
         vectors: Bound<'_, PyArray2<f32>>,
-        model: Option<String>,
-        model_revision: Option<String>,
-        normalized: Option<bool>,
         snapshot: bool,
         threads: Option<usize>,
         texts: Option<Vec<Option<String>>>,
@@ -442,14 +431,7 @@ impl Repo {
     ) -> PyResult<(usize, usize)> {
         let dims = vectors.shape()[1];
         let values = numpy_values(&vectors)?;
-        let opts = add_options(
-            model,
-            model_revision,
-            normalized,
-            snapshot,
-            threads,
-            store_text,
-        );
+        let opts = add_options(snapshot, threads, store_text);
         let lineage = lineage(ids.len(), texts, None, source_hashes)?;
         let store = &self.store;
         let report = py
@@ -460,28 +442,17 @@ impl Repo {
 
     /// Stage a file: .npy/.safetensors (+ ids, default `<stem>.ids.txt`) or a .parquet/.arrow
     /// table. Returns (rows, shards).
-    #[pyo3(signature = (path, *, ids=None, model=None, model_revision=None, normalized=None, snapshot=false, threads=None, store_text=false))]
-    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (path, *, ids=None, snapshot=false, threads=None, store_text=false))]
     fn add_file(
         &self,
         py: Python<'_>,
         path: PathBuf,
         ids: Option<PathBuf>,
-        model: Option<String>,
-        model_revision: Option<String>,
-        normalized: Option<bool>,
         snapshot: bool,
         threads: Option<usize>,
         store_text: bool,
     ) -> PyResult<(usize, usize)> {
-        let opts = add_options(
-            model,
-            model_revision,
-            normalized,
-            snapshot,
-            threads,
-            store_text,
-        );
+        let opts = add_options(snapshot, threads, store_text);
         let store = &self.store;
         let report = py
             .detach(|| stemmatic_core::add_file(store, &path, ids.as_deref(), &opts))

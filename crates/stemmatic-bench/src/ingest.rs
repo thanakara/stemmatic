@@ -114,15 +114,21 @@ pub fn run(args: &crate::IngestArgs) -> Result<IngestResult> {
             let out = dir.join(format!("ingest-{i}"));
             fresh_dir(&out)?;
             let cli = case.starts_with("cli:").then(|| &stem[i - CASES.len()]);
+            // A binary from before `stem config model` (<= 0.10) takes the model on add.
+            let mut model_flag: &[&str] = &[];
             if let Some(exe) = cli {
                 stem_cmd(exe, &out, &["init"])?;
+                if stem_cmd(exe, &out, &["config", "model", "m@bench", "--local"]).is_err() {
+                    model_flag = &["--model", "m"];
+                }
             }
             evict(&input.npy)?;
             let start = Instant::now();
             match cli {
                 Some(exe) => {
                     let npy = std::path::absolute(&input.npy)?;
-                    stem_cmd(exe, &out, &["add", &npy.to_string_lossy(), "--model", "m"])?;
+                    let npy = npy.to_string_lossy();
+                    stem_cmd(exe, &out, &[&["add", &*npy][..], model_flag].concat())?;
                 }
                 None => run_case(case, &input, &out)?,
             }
@@ -186,7 +192,7 @@ fn run_case(case: &str, input: &Input, out: &Path) -> Result<()> {
             })
         }
         "add" => {
-            let store = Store::init(out)?;
+            let store = crate::diff::init_store(out, "bench/model")?;
             let matrix = MatrixFile::open(&input.npy)?;
             let opts = AddOptions {
                 threads: input.threads,

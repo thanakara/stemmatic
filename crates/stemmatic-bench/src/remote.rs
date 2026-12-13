@@ -91,11 +91,7 @@ impl Progress for Log {
 }
 
 fn add_commit(store: &Store, ids: &[String], vecs: Vec<f32>, dims: usize, t: u64) -> Result<()> {
-    let opts = AddOptions {
-        normalized: Some(true),
-        ..AddOptions::default()
-    };
-    add(store, ids, vecs.into(), dims, &opts)?;
+    add(store, ids, vecs.into(), dims, &AddOptions::default())?;
     let opts = CommitOptions {
         message: format!("bench {t}"),
         created_at: Some(t),
@@ -119,7 +115,7 @@ pub fn run(
     let (a_dir, b_dir) = (work.join("a"), work.join("b"));
     std::fs::create_dir_all(&a_dir)?;
     std::fs::create_dir_all(&b_dir)?;
-    let a = Store::init(&a_dir)?;
+    let a = crate::diff::init_store(&a_dir, "bench/model")?;
     let b = Store::init(&b_dir)?;
 
     eprintln!("building {rows} x {dims} in {}", a_dir.display());

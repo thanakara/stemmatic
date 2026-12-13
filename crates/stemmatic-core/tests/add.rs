@@ -2,13 +2,13 @@ use std::path::Path;
 
 use arrow_buffer::ScalarBuffer;
 use stemmatic_core::ingest::{Ids, MatrixFile};
-use stemmatic_core::{AddOptions, Error, Index, Model, Shard, Store, add, add_matrix, rm, shard};
+use stemmatic_core::{
+    AddOptions, CommitOptions, Error, Index, Model, Shard, Space, Store, add, add_matrix, commit,
+    rm, shard,
+};
 
-fn tmp_store() -> (tempfile::TempDir, Store) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::init(dir.path()).unwrap();
-    (dir, store)
-}
+mod common;
+use common::tmp_store;
 
 fn ids(range: std::ops::Range<usize>) -> Vec<String> {
     range.map(|i| format!("doc-{i:03}")).collect()
@@ -129,32 +129,128 @@ fn later_adds_win_and_rm_stages_tombstones() {
 #[test]
 fn space_is_fixed_once_staged() {
     let (_dir, store) = tmp_store();
-    let bge = AddOptions {
-        model: Some(Model {
-            name: "BAAI/bge-m3".into(),
-            revision: None,
-        }),
-        ..AddOptions::default()
-    };
-    add(&store, &ids(0..2), vecs(2, 4, 0.0), 4, &bge).unwrap();
+    let opts = AddOptions::default();
+    add(&store, &ids(0..2), vecs(2, 4, 0.0), 4, &opts).unwrap();
     // Unborn branch: the existing space is the staged one.
-    let wider = add(&store, &ids(2..3), vecs(1, 8, 0.0), 8, &bge).unwrap_err();
+    let wider = add(&store, &ids(2..3), vecs(1, 8, 0.0), 8, &opts).unwrap_err();
     assert_eq!(
         wider.to_string(),
         "embedding space mismatch: staged vectors are 4-d"
     );
-    let other_model = add(
-        &store,
-        &ids(2..3),
-        vecs(1, 4, 0.0),
-        4,
-        &AddOptions::default(),
-    )
-    .unwrap_err();
+    let unit = add(&store, &ids(2..3), unit_rows(1, 4), 4, &opts).unwrap_err();
     assert_eq!(
-        other_model.to_string(),
-        "embedding space mismatch: staged vectors are model BAAI/bge-m3"
+        unit.to_string(),
+        "embedding space mismatch: staged vectors are not normalized"
     );
+    // The model can't change under staged vectors either.
+    let err = common::try_configure(&store, "other/model@r2").unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "embedding space mismatch: staged vectors are model test/model@r1"
+    );
+}
+
+/// `rows` unit-length vectors of `dims` (a 1 moving along the axes).
+fn unit_rows(rows: usize, dims: usize) -> ScalarBuffer<f32> {
+    (0..rows * dims)
+        .map(|i| f32::from(u8::from(i % dims == (i / dims) % dims)))
+        .collect::<Vec<_>>()
+        .into()
+}
+
+fn staged_space(store: &Store) -> Option<Space> {
+    Index::load(store).unwrap().space
+}
+
+#[test]
+fn the_model_comes_from_the_branch_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::init(dir.path()).unwrap();
+    let opts = AddOptions::default();
+    // kben's orphan add with no model: refused before anything is written.
+    let err = add(&store, &ids(0..2), vecs(2, 4, 0.0), 4, &opts).unwrap_err();
+    assert!(
+        matches!(err, Error::NoModel(ref b) if b == "main"),
+        "{err:?}"
+    );
+    assert_eq!(err.to_string(), r#"branch "main" has no model configured"#);
+    let objects = store.root().join("objects");
+    assert!(std::fs::read_dir(&objects).unwrap().next().is_none());
+
+    common::configure(&store, common::MODEL);
+    add(&store, &ids(0..2), vecs(2, 4, 0.0), 4, &opts).unwrap();
+    let space = staged_space(&store).unwrap();
+    assert_eq!(space.model, Some(Model::parse(common::MODEL)));
+    let c1 = CommitOptions {
+        message: "c1".into(),
+        created_at: None,
+    };
+    commit(&store, &c1).unwrap();
+
+    // A config that disagrees with the branch's commits (edited by hand) is refused.
+    let config = store.root().join("config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, text.replace(common::MODEL, "other/model@r2")).unwrap();
+    let err = add(&store, &ids(2..3), vecs(1, 4, 0.0), 4, &opts).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "embedding space mismatch: branch main is model test/model@r1, \
+         config.toml says model other/model@r2"
+    );
+
+    // Detached HEAD: no branch, so no model.
+    std::fs::write(&config, text).unwrap();
+    let c1 = stemmatic_core::resolve(&store, "HEAD").unwrap();
+    stemmatic_core::checkout(&store, &c1.to_hex(), false, false).unwrap();
+    let err = add(&store, &ids(2..3), vecs(1, 4, 0.0), 4, &opts).unwrap_err();
+    assert!(matches!(err, Error::DetachedHead), "{err:?}");
+}
+
+#[test]
+fn normalization_is_detected_from_the_rows() {
+    let opts = AddOptions::default();
+    // Every row unit length: normalized.
+    let (_dir, store) = tmp_store();
+    add(&store, &ids(0..5), unit_rows(5, 4), 4, &opts).unwrap();
+    assert!(staged_space(&store).unwrap().normalized);
+
+    // A few rows near length 1 by chance don't make a set normalized.
+    let (_dir, store) = tmp_store();
+    let mut values = vecs(4, 2, 3.0).to_vec();
+    values[..2].copy_from_slice(&[0.6, 0.8]);
+    add(&store, &ids(0..4), values.into(), 2, &opts).unwrap();
+    assert!(!staged_space(&store).unwrap().normalized);
+
+    // Most but not all: refused, and nothing is staged.
+    let (_dir, store) = tmp_store();
+    let mut values = unit_rows(4, 2).to_vec();
+    values[6..].copy_from_slice(&[3.0, 4.0]);
+    let err = add(&store, &ids(0..4), values.into(), 2, &opts).unwrap_err();
+    assert!(matches!(err, Error::InvalidInput(_)), "{err:?}");
+    assert_eq!(
+        err.to_string(),
+        "invalid input: 3 of 4 vectors have unit length"
+    );
+    assert!(!store.root().join("index").exists());
+}
+
+#[test]
+fn nan_and_infinity_are_refused() {
+    let (_dir, store) = tmp_store();
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut values = vecs(3, 2, 0.0).to_vec();
+        values[3] = bad;
+        let err = add(&store, &ids(0..3), values.into(), 2, &AddOptions::default()).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            r#"invalid input: vector "doc-001" has a NaN or infinite value"#
+        );
+    }
+    assert!(!store.root().join("index").exists());
+    // Large finite values are fine: the norm is summed in f64.
+    let big = vec![f32::MAX, f32::MAX];
+    add(&store, &["big"], big.into(), 2, &AddOptions::default()).unwrap();
+    assert_eq!(Index::load(&store).unwrap().entries().len(), 1);
 }
 
 #[test]

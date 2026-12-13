@@ -6,7 +6,9 @@ use std::time::Instant;
 
 use anyhow::{Result, ensure};
 use serde::Serialize;
-use stemmatic_core::{AddOptions, CommitOptions, Model, Store, add, checkout_orphan, commit, diff};
+use stemmatic_core::{
+    AddOptions, CommitOptions, Model, Store, add, checkout_orphan, commit, diff, set_model,
+};
 
 use crate::add::fresh_dir;
 use crate::data;
@@ -27,15 +29,18 @@ pub struct DiffResult {
     pub cases: Vec<DiffCase>,
 }
 
-pub fn model(name: &str) -> AddOptions {
-    AddOptions {
-        model: Some(Model {
-            name: name.into(),
-            revision: None,
-        }),
-        normalized: Some(true),
-        ..AddOptions::default()
-    }
+/// Configure the current branch's model as the local `<name>@bench` (add needs one).
+pub fn configure(store: &Store, name: &str) -> Result<()> {
+    let model = Model::parse(&format!("{name}@bench"));
+    set_model(store, model, true, &stemmatic_hf::HubModels)?;
+    Ok(())
+}
+
+/// A fresh store in `dir` with `main` configured as `name` (see [`configure`]).
+pub fn init_store(dir: &Path, name: &str) -> Result<Store> {
+    let store = Store::init(dir)?;
+    configure(&store, name)?;
+    Ok(store)
 }
 
 pub fn run(
@@ -47,7 +52,7 @@ pub fn run(
 ) -> Result<DiffResult> {
     let work = dir.join(format!("diff-{rows_n}x{dims}"));
     fresh_dir(&work)?;
-    let store = Store::init(&work)?;
+    let store = init_store(&work, "model-a")?;
     let ids: Vec<String> = (0..rows_n).map(|i| format!("doc-{i:09}")).collect();
     let none = CommitOptions {
         message: "bench".into(),
@@ -55,7 +60,7 @@ pub fn run(
     };
 
     println!("setup: {rows_n} x {dims} (main), 1% re-embed, {rows_n} x {other_dims} (model/b)");
-    let a_opts = model("model-a");
+    let a_opts = AddOptions::default();
     add(
         &store,
         &ids,
@@ -75,9 +80,9 @@ pub fn run(
     add(&store, run, fresh.into(), dims, &a_opts)?;
     let d = commit(&store, &none)?;
     checkout_orphan(&store, "model/b", false)?;
-    let c_opts = model("model-b");
+    configure(&store, "model-b")?;
     let c_vectors = data::vectors(seed ^ 0x2, rows_n, other_dims);
-    add(&store, &ids, c_vectors.into(), other_dims, &c_opts)?;
+    add(&store, &ids, c_vectors.into(), other_dims, &a_opts)?;
     let c = commit(&store, &none)?;
 
     let mut cases = Vec::new();

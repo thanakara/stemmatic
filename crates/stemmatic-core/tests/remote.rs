@@ -7,11 +7,8 @@ use stemmatic_core::{
     Remote, Store, add, commit, reachable,
 };
 
-fn tmp_store() -> (tempfile::TempDir, Store) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::init(dir.path()).unwrap();
-    (dir, store)
-}
+mod common;
+use common::tmp_store;
 
 /// Add `n` rows starting at `start` (small shards so there are several) and commit.
 fn add_commit(store: &Store, start: usize, n: usize, t: u64) -> ObjectId {
@@ -48,6 +45,7 @@ fn reachable_walks_branches_in_upload_order_and_stops_at_known_commits() {
     // A second branch off c1.
     store.write_ref("other", c1).unwrap();
     store.set_head(&Head::Branch("other".into())).unwrap();
+    common::configure(&store, common::MODEL); // a ref written by hand has no section
     let c3 = add_commit(&store, 100, 20, 3);
 
     let all = reachable(&store, &[c2, c3], |_| false, |_| true).unwrap();

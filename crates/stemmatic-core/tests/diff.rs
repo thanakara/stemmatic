@@ -2,9 +2,11 @@ use std::collections::HashSet;
 
 use arrow_buffer::ScalarBuffer;
 use stemmatic_core::{
-    AddOptions, Commit, CommitOptions, CommitView, Model, ObjectId, ObjectKind, Store, add,
+    AddOptions, Commit, CommitOptions, CommitView, ObjectId, ObjectKind, Store, add,
     checkout_orphan, commit, diff, manifest, rm,
 };
+
+mod common;
 
 /// Deterministic pseudo-random floats in [-1, 1).
 fn floats(seed: u64, n: usize) -> Vec<f32> {
@@ -32,20 +34,16 @@ fn ids(n: usize) -> Vec<String> {
     (0..n).map(|i| format!("doc-{i:05}")).collect()
 }
 
-fn opts(model: &str) -> AddOptions {
-    AddOptions {
-        model: Some(Model {
-            name: model.into(),
-            revision: None,
-        }),
-        normalized: Some(true),
+/// Stage on the current branch, configured as the local `<model>@r1` if it has no model yet.
+fn stage(store: &Store, ids: &[String], values: Vec<f32>, dims: usize, model: &str) {
+    if stemmatic_core::model(store).unwrap().is_none() {
+        common::configure(store, &format!("{model}@r1"));
+    }
+    let opts = AddOptions {
         rows_per_shard: Some(300),
         ..AddOptions::default()
-    }
-}
-
-fn stage(store: &Store, ids: &[String], values: Vec<f32>, dims: usize, model: &str) {
-    add(store, ids, ScalarBuffer::from(values), dims, &opts(model)).unwrap();
+    };
+    add(store, ids, ScalarBuffer::from(values), dims, &opts).unwrap();
 }
 
 fn commit_now(store: &Store, msg: &str) -> ObjectId {
@@ -202,11 +200,11 @@ fn relabel_across_spaces_compares_bytes() {
 #[test]
 fn shared_segments_are_not_read() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::init(dir.path()).unwrap();
+    let store = common::init(dir.path());
     let (n, d) = (200_000, 2);
     let opts = AddOptions {
         rows_per_shard: Some(10_000),
-        ..opts("model-a")
+        ..AddOptions::default()
     };
     let ids: Vec<String> = (0..n).map(|i| format!("doc-{i:06}")).collect();
     add(&store, &ids, ScalarBuffer::from(unit(1, n, d)), d, &opts).unwrap();

@@ -347,7 +347,7 @@ fn npy_header(rows: usize, dims: usize) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AddOptions, CommitOptions, add, commit, resolve};
+    use crate::{AddOptions, CommitOptions, Model, add, commit, resolve};
 
     fn add_rows(store: &Store, ns: &[usize], salt: f32) {
         let ids: Vec<String> = ns.iter().map(|n| format!("doc-{n:03}")).collect();
@@ -370,6 +370,8 @@ mod tests {
     fn small_blocks_cross_shards_and_broken_runs() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
+        let model = Model::parse("test/model@r1");
+        store.set_branch_model("main", Some(&model)).unwrap();
         add_rows(&store, &(0..23).collect::<Vec<_>>(), 0.0);
         add_rows(&store, &[3, 9, 10, 17], 0.5);
         let head = resolve(&store, "HEAD").unwrap();
@@ -406,6 +408,8 @@ mod tests {
     fn batches_equal_vectors_for_any_batch_size() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
+        let model = Model::parse("test/model@r1");
+        store.set_branch_model("main", Some(&model)).unwrap();
         add_rows(&store, &(0..23).collect::<Vec<_>>(), 0.0);
         add_rows(&store, &[3, 9, 10, 17], 0.5);
         let head = resolve(&store, "HEAD").unwrap();
@@ -428,6 +432,8 @@ mod tests {
     fn batches_cross_segments() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
+        let model = Model::parse("test/model@r1");
+        store.set_branch_model("main", Some(&model)).unwrap();
         let n = crate::manifest::SEG_MAX + 9_000;
         let ids: Vec<String> = (0..n).map(|i| format!("doc-{i:07}")).collect();
         let values: Vec<f32> = (0..n).map(|i| i as f32).collect();
