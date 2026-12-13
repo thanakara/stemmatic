@@ -62,6 +62,7 @@ enum Command {
     },
     /// Record the staged changes as a new commit on the current branch.
     Commit {
+        /// Commit message, cleaned up as git does (an empty one is refused).
         #[arg(short, long)]
         message: String,
     },
@@ -162,7 +163,7 @@ enum Command {
         /// Create branch TARGET at the current commit first (staged changes carry over).
         #[arg(short = 'b', conflicts_with = "orphan")]
         create: bool,
-        /// Start a new branch with no commits (e.g. for another embedding model).
+        /// Start a new branch with no commits and no model (e.g. for another embedding model).
         #[arg(long)]
         orphan: bool,
         /// Discard staged changes instead of refusing.
@@ -241,9 +242,12 @@ enum Command {
 
 #[derive(Subcommand)]
 enum ConfigSetting {
-    /// Print the branch's model, or set it as NAME[@REVISION]: a Hugging Face Hub model is
-    /// pinned to the full commit sha of REVISION (default: its default branch). The token
-    /// for gated or private models comes from HF_TOKEN or `hf auth login`.
+    /// Print the branch's model, or set it as NAME[@REVISION].
+    ///
+    /// A Hugging Face Hub model is pinned to the full commit sha of REVISION (default: its
+    /// default branch). The token for gated or private models comes from HF_TOKEN or
+    /// `hf auth login`. Once the branch has commits, any other model or revision is refused.
+    /// A new branch takes its start commit's model; an orphan starts with none.
     Model {
         model: Option<String>,
         /// A model not on the Hub: kept as given; REVISION is required.
