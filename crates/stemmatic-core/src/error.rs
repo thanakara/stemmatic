@@ -89,7 +89,7 @@ pub enum Error {
     NothingToCommit,
     #[error("empty commit message")]
     EmptyMessage,
-    #[error("HEAD is detached; check out a branch to commit")]
+    #[error("not on a branch (HEAD is detached)")]
     DetachedHead,
     #[error("duplicate chunk id {0:?}")]
     DuplicateId(String),
