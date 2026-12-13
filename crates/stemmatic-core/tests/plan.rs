@@ -319,18 +319,18 @@ fn status_counts_staged_changes_and_upstreams() {
     let c1 = commit_with(&store, 1, None);
     assert!(status(&store).unwrap().staged.is_empty());
 
-    // Two re-added, one new, two deleted (one of them unknown to HEAD: no change).
+    // Two existing, one new, two deleted (one of them unknown to HEAD: no change).
     let (ids, lineage) = chunks(4..7);
     stage(&store, &ids, lineage);
     rm(&store, &["doc-00", "nope"]).unwrap();
     let want = StagedCounts {
         new: 1,
-        re_added: 2,
+        existing: 2,
         deleted: 1,
     };
     assert_eq!(status(&store).unwrap().staged, want);
 
-    // As a snapshot, every HEAD row not re-added goes.
+    // As a snapshot, every HEAD row not staged again goes.
     let (ids, lineage) = chunks(0..2);
     stage(&store, &ids, lineage.clone());
     let opts = AddOptions {
@@ -341,12 +341,12 @@ fn status_counts_staged_changes_and_upstreams() {
     add_with_lineage(&store, &ids, vec![0.0; 4].into(), 2, lineage, &opts).unwrap();
     let s = status(&store).unwrap();
     assert!(s.snapshot);
-    // Staged: doc-00, doc-01 (re-added), doc-04..06 (2 kept + 1 new); 6 - 4 kept = 2 deleted.
+    // Staged: doc-00, doc-01 (existing), doc-04..06 (2 kept + 1 new); 6 - 4 kept = 2 deleted.
     assert_eq!(
         s.staged,
         StagedCounts {
             new: 1,
-            re_added: 4,
+            existing: 4,
             deleted: 2,
         }
     );
@@ -393,7 +393,7 @@ fn status_across_segments() {
     stemmatic_core::add(&store, &staged, values.into(), 2, &AddOptions::default()).unwrap();
     let s = status(&store).unwrap().staged;
     assert_eq!(
-        (s.re_added, s.new, s.deleted),
+        (s.existing, s.new, s.deleted),
         (existing.len(), missing.len(), 0)
     );
 }

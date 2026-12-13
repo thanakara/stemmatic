@@ -176,14 +176,14 @@ fn stale_all(commit: &Commit, opts: &PlanOptions) -> Option<StaleAll> {
 pub struct StagedCounts {
     pub new: usize,
     /// Staged ids HEAD already has. Their vectors are compared with HEAD's only at commit
-    /// (comparing here would read every re-added vector), so unchanged ones count too.
-    pub re_added: usize,
+    /// (comparing here would read every such vector), so unchanged ones count too.
+    pub existing: usize,
     pub deleted: usize,
 }
 
 impl StagedCounts {
     pub fn is_empty(&self) -> bool {
-        self.new == 0 && self.re_added == 0 && self.deleted == 0
+        self.new == 0 && self.existing == 0 && self.deleted == 0
     }
 }
 
@@ -228,16 +228,16 @@ pub fn status(store: &Store) -> Result<Status> {
     let mut staged = StagedCounts::default();
     for (e, &here) in entries.iter().zip(&present) {
         match (e.location.is_some(), here) {
-            (true, true) => staged.re_added += 1,
+            (true, true) => staged.existing += 1,
             (true, false) => staged.new += 1,
             (false, true) => staged.deleted += 1,
             (false, false) => {} // deleting an id HEAD doesn't have changes nothing
         }
     }
     if index.snapshot {
-        // Every HEAD row that isn't re-added goes.
+        // Every HEAD row that isn't staged again goes.
         let count = parent.as_ref().map_or(0, |p| p.stats.count as usize);
-        staged.deleted = count - staged.re_added;
+        staged.deleted = count - staged.existing;
     }
 
     let upstreams = match (&head, commit) {

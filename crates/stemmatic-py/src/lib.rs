@@ -705,7 +705,7 @@ impl Repo {
         d.set_item("branch", branch_of(s.head))?;
         d.set_item("commit", hex(s.commit))?;
         d.set_item("new", s.staged.new)?;
-        d.set_item("re_added", s.staged.re_added)?;
+        d.set_item("existing", s.staged.existing)?;
         d.set_item("deleted", s.staged.deleted)?;
         d.set_item("snapshot", s.snapshot)?;
         let upstreams: Vec<(String, String, usize, usize)> = s

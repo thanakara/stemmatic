@@ -102,7 +102,7 @@ fn history_reports_real_changes_only() {
     let c1 = commit_at(&store, 1);
     stage(&store, &[("b", 2.5, "beta")]); // re-embedded
     let c2 = commit_at(&store, 2);
-    // `a` re-added unchanged (new shard, same bytes); `c` gets new text, same vector.
+    // `a` staged again unchanged (new shard, same bytes); `c` gets new text, same vector.
     stage(&store, &[("a", 1.0, "alpha"), ("c", 3.0, "gamma v2")]);
     let c3 = commit_at(&store, 3);
     rm(&store, &["a"]).unwrap();

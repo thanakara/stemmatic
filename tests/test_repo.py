@@ -248,7 +248,7 @@ def test_status_and_plan(repo: stemmatic.Repo) -> None:
 
     repo.add(ids(6), embeddings(6), model="m", texts=texts)
     s = repo.status()
-    assert (s.new, s.re_added, s.deleted, s.clean) == (6, 0, 0, False)
+    assert (s.new, s.existing, s.deleted, s.clean) == (6, 0, 0, False)
     first = repo.commit("first", chunker_fp="fp-1")
     assert repo.status().clean
 
