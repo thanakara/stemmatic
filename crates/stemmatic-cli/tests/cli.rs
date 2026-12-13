@@ -439,12 +439,26 @@ fn gc_dry_run_then_delete() {
     ok(d, &["export", "-o", "out.npy"]);
 }
 
+/// Rewrite main's tip as versions before 0.11 wrote it: with a chunker fingerprint.
+fn with_legacy_chunker(dir: &Path, fingerprint: &str) {
+    use stemmatic_core::{Chunker, Commit, ObjectKind, Store};
+    let store = Store::open(dir).unwrap();
+    let mut c = Commit::read(&store, store.read_ref("main").unwrap().unwrap()).unwrap();
+    c.chunker = Some(Chunker {
+        fingerprint: fingerprint.into(),
+        config: Default::default(),
+    });
+    let id = store.put(ObjectKind::Json, c.to_canonical_json().as_bytes());
+    store.write_ref("main", id.unwrap()).unwrap();
+}
+
 #[test]
 fn show_commit_and_chunk_lineage() {
     let dir = workspace();
     let d = dir.path();
     ok(d, &["add", "vectors.npy", "--model", "m@r1"]);
-    ok(d, &["commit", "-m", "first", "--chunker-fp", "fp-1"]);
+    ok(d, &["commit", "-m", "first"]);
+    with_legacy_chunker(d, "fp-1");
     ok(d, &["rm", "a"]);
     ok(d, &["commit", "-m", "drop a"]);
 
@@ -453,6 +467,10 @@ fn show_commit_and_chunk_lineage() {
     assert!(
         c.contains("Space:       m@r1, 4 x f32") && c.contains("Rows:        2"),
         "{c}"
+    );
+    assert!(
+        !c.contains("Chunker"),
+        "a new commit records no chunker: {c}"
     );
     let root = ok(d, &["show", "HEAD~1"]);
     assert!(root.contains("(none: root commit)") && root.contains("Chunker:     fp-1"));
@@ -577,7 +595,7 @@ fn status_and_plan() {
     ok(d, &["add", "vectors.npy", "--model", "m"]);
     let s = ok(d, &["status"]);
     assert!(s.contains("Staged: 3 new, 0 existing, 0 deleted") && s.contains("space: m, 4 x f32"));
-    ok(d, &["commit", "-m", "first", "--chunker-fp", "fp-1"]);
+    ok(d, &["commit", "-m", "first"]);
     let s = ok(d, &["status"]);
     let tip = &ok(d, &["log", "--oneline"])[..12];
     assert!(

@@ -151,7 +151,6 @@ pub fn run(
     let message = |case: &str| CommitOptions {
         message: case.to_owned(),
         created_at: Some(CREATED_AT),
-        chunker: None,
     };
 
     println!("commit {rows} x {dims}: median of {repeats} (min); phases in ms");

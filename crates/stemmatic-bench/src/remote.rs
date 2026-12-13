@@ -99,7 +99,6 @@ fn add_commit(store: &Store, ids: &[String], vecs: Vec<f32>, dims: usize, t: u64
     let opts = CommitOptions {
         message: format!("bench {t}"),
         created_at: Some(t),
-        ..CommitOptions::default()
     };
     commit(store, &opts)?;
     Ok(())

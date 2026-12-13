@@ -26,7 +26,6 @@ fn at(t: u64, message: &str) -> CommitOptions {
     CommitOptions {
         message: message.into(),
         created_at: Some(t),
-        ..CommitOptions::default()
     }
 }
 

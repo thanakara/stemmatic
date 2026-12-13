@@ -20,7 +20,7 @@ stale](https://raw.githubusercontent.com/thanakara/stemmatic/main/docs/img/workf
 ## What it's for
 
 - **Fast storage**: write embeddings at close to disk speed, push only what changed.
-- **Lineage**: every vector records the source content, chunker config and model that produced it.
+- **Lineage**: every vector records the source content and model that produced it.
 - **Incremental re-embedding**: find exactly which chunks are new or stale.
 - **Diff**: which chunks were added, removed or changed (vector bytes differ) between two versions,
   and how far they moved.

@@ -45,6 +45,7 @@ class CommitInfo:
     fingerprint: str
     """blake3 of the embedding space (model, dims, dtype, normalized)."""
     chunker_fp: str | None
+    """Only on commits made before 0.11, which recorded a chunker fingerprint."""
 
     @property
     def short_id(self) -> str:
@@ -90,7 +91,7 @@ class Plan:
     deleted: list[str]
     unchanged: int
     all_stale: str | None
-    """Why every kept chunk is stale: "model" or "chunker" (it changed), "text_hash" /
+    """Why every kept chunk is stale: "model" (it changed), "text_hash" /
     "source_hash" (the input has none of that hash, but the commit records it), or
     "unrecorded_text_hash" / "unrecorded_source_hash" (the input has that hash, but the commit
     records none, e.g. its vectors were added without lineage)."""
@@ -389,13 +390,13 @@ class Repo:
         """Stage deletion of `ids`."""
         return self._inner.rm(list(ids))
 
-    def commit(self, message: str, *, chunker_fp: str | None = None) -> str:
+    def commit(self, message: str) -> str:
         """Commit the staged changes; returns the commit id.
 
         The message is cleaned up as git does (trailing whitespace, outer blank lines); one with
         nothing left raises InvalidInputError, as does an empty `message` to promote or rollback.
         """
-        commit_id = self._inner.commit(message, chunker_fp=chunker_fp)
+        commit_id = self._inner.commit(message)
         logger.info("committed %s", commit_id[:12])
         return commit_id
 
@@ -534,14 +535,13 @@ class Repo:
         source_hashes: Sequence[bytes | str | None] | None = None,
         model: str | None = None,
         model_revision: str | None = None,
-        chunker_fp: str | None = None,
         revision: str | None = None,
     ) -> Plan:
         """What to re-embed: compare your current chunks with `revision` (default HEAD).
 
         Pass one entry per id: `texts` (hashed exactly as `add` does) or precomputed
         `text_hashes`, and optionally `source_hashes`. No vectors are needed. A different
-        `model` or `chunker_fp` than the commit recorded makes every chunk stale.
+        `model` than the commit recorded makes every chunk stale.
         """
         d = self._inner.plan(
             list(ids),
@@ -550,7 +550,6 @@ class Repo:
             source_hashes=_hexes(source_hashes),
             model=model,
             model_revision=model_revision,
-            chunker_fp=chunker_fp,
             revision=revision,
         )
         plan = Plan(**d)

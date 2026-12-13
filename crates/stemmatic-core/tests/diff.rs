@@ -52,7 +52,6 @@ fn commit_now(store: &Store, msg: &str) -> ObjectId {
     let opts = CommitOptions {
         message: msg.into(),
         created_at: Some(1),
-        ..CommitOptions::default()
     };
     commit(store, &opts).unwrap()
 }

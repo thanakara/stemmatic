@@ -8,8 +8,8 @@ use std::time::Instant;
 
 use clap::{Parser, Subcommand};
 use stemmatic_core::{
-    AddOptions, Chunker, Commit, CommitOptions, Error, Head, Model, Store, add_file, commit,
-    export, log, resolve, rm, sibling_ids,
+    AddOptions, Commit, CommitOptions, Error, Head, Model, Store, add_file, commit, export, log,
+    resolve, rm, sibling_ids,
 };
 
 #[derive(Parser)]
@@ -62,9 +62,6 @@ enum Command {
     Commit {
         #[arg(short, long)]
         message: String,
-        /// Fingerprint of the chunker config that produced the chunks.
-        #[arg(long)]
-        chunker_fp: Option<String>,
     },
     /// Show the current branch, staged changes and how it compares with each remote.
     ///
@@ -81,9 +78,6 @@ enum Command {
         /// Model the chunks will be embedded with, as NAME or NAME@REVISION.
         #[arg(long)]
         model: Option<String>,
-        /// Fingerprint of the chunker that produced the table.
-        #[arg(long)]
-        chunker_fp: Option<String>,
         /// Write new.txt, stale.txt and deleted.txt (one id per line) to this directory.
         #[arg(short, long)]
         output: Option<PathBuf>,
@@ -701,17 +695,10 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
             let n = rm(&open()?, &ids)?;
             println!("staged {n} deletion(s)");
         }
-        Command::Commit {
-            message,
-            chunker_fp,
-        } => {
+        Command::Commit { message } => {
             let store = open()?;
             let opts = CommitOptions {
                 message,
-                chunker: chunker_fp.map(|fingerprint| Chunker {
-                    fingerprint,
-                    config: Default::default(),
-                }),
                 created_at: None,
             };
             let id = commit(&store, &opts)?;
@@ -769,7 +756,6 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
             chunks,
             at,
             model,
-            chunker_fp,
             output,
         } => {
             let store = open()?;
@@ -782,7 +768,6 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
             let table = stemmatic_core::table::Table::read_chunks(&chunks)?;
             let opts = stemmatic_core::PlanOptions {
                 model: model.as_deref().map(parse_model),
-                chunker_fp,
             };
             let p = stemmatic_core::plan(&store, commit, table.ids, table.lineage, &opts)?;
             let against = commit.map_or_else(
@@ -802,9 +787,6 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
                     describe_model(was),
                     describe_model(now)
                 ),
-                Some(stemmatic_core::StaleAll::Chunker { was, now }) => {
-                    println!("every chunk is stale: chunker {was} -> {now}");
-                }
                 Some(stemmatic_core::StaleAll::MissingHash(kind)) => println!(
                     "all kept chunks are stale: the input has no {}, but {rev} records one",
                     kind.name()

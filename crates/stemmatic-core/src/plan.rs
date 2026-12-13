@@ -3,10 +3,9 @@
 //! `plan` compares a candidate chunk set (ids plus text/source hashes, no vectors) with a
 //! commit. stemmatic stays out of chunking, so the caller runs their chunker and hands over the
 //! result. A chunk is new (id not in the commit), deleted (in the commit, not in the input) or
-//! stale (in both, but a hash differs or is known on one side only). If the model or chunker
-//! fingerprint changed (both sides known and different), every kept chunk is stale; so it is
-//! when the input lacks a hash kind the commit records (or the other way round), and
-//! `all_stale` then says which.
+//! stale (in both, but a hash differs or is known on one side only). If the model changed
+//! (both sides known and different), every kept chunk is stale; so it is when the input lacks
+//! a hash kind the commit records (or the other way round), and `all_stale` then says which.
 
 use crate::commit::Commit;
 use crate::error::{Error, Result};
@@ -21,8 +20,6 @@ use crate::store::Store;
 pub struct PlanOptions {
     /// The model the chunks will be embedded with.
     pub model: Option<Model>,
-    /// Fingerprint of the chunker that produced them.
-    pub chunker_fp: Option<String>,
 }
 
 /// A lineage hash `plan` compares.
@@ -48,10 +45,6 @@ pub enum StaleAll {
     Model {
         was: Model,
         now: Model,
-    },
-    Chunker {
-        was: String,
-        now: String,
     },
     /// The input has no hash of this kind at all, but the commit records one. A missing hash
     /// never counts as unchanged, so every kept chunk is stale (e.g. a pipeline that stopped
@@ -153,22 +146,14 @@ pub fn plan(
 }
 
 fn stale_all(commit: &Commit, opts: &PlanOptions) -> Option<StaleAll> {
-    if let (Some(was), Some(now)) = (&commit.space.space.model, &opts.model) {
-        let revs_differ = matches!((&was.revision, &now.revision), (Some(a), Some(b)) if a != b);
-        if was.name != now.name || revs_differ {
-            return Some(StaleAll::Model {
-                was: was.clone(),
-                now: now.clone(),
-            });
-        }
-    }
-    match (&commit.chunker, &opts.chunker_fp) {
-        (Some(was), Some(now)) if was.fingerprint != *now => Some(StaleAll::Chunker {
-            was: was.fingerprint.clone(),
-            now: now.clone(),
-        }),
-        _ => None,
-    }
+    let (Some(was), Some(now)) = (&commit.space.space.model, &opts.model) else {
+        return None;
+    };
+    let revs_differ = matches!((&was.revision, &now.revision), (Some(a), Some(b)) if a != b);
+    (was.name != now.name || revs_differ).then(|| StaleAll::Model {
+        was: was.clone(),
+        now: now.clone(),
+    })
 }
 
 /// What committing the index would change, relative to HEAD, counted by id.

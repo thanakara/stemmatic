@@ -360,7 +360,6 @@ mod tests {
         let opts = CommitOptions {
             message: "m".into(),
             created_at: Some(1),
-            ..CommitOptions::default()
         };
         commit(store, &opts).unwrap();
     }

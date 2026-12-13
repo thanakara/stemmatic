@@ -187,7 +187,7 @@ def test_gc_removes_only_unreachable_objects(repo: stemmatic.Repo) -> None:
 def test_show_chunk_and_history(repo: stemmatic.Repo) -> None:
     x = embeddings(3)
     repo.add(["a", "b", "c"], x, model="m", normalized=True, texts=["A", "B", "C"])
-    first = repo.commit("first", chunker_fp="fp-1")
+    first = repo.commit("first")
     # Model and normalization default to the branch's.
     repo.add(["b"], embeddings(1, seed=5), texts=["B"])
     repo.add(["c"], x[2:3], texts=["C2"])  # same vector
@@ -199,7 +199,7 @@ def test_show_chunk_and_history(repo: stemmatic.Repo) -> None:
 
     info = repo.show()
     assert (info.id, info.parents, info.rows) == (second, [first], 3)
-    assert repo.show("HEAD~1").chunker_fp == "fp-1"
+    assert repo.show("HEAD~1").chunker_fp is None  # only commits before 0.11 have one
     assert info.fingerprint == repo.log()[0].fingerprint
     assert len(info.fingerprint) == 64
 
@@ -249,7 +249,7 @@ def test_status_and_plan(repo: stemmatic.Repo) -> None:
     repo.add(ids(6), embeddings(6), model="m", texts=texts)
     s = repo.status()
     assert (s.new, s.existing, s.deleted, s.clean) == (6, 0, 0, False)
-    first = repo.commit("first", chunker_fp="fp-1")
+    first = repo.commit("first")
     assert repo.status().clean
 
     # Edit two texts, drop one chunk, add one: plan says exactly that.
@@ -257,7 +257,7 @@ def test_status_and_plan(repo: stemmatic.Repo) -> None:
     edited[1] = "changed"
     edited[3] = "changed too"
     names = [*ids(5), "doc0006"]
-    p = repo.plan(names, texts=edited, model="m", chunker_fp="fp-1")
+    p = repo.plan(names, texts=edited, model="m")
     assert p.commit == first
     assert (p.new, p.stale, p.deleted, p.unchanged) == (
         ["doc0006"],

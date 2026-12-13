@@ -28,7 +28,6 @@ fn add_commit(store: &Store, start: usize, n: usize, t: u64) -> ObjectId {
     let opts = CommitOptions {
         message: format!("t{t}"),
         created_at: Some(t),
-        ..CommitOptions::default()
     };
     commit(store, &opts).unwrap()
 }

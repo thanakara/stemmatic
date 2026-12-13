@@ -120,7 +120,6 @@ fn add_commit(store: &Store, range: std::ops::Range<usize>, salt: f32, t: u64) -
     let opts = CommitOptions {
         message: format!("t{t}"),
         created_at: Some(t),
-        ..CommitOptions::default()
     };
     commit(store, &opts).unwrap()
 }
@@ -161,7 +160,6 @@ fn promoted_main_pushes_and_pulls_as_a_fast_forward_and_push_delete_removes_the_
     let opts = CommitOptions {
         message: "model b".into(),
         created_at: Some(2),
-        ..CommitOptions::default()
     };
     let b1 = commit(&s.a, &opts).unwrap();
     push(&s.a, "origin", &s.remote, "model/b", false, &NoProgress).unwrap();

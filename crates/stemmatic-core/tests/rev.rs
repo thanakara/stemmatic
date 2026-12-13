@@ -24,7 +24,6 @@ fn chain(store: &Store) -> [ObjectId; 3] {
         let opts = CommitOptions {
             message: format!("c{n}"),
             created_at: Some(n),
-            ..CommitOptions::default()
         };
         commit(store, &opts).unwrap()
     })

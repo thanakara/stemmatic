@@ -25,6 +25,8 @@ use crate::refs::Head;
 use crate::shard::Shard;
 use crate::store::Store;
 
+/// A chunker fingerprint, as earlier versions recorded it. Read only: `commit` no longer
+/// writes one (row hashes already show what chunking changed).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Chunker {
     pub fingerprint: String,
@@ -62,6 +64,7 @@ pub struct Commit {
     pub message: String,
     pub created_at: String,
     pub space: CommitSpace,
+    /// Only in commits made by earlier versions; promote and rollback carry it over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chunker: Option<Chunker>,
     pub manifest: Vec<ManifestEntry>,
@@ -99,7 +102,6 @@ impl Commit {
 #[derive(Debug, Clone, Default)]
 pub struct CommitOptions {
     pub message: String,
-    pub chunker: Option<Chunker>,
     /// Unix seconds; defaults to now. Fixed in tests for reproducible ids.
     pub created_at: Option<u64>,
 }
@@ -175,7 +177,7 @@ pub fn commit(store: &Store, opts: &CommitOptions) -> Result<ObjectId> {
         message,
         created_at: rfc3339(opts.created_at.unwrap_or_else(now_unix)),
         space: space.into(),
-        chunker: opts.chunker.clone(),
+        chunker: None,
         manifest,
         shards,
         stats: Stats { count },

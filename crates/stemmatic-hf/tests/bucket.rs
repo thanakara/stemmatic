@@ -60,7 +60,6 @@ fn add_commit(store: &Store, range: std::ops::Range<usize>, salt: f32, t: u64) -
     let opts = CommitOptions {
         message: format!("t{t}"),
         created_at: Some(t),
-        ..CommitOptions::default()
     };
     commit(store, &opts).unwrap()
 }

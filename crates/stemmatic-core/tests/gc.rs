@@ -29,7 +29,6 @@ fn commit_at(store: &Store, t: u64) -> ObjectId {
     let opts = CommitOptions {
         message: format!("c{t}"),
         created_at: Some(t),
-        ..CommitOptions::default()
     };
     commit(store, &opts).unwrap()
 }
@@ -210,7 +209,6 @@ fn random_histories_never_lose_reachable_objects() {
                         &CommitOptions {
                             message: "m".into(),
                             created_at: Some(t),
-                            ..CommitOptions::default()
                         },
                     );
                 }

@@ -14,7 +14,6 @@ fn commit_at(store: &Store, t: u64) -> ObjectId {
     let opts = CommitOptions {
         message: format!("c{t}"),
         created_at: Some(t),
-        ..CommitOptions::default()
     };
     commit(store, &opts).unwrap()
 }

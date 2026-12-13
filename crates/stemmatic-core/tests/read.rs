@@ -34,7 +34,6 @@ fn commit_now(store: &Store, t: u64) {
     let opts = CommitOptions {
         message: "m".into(),
         created_at: Some(t),
-        ..CommitOptions::default()
     };
     commit(store, &opts).unwrap();
 }

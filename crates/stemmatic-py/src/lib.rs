@@ -13,8 +13,7 @@ use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use stemmatic_core::{
-    AddOptions, Chunker, Commit, CommitOptions, Error, Head, Lineage, Model, ObjectId, Store,
-    Vectors,
+    AddOptions, Commit, CommitOptions, Error, Head, Lineage, Model, ObjectId, Store, Vectors,
 };
 
 #[global_allocator]
@@ -495,19 +494,9 @@ impl Repo {
     }
 
     /// Commit the staged changes; returns the commit id (hex).
-    #[pyo3(signature = (message, *, chunker_fp=None))]
-    fn commit(
-        &self,
-        py: Python<'_>,
-        message: String,
-        chunker_fp: Option<String>,
-    ) -> PyResult<String> {
+    fn commit(&self, py: Python<'_>, message: String) -> PyResult<String> {
         let opts = CommitOptions {
             message,
-            chunker: chunker_fp.map(|fingerprint| Chunker {
-                fingerprint,
-                config: Default::default(),
-            }),
             created_at: None,
         };
         let store = &self.store;
@@ -719,7 +708,7 @@ impl Repo {
 
     /// What to re-embed: compare chunks (ids + lineage, no vectors) with `revision`, or with
     /// nothing when `revision` is None and the branch has no commits yet.
-    #[pyo3(signature = (ids, *, texts=None, text_hashes=None, source_hashes=None, model=None, model_revision=None, chunker_fp=None, revision=None))]
+    #[pyo3(signature = (ids, *, texts=None, text_hashes=None, source_hashes=None, model=None, model_revision=None, revision=None))]
     #[allow(clippy::too_many_arguments)]
     fn plan<'py>(
         &self,
@@ -730,7 +719,6 @@ impl Repo {
         source_hashes: Option<Vec<Option<String>>>,
         model: Option<String>,
         model_revision: Option<String>,
-        chunker_fp: Option<String>,
         revision: Option<String>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let store = &self.store;
@@ -745,7 +733,6 @@ impl Repo {
         let lineage = lineage(ids.len(), texts, text_hashes, source_hashes)?;
         let opts = stemmatic_core::PlanOptions {
             model: to_model(model, model_revision),
-            chunker_fp,
         };
         let p = py
             .detach(|| stemmatic_core::plan(store, at, ids, lineage, &opts))
@@ -758,7 +745,6 @@ impl Repo {
         d.set_item("unchanged", p.unchanged)?;
         let reason = match p.all_stale {
             Some(stemmatic_core::StaleAll::Model { .. }) => Some("model".to_owned()),
-            Some(stemmatic_core::StaleAll::Chunker { .. }) => Some("chunker".to_owned()),
             Some(stemmatic_core::StaleAll::MissingHash(kind)) => Some(kind.name().to_owned()),
             Some(stemmatic_core::StaleAll::Unrecorded(kind)) => {
                 Some(format!("unrecorded_{}", kind.name()))

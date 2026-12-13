@@ -3,9 +3,9 @@ use std::sync::Arc;
 use arrow_array::{ArrayRef, RecordBatch, StringArray};
 use stemmatic_core::table::Table;
 use stemmatic_core::{
-    AddOptions, Chunker, CommitOptions, Error, HashKind, Head, Lineage, LocalRemote, Model,
-    NoProgress, ObjectId, PlanOptions, StagedCounts, StaleAll, Store, add_with_lineage, commit,
-    plan, push, rm, status,
+    AddOptions, CommitOptions, Error, HashKind, Head, Lineage, LocalRemote, Model, NoProgress,
+    ObjectId, PlanOptions, StagedCounts, StaleAll, Store, add_with_lineage, commit, plan, push, rm,
+    status,
 };
 
 fn tmp_store() -> (tempfile::TempDir, Store) {
@@ -46,14 +46,10 @@ fn stage(store: &Store, ids: &[String], lineage: Vec<Lineage>) {
     add_with_lineage(store, ids, values.into(), 2, lineage, &opts).unwrap();
 }
 
-fn commit_with(store: &Store, t: u64, chunker: Option<&str>) -> ObjectId {
+fn commit_at(store: &Store, t: u64) -> ObjectId {
     let opts = CommitOptions {
         message: format!("c{t}"),
         created_at: Some(t),
-        chunker: chunker.map(|fp| Chunker {
-            fingerprint: fp.into(),
-            config: Default::default(),
-        }),
     };
     commit(store, &opts).unwrap()
 }
@@ -68,7 +64,7 @@ fn plan_lists_exactly_the_changed_chunks() {
     let (_dir, store) = tmp_store();
     let (ids, lineage) = chunks(0..10);
     stage(&store, &ids, lineage);
-    let c1 = commit_with(&store, 1, Some("fp-1"));
+    let c1 = commit_at(&store, 1);
 
     // The source was edited: 3 chunks' text changed, 2 chunks are new, 1 disappeared.
     let (mut ids, mut lineage) = chunks(0..12);
@@ -79,7 +75,6 @@ fn plan_lists_exactly_the_changed_chunks() {
     lineage.remove(4);
     let opts = PlanOptions {
         model: Some(model("m1", None)), // same name; no revision given: still the same model
-        chunker_fp: Some("fp-1".into()),
     };
     let p = plan(&store, Some(c1), ids.clone(), lineage.clone(), &opts).unwrap();
     assert_eq!(p.commit, Some(c1));
@@ -101,23 +96,22 @@ fn plan_lists_exactly_the_changed_chunks() {
         redo.iter().map(|&i| lineage[i].clone()).collect(),
     );
     rm(&store, &p.deleted).unwrap();
-    let c2 = commit_with(&store, 2, Some("fp-1"));
+    let c2 = commit_at(&store, 2);
     let again = plan(&store, Some(c2), ids, lineage, &opts).unwrap();
     assert!(again.new.is_empty() && again.stale.is_empty() && again.deleted.is_empty());
     assert_eq!(again.unchanged, 11);
 }
 
 #[test]
-fn model_or_chunker_changes_make_everything_stale() {
+fn a_model_change_makes_everything_stale() {
     let (_dir, store) = tmp_store();
     let (ids, lineage) = chunks(0..4);
     stage(&store, &ids, lineage.clone());
-    let c1 = commit_with(&store, 1, Some("fp-1"));
+    let c1 = commit_at(&store, 1);
     let run = |opts: PlanOptions| plan(&store, Some(c1), ids.clone(), lineage.clone(), &opts);
 
     let p = run(PlanOptions {
         model: Some(model("m2", None)),
-        ..PlanOptions::default()
     })
     .unwrap();
     assert_eq!((p.stale.len(), p.unchanged), (4, 0));
@@ -125,23 +119,9 @@ fn model_or_chunker_changes_make_everything_stale() {
 
     let p = run(PlanOptions {
         model: Some(model("m1", Some("r2"))),
-        ..PlanOptions::default()
     })
     .unwrap();
     assert_eq!(p.stale.len(), 4, "a different revision of the same model");
-
-    let p = run(PlanOptions {
-        chunker_fp: Some("fp-2".into()),
-        ..PlanOptions::default()
-    })
-    .unwrap();
-    assert_eq!(
-        p.all_stale,
-        Some(StaleAll::Chunker {
-            was: "fp-1".into(),
-            now: "fp-2".into()
-        })
-    );
     assert_eq!(run(PlanOptions::default()).unwrap().unchanged, 4);
 }
 
@@ -151,7 +131,7 @@ fn hashes_known_on_one_side_only_are_stale() {
     let (ids, mut lineage) = chunks(0..3);
     lineage[2] = Lineage::default(); // committed with no lineage at all
     stage(&store, &ids, lineage.clone());
-    let c1 = commit_with(&store, 1, None);
+    let c1 = commit_at(&store, 1);
 
     let mut now = lineage.clone();
     now[0].source_hash = Some([8; 32]); // the source document changed
@@ -164,27 +144,8 @@ fn hashes_known_on_one_side_only_are_stale() {
     let mut hashed = lineage.clone();
     hashed[0].text_hash = Some(*blake3::hash(b"text-0").as_bytes());
     hashed[0].text = None;
-    let p = plan(
-        &store,
-        Some(c1),
-        ids.clone(),
-        hashed,
-        &PlanOptions::default(),
-    )
-    .unwrap();
+    let p = plan(&store, Some(c1), ids, hashed, &PlanOptions::default()).unwrap();
     assert_eq!(p.unchanged, 3);
-
-    // A chunker fingerprint the commit never recorded can't prove anything changed.
-    let opts = PlanOptions {
-        chunker_fp: Some("fp-new".into()),
-        ..PlanOptions::default()
-    };
-    assert_eq!(
-        plan(&store, Some(c1), ids, lineage, &opts)
-            .unwrap()
-            .unchanged,
-        3
-    );
 }
 
 /// An input that lacks a hash kind the commit records makes every kept chunk stale (the safe
@@ -194,7 +155,7 @@ fn a_missing_hash_kind_is_named() {
     let (_dir, store) = tmp_store();
     let (ids, lineage) = chunks(0..4); // text and source_hash
     stage(&store, &ids, lineage.clone());
-    let c1 = commit_with(&store, 1, None);
+    let c1 = commit_at(&store, 1);
     let run = |l: Vec<Lineage>| plan(&store, Some(c1), ids.clone(), l, &PlanOptions::default());
 
     let no_source: Vec<Lineage> = lineage
@@ -233,7 +194,7 @@ fn a_hash_kind_the_commit_lacks_is_named() {
     let (_dir, store) = tmp_store();
     let (ids, lineage) = chunks(0..4);
     stage(&store, &ids, Vec::new());
-    let c1 = commit_with(&store, 1, None);
+    let c1 = commit_at(&store, 1);
     let text_only: Vec<Lineage> = lineage
         .into_iter()
         .map(|l| Lineage {
@@ -316,7 +277,7 @@ fn status_counts_staged_changes_and_upstreams() {
         }
     );
     assert_eq!(s.space.unwrap().dims, 2);
-    let c1 = commit_with(&store, 1, None);
+    let c1 = commit_at(&store, 1);
     assert!(status(&store).unwrap().staged.is_empty());
 
     // Two existing, one new, two deleted (one of them unknown to HEAD: no change).
@@ -357,7 +318,7 @@ fn status_counts_staged_changes_and_upstreams() {
         .unwrap();
     let remote = LocalRemote::new(dir.path().join("origin"));
     push(&store, "origin", &remote, "main", false, &NoProgress).unwrap();
-    commit_with(&store, 2, None);
+    commit_at(&store, 2);
     let up = &status(&store).unwrap().upstreams;
     assert_eq!(
         (up.len(), up[0].commit, up[0].ahead, up[0].behind),
@@ -375,7 +336,7 @@ fn status_across_segments() {
     let ids: Vec<String> = (0..150_000).map(|i| format!("doc-{:06}", i * 2)).collect();
     let values: Vec<f32> = vec![1.0; ids.len() * 2];
     stemmatic_core::add(&store, &ids, values.into(), 2, &AddOptions::default()).unwrap();
-    let c = stemmatic_core::Commit::read(&store, commit_with(&store, 1, None)).unwrap();
+    let c = stemmatic_core::Commit::read(&store, commit_at(&store, 1)).unwrap();
     assert!(c.manifest.len() > 1);
 
     // Existing ids at both ends and at segment starts, plus odd (missing) ids between them.

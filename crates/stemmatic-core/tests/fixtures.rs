@@ -51,7 +51,6 @@ fn commit_at(store: &Store, t: u64, message: &str) {
     let opts = CommitOptions {
         message: message.into(),
         created_at: Some(t),
-        ..CommitOptions::default()
     };
     commit(store, &opts).unwrap();
 }

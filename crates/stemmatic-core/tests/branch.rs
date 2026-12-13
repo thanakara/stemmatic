@@ -1,9 +1,9 @@
 use arrow_buffer::ScalarBuffer;
 use stemmatic_core::{
-    AddOptions, Commit, CommitOptions, Error, HashKind, Head, Lineage, Model, ObjectId,
-    PromoteOptions, Relation, Store, add, add_with_lineage, branch_list, branches, checkout,
-    checkout_orphan, commit, create_branch, current_branch, delete_branch, log, merge_ff_only,
-    promote, resolve, rollback,
+    AddOptions, Chunker, Commit, CommitOptions, Error, HashKind, Head, Lineage, Model, ObjectId,
+    ObjectKind, PromoteOptions, Relation, Store, add, add_with_lineage, branch_list, branches,
+    checkout, checkout_orphan, commit, create_branch, current_branch, delete_branch, log,
+    merge_ff_only, promote, resolve, rollback,
 };
 
 fn tmp_store() -> (tempfile::TempDir, Store) {
@@ -29,7 +29,6 @@ fn commit_one(store: &Store, id: &str, n: u64) -> ObjectId {
     let opts = CommitOptions {
         message: format!("c{n}"),
         created_at: Some(n),
-        ..CommitOptions::default()
     };
     commit(store, &opts).unwrap()
 }
@@ -151,7 +150,6 @@ fn commit_model_b(store: &Store, ids: &[&str], t: u64) -> ObjectId {
     let opts = CommitOptions {
         message: format!("b{t}"),
         created_at: Some(t),
-        ..CommitOptions::default()
     };
     commit(store, &opts).unwrap()
 }
@@ -338,6 +336,36 @@ fn rollback_goes_back_along_the_first_parent_history_only() {
     checkout_orphan(&store, "fresh", false).unwrap();
     let err = rollback(&store, "main", &at(7)).unwrap_err();
     assert!(matches!(err, Error::NotInHistory { .. }), "{err:?}");
+}
+
+/// Commits from before 0.11 may record a chunker fingerprint: they still read, `commit` never
+/// writes one, and promote/rollback carry the target's value over unchanged.
+#[test]
+fn a_legacy_chunker_reads_and_carries_over() {
+    let (_dir, store) = tmp_store();
+    let mut legacy = Commit::read(&store, commit_one(&store, "a", 1)).unwrap();
+    let chunker = Chunker {
+        fingerprint: "fp-1".into(),
+        config: serde_json::json!({"size": 512}),
+    };
+    legacy.chunker = Some(chunker.clone());
+    let c1 = store
+        .put(ObjectKind::Json, legacy.to_canonical_json().as_bytes())
+        .unwrap();
+    store.write_ref("main", c1).unwrap();
+    assert_eq!(
+        Commit::read(&store, c1).unwrap().chunker,
+        Some(chunker.clone())
+    );
+
+    let c2 = commit_one(&store, "b", 2);
+    let c2c = Commit::read(&store, c2).unwrap();
+    assert_eq!((c2c.parents, c2c.chunker), (vec![c1], None));
+
+    let r = rollback(&store, "HEAD~1", &at(3)).unwrap();
+    assert_eq!(Commit::read(&store, r.new).unwrap().chunker, Some(chunker));
+    let p = promote(&store, &c2.to_hex(), &at(4)).unwrap();
+    assert_eq!(Commit::read(&store, p.new).unwrap().chunker, None);
 }
 
 /// A message given to promote or rollback is cleaned up like commit's; an empty one is refused
