@@ -82,6 +82,8 @@ pub enum Error {
     UnknownChunk { chunk_id: String, rev: String },
     #[error("nothing to commit (no staged changes)")]
     NothingToCommit,
+    #[error("empty commit message")]
+    EmptyMessage,
     #[error("HEAD is detached; check out a branch to commit")]
     DetachedHead,
     #[error("duplicate chunk id {0:?}")]

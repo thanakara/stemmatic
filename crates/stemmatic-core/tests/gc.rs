@@ -208,6 +208,7 @@ fn random_histories_never_lose_reachable_objects() {
                     let _ = commit(
                         &store,
                         &CommitOptions {
+                            message: "m".into(),
                             created_at: Some(t),
                             ..CommitOptions::default()
                         },

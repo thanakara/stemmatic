@@ -358,6 +358,7 @@ mod tests {
         };
         add(store, &ids, values.into(), 2, &opts).unwrap();
         let opts = CommitOptions {
+            message: "m".into(),
             created_at: Some(1),
             ..CommitOptions::default()
         };
@@ -436,7 +437,11 @@ mod tests {
             ..AddOptions::default()
         };
         add(&store, &ids, values.into(), 1, &opts).unwrap();
-        commit(&store, &CommitOptions::default()).unwrap();
+        let opts = CommitOptions {
+            message: "m".into(),
+            ..CommitOptions::default()
+        };
+        commit(&store, &opts).unwrap();
         let head = resolve(&store, "HEAD").unwrap();
         assert!(Commit::read(&store, head).unwrap().manifest.len() >= 2);
 

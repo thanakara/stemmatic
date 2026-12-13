@@ -211,7 +211,8 @@ fn to_py(e: Error) -> PyErr {
         | Error::UnknownBranch(_)
         | Error::CurrentBranch(_)
         | Error::BranchNotMerged(_)
-        | Error::IndexNotEmpty => InvalidInputError::new_err(msg),
+        | Error::IndexNotEmpty
+        | Error::EmptyMessage => InvalidInputError::new_err(msg),
         _ => StemmaticError::new_err(msg),
     }
 }

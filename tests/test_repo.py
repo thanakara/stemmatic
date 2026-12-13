@@ -233,7 +233,9 @@ def test_rollback(repo: stemmatic.Repo) -> None:
     back = repo.rollback("HEAD~1")
     assert (back.old, back.fast_forward, back.added, back.removed) == (promoted, False, 1, 0)
     assert repo.show().parents == [promoted]
-    assert repo.show().message == "rollback HEAD~1 (b -> a)"
+    assert repo.show().message == f"rollback {first[:12]}"
+    with pytest.raises(stemmatic.InvalidInputError, match="empty commit message"):
+        repo.rollback(first, message=" \n")
     assert repo.vectors()[0] == repo.vectors(first)[0]
 
 

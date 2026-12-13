@@ -181,7 +181,7 @@ enum Command {
     /// new commit. History is kept, so the branch pushes and pulls as a fast-forward.
     Promote {
         revision: String,
-        /// Commit message (default: `promote REVISION (<old model> -> <new model>)`).
+        /// Commit message (default: `promote <id>`, REVISION's short commit id).
         #[arg(short, long)]
         message: Option<String>,
     },
@@ -189,7 +189,7 @@ enum Command {
     /// one new commit. REVISION must be in the branch's first-parent history.
     Rollback {
         revision: String,
-        /// Commit message (default: `rollback REVISION (<old model> -> <new model>)`).
+        /// Commit message (default: `rollback <id>`, REVISION's short commit id).
         #[arg(short, long)]
         message: Option<String>,
     },
@@ -708,7 +708,7 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
             let id = commit(&store, &opts)?;
             let c = Commit::read(&store, id)?;
             let branch = stemmatic_core::current_branch(&store)?.unwrap_or_else(|| "HEAD".into());
-            println!("[{branch} {}] {}", id.short(), subject(&opts.message));
+            println!("[{branch} {}] {}", id.short(), subject(&c.message));
             println!(
                 " {} rows, {} segment(s), {} shard(s)",
                 c.stats.count,

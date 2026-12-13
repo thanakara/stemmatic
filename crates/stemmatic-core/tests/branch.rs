@@ -17,6 +17,13 @@ fn add_one(store: &Store, id: &str, opts: &AddOptions) {
     add(store, &[id], values, 2, opts).unwrap();
 }
 
+fn msg(message: &str) -> CommitOptions {
+    CommitOptions {
+        message: message.into(),
+        ..CommitOptions::default()
+    }
+}
+
 fn commit_one(store: &Store, id: &str, n: u64) -> ObjectId {
     add_one(store, id, &AddOptions::default());
     let opts = CommitOptions {
@@ -82,7 +89,7 @@ fn checkout_branch_detached_and_unborn() {
     assert_eq!(co.head, Head::Detached(c1));
     assert_eq!(current_branch(&store).unwrap(), None);
     add_one(&store, "c", &AddOptions::default());
-    let err = commit(&store, &CommitOptions::default()).unwrap_err();
+    let err = commit(&store, &msg("m")).unwrap_err();
     assert!(matches!(err, Error::DetachedHead), "{err:?}");
 
     // The index is staged for the detached HEAD: switching away needs --force.
@@ -103,7 +110,7 @@ fn checkout_b_keeps_index() {
     add_one(&store, "b", &AddOptions::default());
     let co = checkout(&store, "next", true, false).unwrap();
     assert!(!co.discarded_index);
-    let id = commit(&store, &CommitOptions::default()).unwrap();
+    let id = commit(&store, &msg("m")).unwrap();
     assert_eq!(store.read_ref("next").unwrap(), Some(id));
 }
 
@@ -178,7 +185,7 @@ fn promote_switches_main_to_another_models_vectors_and_keeps_history() {
     assert_eq!(pc.parents, vec![c2, b1]);
     assert_eq!((&pc.manifest, &pc.shards), (&bc.manifest, &bc.shards));
     assert_eq!((&pc.space, pc.stats.count), (&bc.space, 2));
-    assert_eq!(pc.message, "promote model/b (2-d vectors -> b)");
+    assert_eq!(pc.message, format!("promote {}", b1.short()));
     // First-parent history still shows main's own commits.
     let ids: Vec<ObjectId> = log(&store, p.new).map(|c| c.unwrap().0).collect();
     assert_eq!(ids, vec![p.new, c2, c1]);
@@ -201,7 +208,7 @@ fn promote_switches_main_to_another_models_vectors_and_keeps_history() {
         Commit::read(&store, c2).unwrap(),
     );
     assert_eq!(rc.parents, vec![p.new]);
-    assert_eq!(rc.message, "promote main~1 (b -> 2-d vectors)");
+    assert_eq!(rc.message, format!("promote {}", c2.short()));
     assert_eq!((&rc.manifest, &rc.shards), (&c2c.manifest, &c2c.shards));
     assert_eq!(rc.space, c2c.space);
     let d = stemmatic_core::diff(&store, c2, r.new, 0).unwrap();
@@ -224,7 +231,7 @@ fn add_defaults_to_the_branchs_space() {
         ..AddOptions::default()
     };
     add_one(&store, "a", &with_rev);
-    commit(&store, &CommitOptions::default()).unwrap();
+    commit(&store, &msg("m")).unwrap();
 
     let r = add(
         &store,
@@ -235,7 +242,7 @@ fn add_defaults_to_the_branchs_space() {
     )
     .unwrap();
     assert_eq!(r.model, with_rev.model);
-    let id = commit(&store, &CommitOptions::default()).unwrap();
+    let id = commit(&store, &msg("m")).unwrap();
     let space = Commit::read(&store, id).unwrap().space.space;
     assert_eq!((space.model, space.normalized), (with_rev.model, true));
 
@@ -284,7 +291,7 @@ fn commit_names_the_branchs_space_on_mismatch() {
     };
     add_one(&store, "b", &normalized);
     store.write_ref("fresh", c1).unwrap(); // the branch moved after the add
-    let err = commit(&store, &CommitOptions::default()).unwrap_err();
+    let err = commit(&store, &msg("m")).unwrap_err();
     assert_eq!(
         err.to_string(),
         "embedding space mismatch: branch fresh is not normalized"
@@ -319,7 +326,7 @@ fn rollback_goes_back_along_the_first_parent_history_only() {
     assert_eq!((r.old, r.added, r.removed), (Some(p), 2, 1));
     let rc = Commit::read(&store, r.new).unwrap();
     assert_eq!(rc.parents, vec![p]);
-    assert_eq!(rc.message, "rollback HEAD~1 (b -> 2-d vectors)");
+    assert_eq!(rc.message, format!("rollback {}", c2.short()));
     assert_eq!(rc.manifest, Commit::read(&store, c2).unwrap().manifest);
 
     // Already holding c2's vectors: a no-op. Further back is fine.
@@ -331,6 +338,33 @@ fn rollback_goes_back_along_the_first_parent_history_only() {
     checkout_orphan(&store, "fresh", false).unwrap();
     let err = rollback(&store, "main", &at(7)).unwrap_err();
     assert!(matches!(err, Error::NotInHistory { .. }), "{err:?}");
+}
+
+/// A message given to promote or rollback is cleaned up like commit's; an empty one is refused
+/// before the branch moves.
+#[test]
+fn promote_and_rollback_messages() {
+    let (_dir, store) = tmp_store();
+    commit_one(&store, "a", 1);
+    let c2 = commit_one(&store, "b", 2);
+    checkout_orphan(&store, "model/b", false).unwrap();
+    commit_model_b(&store, &["x"], 3);
+    checkout(&store, "main", false, false).unwrap();
+
+    let with = |message: &str| PromoteOptions {
+        message: Some(message.into()),
+        created_at: Some(4),
+    };
+    for err in [
+        promote(&store, "model/b", &with(" \r\n")).unwrap_err(),
+        rollback(&store, "HEAD~1", &with("")).unwrap_err(),
+    ] {
+        assert!(matches!(err, Error::EmptyMessage), "{err:?}");
+    }
+    assert_eq!(store.read_ref("main").unwrap(), Some(c2));
+
+    let p = promote(&store, "model/b", &with("\nuse b \r\n")).unwrap();
+    assert_eq!(Commit::read(&store, p.new).unwrap().message, "use b");
 }
 
 /// Promoting a candidate added without lineage names the hash kinds main loses.
@@ -351,7 +385,7 @@ fn promote_reports_lost_hash_kinds() {
         &AddOptions::default(),
     )
     .unwrap();
-    commit(&store, &CommitOptions::default()).unwrap();
+    commit(&store, &msg("m")).unwrap();
     checkout_orphan(&store, "model/b", false).unwrap();
     commit_model_b(&store, &["a"], 2);
     checkout(&store, "main", false, false).unwrap();
@@ -466,7 +500,7 @@ fn branch_per_model() {
     let co = checkout_orphan(&store, "model/fresh", false).unwrap();
     assert_eq!(co.commit, None);
     add_one(&store, "a", &other);
-    let id = commit(&store, &CommitOptions::default()).unwrap();
+    let id = commit(&store, &msg("m")).unwrap();
     assert!(
         stemmatic_core::Commit::read(&store, id)
             .unwrap()

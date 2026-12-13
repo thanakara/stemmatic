@@ -160,7 +160,7 @@ fn snapshot_replaces_everything() {
 fn refuses_empty_and_detached() {
     let (_dir, store) = tmp_store();
     assert!(matches!(
-        commit(&store, &at(0, "")),
+        commit(&store, &at(0, "m")),
         Err(Error::NothingToCommit)
     ));
     add(
@@ -171,9 +171,16 @@ fn refuses_empty_and_detached() {
         &AddOptions::default(),
     )
     .unwrap();
-    let id = commit(&store, &at(0, "")).unwrap();
+    // An empty message is refused before anything changes: the add stays staged.
+    for message in ["", "  ", "\r\n\n \t\r\n"] {
+        let err = commit(&store, &at(0, message)).unwrap_err();
+        assert!(matches!(err, Error::EmptyMessage), "{err:?}");
+        assert_eq!(err.to_string(), "empty commit message");
+    }
+    assert!(!Index::load(&store).unwrap().is_empty());
+    let id = commit(&store, &at(0, "m")).unwrap();
     assert!(matches!(
-        commit(&store, &at(0, "")),
+        commit(&store, &at(0, "m")),
         Err(Error::NothingToCommit)
     ));
 
@@ -187,9 +194,28 @@ fn refuses_empty_and_detached() {
     )
     .unwrap();
     assert!(matches!(
-        commit(&store, &at(0, "")),
+        commit(&store, &at(0, "m")),
         Err(Error::DetachedHead)
     ));
+}
+
+/// git's default cleanup: trailing whitespace (CRLF's `\r` too) and outer blank lines go;
+/// inner blank lines and leading indentation stay.
+#[test]
+fn cleans_up_the_message() {
+    let (_dir, store) = tmp_store();
+    add(
+        &store,
+        &ids(0..1),
+        vecs(1, 2, 0.0),
+        2,
+        &AddOptions::default(),
+    )
+    .unwrap();
+    let raw = "\r\n  \nsubject  \r\n\r\n  body\t\r\nmore \n\n";
+    commit(&store, &at(0, raw)).unwrap();
+    let (_, c) = head_commit(&store);
+    assert_eq!(c.message, "subject\n\n  body\nmore");
 }
 
 #[test]
@@ -203,7 +229,7 @@ fn branch_space_is_fixed_by_its_commits() {
         &AddOptions::default(),
     )
     .unwrap();
-    commit(&store, &at(0, "")).unwrap();
+    commit(&store, &at(0, "m")).unwrap();
     let wider = add(
         &store,
         &ids(2..3),

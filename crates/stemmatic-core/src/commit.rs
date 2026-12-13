@@ -115,8 +115,21 @@ pub fn branch_tip(store: &Store) -> Result<(String, Option<ObjectId>)> {
     }
 }
 
+/// git's default cleanup: trailing whitespace off every line (a CRLF's `\r` too), and no
+/// leading or trailing blank lines. A message with nothing left is refused.
+pub(crate) fn clean_message(message: &str) -> Result<String> {
+    let lines: Vec<&str> = message.lines().map(str::trim_end).collect();
+    let start = lines.iter().position(|l| !l.is_empty());
+    let end = lines.iter().rposition(|l| !l.is_empty());
+    match (start, end) {
+        (Some(start), Some(end)) => Ok(lines[start..=end].join("\n")),
+        _ => Err(Error::EmptyMessage),
+    }
+}
+
 /// Commit the staged index onto the current branch.
 pub fn commit(store: &Store, opts: &CommitOptions) -> Result<ObjectId> {
+    let message = clean_message(&opts.message)?;
     let _lock = store.lock()?;
     let index = debug_span!("load_index").in_scope(|| Index::load(store))?;
     if index.is_empty() {
@@ -159,7 +172,7 @@ pub fn commit(store: &Store, opts: &CommitOptions) -> Result<ObjectId> {
     let commit = Commit {
         format_version: FORMAT_VERSION,
         parents: parent_id.into_iter().collect(),
-        message: opts.message.clone(),
+        message,
         created_at: rfc3339(opts.created_at.unwrap_or_else(now_unix)),
         space: space.into(),
         chunker: opts.chunker.clone(),

@@ -8,7 +8,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use crate::FORMAT_VERSION;
-use crate::commit::{Commit, now_unix, rfc3339};
+use crate::commit::{Commit, clean_message, now_unix, rfc3339};
 use crate::error::{Error, IoContext, Result};
 use crate::history::History;
 use crate::id::ObjectId;
@@ -307,7 +307,7 @@ pub fn merge_ff_only(store: &Store, rev: &str) -> Result<Merge> {
 
 #[derive(Debug, Clone, Default)]
 pub struct PromoteOptions {
-    /// Defaults to `promote <rev> (<old model> -> <new model>)`.
+    /// Defaults to `promote <short id>` / `rollback <short id>` of the commit switched to.
     pub message: Option<String>,
     /// Unix seconds; defaults to now. Fixed in tests for reproducible ids.
     pub created_at: Option<u64>,
@@ -357,6 +357,7 @@ pub fn rollback(store: &Store, rev: &str, opts: &PromoteOptions) -> Result<Promo
 }
 
 fn switch_to(store: &Store, rev: &str, opts: &PromoteOptions, rollback: bool) -> Result<Promote> {
+    let message = opts.message.as_deref().map(clean_message).transpose()?;
     let _lock = store.lock()?;
     let Head::Branch(branch) = store.head()? else {
         return Err(Error::DetachedHead);
@@ -411,13 +412,9 @@ fn switch_to(store: &Store, rev: &str, opts: &PromoteOptions, rollback: bool) ->
     if !is_ancestor(store, theirs, ours)? {
         parents.push(theirs);
     }
-    let model = |c: &Commit| match &c.space.space.model {
-        Some(m) => m.name.clone(),
-        None => format!("{}-d vectors", c.space.space.dims),
-    };
-    let message = opts.message.clone().unwrap_or_else(|| {
+    let message = message.unwrap_or_else(|| {
         let verb = if rollback { "rollback" } else { "promote" };
-        format!("{verb} {rev} ({} -> {})", model(&a), model(&b))
+        format!("{verb} {}", theirs.short())
     });
     let commit = Commit {
         format_version: FORMAT_VERSION,

@@ -143,6 +143,7 @@ fn errors_are_reported_with_exit_codes() {
     let dir = workspace();
     let d = dir.path();
     assert!(fails(d, &["commit", "-m", "x"], 1).contains("nothing to commit"));
+    assert!(fails(d, &["commit", "-m", " \n"], 1).contains("empty commit message"));
     assert!(fails(d, &["log"], 1).contains("has no commits yet"));
     assert!(fails(d, &["add", "vectors.ids.txt"], 1).contains("expected .npy, .safetensors"));
     fs::write(d.join("vectors.ids.txt"), "c\na\n").unwrap();
@@ -370,8 +371,10 @@ fn branch_lists_each_space_once_and_notes_only_exceptions() {
     assert!(v.starts_with("m2, 4 x f32  fp "), "{v}");
     assert!(v.contains("\nm1, 4 x f32, normalized  fp "), "{v}");
     let main = v.lines().find(|l| l.starts_with("  * main")).unwrap();
+    let cand = v.lines().find(|l| l.starts_with("    cand")).unwrap();
+    let cand = cand.split_whitespace().nth(1).unwrap();
     assert!(
-        main.ends_with("  [origin: 2 ahead] promote cand (m1 -> m2)"),
+        main.ends_with(&format!("  [origin: 2 ahead] promote {cand}")),
         "{v}"
     );
     let norm = v.lines().find(|l| l.starts_with("    norm")).unwrap();
@@ -380,7 +383,11 @@ fn branch_lists_each_space_once_and_notes_only_exceptions() {
     // In sync: silent by default, said with -v.
     ok(d, &["push"]);
     assert!(ok(d, &["branch"]).contains("\n  * main\n"));
-    assert!(ok(d, &["branch", "-v"]).contains("[origin: up to date] promote cand"));
+    let v = ok(d, &["branch", "-v"]);
+    assert!(
+        v.contains(&format!("[origin: up to date] promote {cand}")),
+        "{v}"
+    );
     assert_eq!(ok(d, &["branch", "-r"]), "m2  4-d\n    origin/main\n");
     fails(d, &["branch", "-r", "x"], 2);
 
@@ -529,8 +536,14 @@ fn promote_notes_lost_lineage_and_rollback_goes_back() {
         ok(d, &["rollback", "HEAD~2"]).contains("main: already has HEAD~2's vectors"),
         "HEAD~2 is the commit just restored"
     );
-    let log = ok(d, &["log", "--oneline", "-n", "1"]);
-    assert!(log.contains("rollback HEAD~1 (m2 -> m1)"), "{log}");
+    // The default message names the commit restored (HEAD~2 now), not the revision as typed.
+    let log = ok(d, &["log", "--oneline", "-n", "3"]);
+    let lines: Vec<&str> = log.lines().collect();
+    let restored = lines[2].split_whitespace().next().unwrap();
+    assert!(
+        lines[0].contains(&format!(" rollback {restored} (")),
+        "{log}"
+    );
 }
 
 #[test]

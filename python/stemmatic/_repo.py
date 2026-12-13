@@ -390,7 +390,11 @@ class Repo:
         return self._inner.rm(list(ids))
 
     def commit(self, message: str, *, chunker_fp: str | None = None) -> str:
-        """Commit the staged changes; returns the commit id."""
+        """Commit the staged changes; returns the commit id.
+
+        The message is cleaned up as git does (trailing whitespace, outer blank lines); one with
+        nothing left raises InvalidInputError, as does an empty `message` to promote or rollback.
+        """
         commit_id = self._inner.commit(message, chunker_fp=chunker_fp)
         logger.info("committed %s", commit_id[:12])
         return commit_id

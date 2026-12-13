@@ -49,7 +49,10 @@ pub fn run(
     fresh_dir(&work)?;
     let store = Store::init(&work)?;
     let ids: Vec<String> = (0..rows_n).map(|i| format!("doc-{i:09}")).collect();
-    let none = CommitOptions::default();
+    let none = CommitOptions {
+        message: "bench".into(),
+        ..CommitOptions::default()
+    };
 
     println!("setup: {rows_n} x {dims} (main), 1% re-embed, {rows_n} x {other_dims} (model/b)");
     let a_opts = model("model-a");

@@ -20,6 +20,13 @@ fn bad_file<T: std::fmt::Debug>(r: stemmatic_core::Result<T>) -> String {
     }
 }
 
+fn message() -> CommitOptions {
+    CommitOptions {
+        message: "m".into(),
+        ..CommitOptions::default()
+    }
+}
+
 /// 3 rows x 4 dims: row r = [4r, 4r+1, 4r+2, 4r+3] / 2.
 fn rows() -> Vec<[f32; 4]> {
     (0..3)
@@ -266,7 +273,7 @@ fn lineage_flows_through_add_and_commit() {
         &opts,
     )
     .unwrap();
-    commit(&store, &CommitOptions::default()).unwrap();
+    commit(&store, &message()).unwrap();
     let c = stemmatic_core::Commit::read(&store, resolve(&store, "HEAD").unwrap()).unwrap();
     let recs = c.records(&store).unwrap();
     assert_eq!(recs[0].text_hash, Some(*blake3::hash(b"alpha").as_bytes()));
@@ -288,7 +295,7 @@ fn lineage_flows_through_add_and_commit() {
     )
     .unwrap();
     add(&store, &["b"], vec![2.0f32; 2].into(), 2, &opts).unwrap();
-    commit(&store, &CommitOptions::default()).unwrap();
+    commit(&store, &message()).unwrap();
     let c = stemmatic_core::Commit::read(&store, resolve(&store, "HEAD").unwrap()).unwrap();
     let recs = c.records(&store).unwrap();
     assert_eq!(
@@ -348,7 +355,7 @@ fn multi_batch_tables_stream_into_shards() {
         let store = Store::init(&dir.path().join(path.extension().unwrap())).unwrap();
         let report = stemmatic_core::add_file(&store, &path, None, &opts).unwrap();
         assert_eq!((report.rows, report.shards.len()), (35, 9));
-        commit(&store, &CommitOptions::default()).unwrap();
+        commit(&store, &message()).unwrap();
         let v = stemmatic_core::vectors(&store, resolve(&store, "HEAD").unwrap()).unwrap();
         let want: Vec<f32> = (0..35).flat_map(row).collect();
         assert_eq!(v.values, want, "{}", path.display());

@@ -123,7 +123,7 @@ def test_promote_another_model_then_push_pull_and_delete(
     info = a.show("main")
     assert info.parents == [old, large]
     assert (info.model, info.dims) == ("large", 32)
-    assert info.message == "promote model/large (small -> large)"
+    assert info.message == f"promote {large[:12]}"
     assert a.promote("model/large").up_to_date
 
     assert a.push(progress=False).old == old  # a fast-forward: no force needed

@@ -32,6 +32,7 @@ fn add_docs(store: &Store, ns: &[usize], salt: f32) {
 
 fn commit_now(store: &Store, t: u64) {
     let opts = CommitOptions {
+        message: "m".into(),
         created_at: Some(t),
         ..CommitOptions::default()
     };
