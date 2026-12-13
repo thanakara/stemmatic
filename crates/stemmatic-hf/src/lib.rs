@@ -1,5 +1,5 @@
 //! Hugging Face Storage Bucket remote for stemmatic, plus [`connect`], which turns a remote URL into
-//! a [`Remote`].
+//! a [`Remote`], and [`HubModels`], which pins model names to Hub commits.
 //!
 //! `hf://buckets/<owner>/<bucket>[/<prefix>]` maps to the bucket API of `hf-hub` (Xet-backed,
 //! chunk-deduplicated); anything else is a local directory. The token comes from `HF_TOKEN`
@@ -17,7 +17,9 @@ use hf_hub::progress::{DownloadEvent, ProgressEvent, ProgressHandler, UploadEven
 use hf_hub::repository::AddSource;
 use hf_hub::{HFBucket, HFClient, HFError};
 use stemmatic_core::remote::{object_key, parse_object_key};
-use stemmatic_core::{Error, LocalRemote, ObjectId, ObjectRef, Progress, Remote, Result, Store};
+use stemmatic_core::{
+    Error, LocalRemote, ModelResolver, ObjectId, ObjectRef, Progress, Remote, Result, Store,
+};
 
 /// Open the remote at `url`: an `hf://buckets/...` URL or a local directory.
 pub fn connect(url: &str) -> Result<Box<dyn Remote>> {
@@ -79,18 +81,10 @@ pub struct HfRemote {
 
 impl HfRemote {
     pub fn open(url: HfUrl) -> Result<Self> {
-        let rt = tokio::runtime::Runtime::new().map_err(|e| Error::Remote {
+        let (rt, client) = hub_client().map_err(|message| Error::Remote {
             remote: url.to_string(),
-            message: format!("starting the async runtime: {e}"),
+            message,
         })?;
-        let client = {
-            let _guard = rt.enter();
-            let mut builder = HFClient::builder();
-            if let Some(token) = fallback_token(|k| std::env::var(k).ok(), std::env::home_dir()) {
-                builder = builder.token(token);
-            }
-            builder.build().map_err(|e| remote_err(&url, e))?
-        };
         let bucket = client.bucket(url.owner.clone(), url.bucket.clone());
         Ok(Self { url, bucket, rt })
     }
@@ -190,6 +184,65 @@ impl HfRemote {
                 .map_err(|e| self.err(e))?;
         }
         Ok(n)
+    }
+}
+
+/// An async runtime and a Hub client carrying the token (see the crate docs).
+fn hub_client() -> std::result::Result<(tokio::runtime::Runtime, HFClient), String> {
+    let rt =
+        tokio::runtime::Runtime::new().map_err(|e| format!("starting the async runtime: {e}"))?;
+    let client = {
+        let _guard = rt.enter();
+        let mut builder = HFClient::builder();
+        if let Some(token) = fallback_token(|k| std::env::var(k).ok(), std::env::home_dir()) {
+            builder = builder.token(token);
+        }
+        builder.build().map_err(|e| e.to_string())?
+    };
+    Ok((rt, client))
+}
+
+/// Resolves model names on the Hugging Face Hub, with the same token as the bucket remote.
+pub struct HubModels;
+
+impl ModelResolver for HubModels {
+    fn resolve(&self, name: &str, revision: Option<&str>) -> Result<String> {
+        let fail = |message: String| Error::Model {
+            model: name.to_owned(),
+            message,
+        };
+        let (rt, client) = hub_client().map_err(fail)?;
+        let (owner, repo) = name.split_once('/').unwrap_or(("", name));
+        let repo = client.model(owner, repo);
+        rt.block_on(async {
+            // A 404 for a revision can't tell a missing model from a missing revision: ask for
+            // the model first.
+            let info = repo.info().send().await.map_err(|e| model_err(name, e))?;
+            let info = match revision {
+                Some(rev) => {
+                    let at = repo.info().revision(rev).send().await;
+                    at.map_err(|e| model_err(name, e))?
+                }
+                None => info,
+            };
+            info.sha
+                .ok_or_else(|| fail("the Hub sent no commit sha".into()))
+        })
+    }
+}
+
+fn model_err(name: &str, e: HFError) -> Error {
+    let message = match e {
+        HFError::RepoNotFound { .. } => "not found on the Hub".to_owned(),
+        HFError::RevisionNotFound { revision, .. } => format!("revision {revision:?} not found"),
+        // Without a token the Hub answers 401 for a model that doesn't exist, too.
+        HFError::AuthRequired { .. } => "not found on the Hub, or no access".to_owned(),
+        HFError::Forbidden { .. } => "no access".to_owned(),
+        e => e.to_string(),
+    };
+    Error::Model {
+        model: name.to_owned(),
+        message,
     }
 }
 

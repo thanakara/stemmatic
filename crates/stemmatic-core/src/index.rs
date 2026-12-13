@@ -31,6 +31,32 @@ pub struct Model {
     pub revision: Option<String>,
 }
 
+impl Model {
+    /// `NAME` or `NAME@REVISION` (split at the last `@`; an empty side keeps the whole as name).
+    pub fn parse(spec: &str) -> Self {
+        match spec.rsplit_once('@') {
+            Some((name, revision)) if !name.is_empty() && !revision.is_empty() => Self {
+                name: name.into(),
+                revision: Some(revision.into()),
+            },
+            _ => Self {
+                name: spec.into(),
+                revision: None,
+            },
+        }
+    }
+}
+
+/// `NAME@REVISION`, or `NAME` without one.
+impl std::fmt::Display for Model {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.revision {
+            Some(r) => write!(f, "{}@{r}", self.name),
+            None => f.write_str(&self.name),
+        }
+    }
+}
+
 /// An embedding space: one per commit, fixed per branch (Decisions, 2026-11-28).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Space {
@@ -329,13 +355,7 @@ impl Index {
 pub(crate) fn space_mismatch(holder: &str, have: &Space, other: &Space) -> Error {
     let mut parts = Vec::new();
     if have.model != other.model {
-        parts.push(match &have.model {
-            None => "without a model".into(),
-            Some(m) => match &m.revision {
-                None => format!("model {}", m.name),
-                Some(r) => format!("model {}@{r}", m.name),
-            },
-        });
+        parts.push(describe_model(have.model.as_ref()));
     }
     if have.dims != other.dims {
         parts.push(format!("{}-d", have.dims));
@@ -354,4 +374,9 @@ pub(crate) fn space_mismatch(holder: &str, have: &Space, other: &Space) -> Error
         );
     }
     Error::SpaceMismatch(format!("{holder} {}", parts.join(", ")))
+}
+
+/// `model NAME@REV`, or `without a model`.
+pub(crate) fn describe_model(model: Option<&Model>) -> String {
+    model.map_or_else(|| "without a model".into(), |m| format!("model {m}"))
 }

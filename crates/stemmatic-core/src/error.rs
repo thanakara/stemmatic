@@ -32,6 +32,11 @@ pub enum Error {
     #[error("remote {remote:?}: {message}")]
     Remote { remote: String, message: String },
 
+    /// A model that can't be configured: not on the Hub, a revision that doesn't resolve, no
+    /// access, or a local model without a revision.
+    #[error("model {model:?}: {message}")]
+    Model { model: String, message: String },
+
     #[error(
         "rejected: {remote}/{branch} is not an ancestor of the local branch (fetch first, or --force)"
     )]

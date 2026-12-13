@@ -5,6 +5,7 @@
 mod add;
 mod branch;
 pub mod commit;
+mod config;
 mod diff;
 mod error;
 mod gc;
@@ -36,6 +37,7 @@ pub use branch::{
     promote, rollback,
 };
 pub use commit::{Chunker, Commit, CommitOptions, commit};
+pub use config::{ModelResolver, model, set_model};
 pub use diff::{DiffReport, Drift, Moved, diff};
 pub use error::{Error, Result};
 pub use gc::{GcReport, TMP_GRACE, gc};

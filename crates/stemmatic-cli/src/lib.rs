@@ -196,6 +196,11 @@ enum Command {
         #[arg(short = 'n', long)]
         dry_run: bool,
     },
+    /// Settings of the current branch.
+    Config {
+        #[command(subcommand)]
+        setting: ConfigSetting,
+    },
     /// Manage remotes (with no subcommand: list them as `name<TAB>url`).
     Remote {
         #[command(subcommand)]
@@ -229,6 +234,19 @@ enum Command {
         remote: String,
         /// Remote branch to pull (default: the current branch's name).
         branch: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConfigSetting {
+    /// Print the branch's model, or set it as NAME[@REVISION]: a Hugging Face Hub model is
+    /// pinned to the full commit sha of REVISION (default: its default branch). The token
+    /// for gated or private models comes from HF_TOKEN or `hf auth login`.
+    Model {
+        model: Option<String>,
+        /// A model not on the Hub: kept as given; REVISION is required.
+        #[arg(long, requires = "model")]
+        local: bool,
     },
 }
 
@@ -298,19 +316,6 @@ fn open() -> stemmatic_core::Result<Store> {
         path: ".".into(),
         source,
     })?)
-}
-
-fn parse_model(spec: &str) -> Model {
-    match spec.rsplit_once('@') {
-        Some((name, revision)) if !name.is_empty() && !revision.is_empty() => Model {
-            name: name.into(),
-            revision: Some(revision.into()),
-        },
-        _ => Model {
-            name: spec.into(),
-            revision: None,
-        },
-    }
 }
 
 /// A transfer progress bar on stderr; indicatif draws nothing when stderr isn't a terminal.
@@ -621,6 +626,23 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
                 print_diff(&store, &a, &b, &r)?;
             }
         }
+        Command::Config {
+            setting: ConfigSetting::Model { model, local },
+        } => {
+            let store = open()?;
+            let model = match model {
+                Some(spec) => Some(stemmatic_core::set_model(
+                    &store,
+                    Model::parse(&spec),
+                    local,
+                    &stemmatic_hf::HubModels,
+                )?),
+                None => stemmatic_core::model(&store)?,
+            };
+            if let Some(m) = model {
+                println!("{m}");
+            }
+        }
         Command::Remote { action } => {
             let store = open()?;
             match action {
@@ -654,7 +676,7 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
             let store = open()?;
             let given = model.is_some();
             let mut opts = AddOptions {
-                model: model.as_deref().map(parse_model),
+                model: model.as_deref().map(Model::parse),
                 normalized: normalized.then_some(true),
                 snapshot,
                 store_text,
@@ -675,7 +697,7 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
                 gb / secs.max(1e-9)
             );
             if !given && let Some(m) = &report.model {
-                println!("model: {}", describe_model(m));
+                println!("model: {m}");
             }
         }
         Command::Rm { mut ids, from } => {
@@ -767,7 +789,7 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
             };
             let table = stemmatic_core::table::Table::read_chunks(&chunks)?;
             let opts = stemmatic_core::PlanOptions {
-                model: model.as_deref().map(parse_model),
+                model: model.as_deref().map(Model::parse),
             };
             let p = stemmatic_core::plan(&store, commit, table.ids, table.lineage, &opts)?;
             let against = commit.map_or_else(
@@ -782,11 +804,9 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
                 p.unchanged
             );
             match &p.all_stale {
-                Some(stemmatic_core::StaleAll::Model { was, now }) => println!(
-                    "every chunk is stale: model {} -> {}",
-                    describe_model(was),
-                    describe_model(now)
-                ),
+                Some(stemmatic_core::StaleAll::Model { was, now }) => {
+                    println!("every chunk is stale: model {was} -> {now}");
+                }
                 Some(stemmatic_core::StaleAll::MissingHash(kind)) => println!(
                     "all kept chunks are stale: the input has no {}, but {rev} records one",
                     kind.name()
@@ -928,18 +948,11 @@ fn show_commit(id: &stemmatic_core::ObjectId, c: &Commit) {
     }
 }
 
-/// `name` or `name@revision`.
-fn describe_model(m: &Model) -> String {
-    m.revision
-        .as_ref()
-        .map_or_else(|| m.name.clone(), |r| format!("{}@{r}", m.name))
-}
-
 /// `model@rev`, or `(unspecified)`.
 fn model_label(s: &stemmatic_core::Space) -> String {
     s.model
         .as_ref()
-        .map_or_else(|| "(unspecified)".to_owned(), describe_model)
+        .map_or_else(|| "(unspecified)".to_owned(), ToString::to_string)
 }
 
 /// `model@rev, dims x dtype[, normalized]`.

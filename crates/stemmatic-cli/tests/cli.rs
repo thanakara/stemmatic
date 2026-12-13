@@ -210,6 +210,39 @@ fn remote_add_list_remove() {
     assert_eq!(ok(d, &["remote"]), "origin\thf://buckets/me/b\n");
 }
 
+/// Local models only: a Hub name would need the network.
+#[test]
+fn config_model() {
+    let dir = workspace();
+    let d = dir.path();
+    assert_eq!(ok(d, &["config", "model"]), "");
+    assert_eq!(
+        fails(d, &["config", "model", "my/model", "--local"], 1),
+        "error: model \"my/model\": a local model needs a revision\n"
+    );
+    assert!(fails(d, &["config", "model", "--local"], 2).contains("required"));
+    assert_eq!(
+        ok(d, &["config", "model", "my/model@v3", "--local"]),
+        "my/model@v3\n"
+    );
+    assert_eq!(ok(d, &["config", "model"]), "my/model@v3\n");
+    let toml = fs::read_to_string(d.join(".stem/config.toml")).unwrap();
+    assert!(
+        toml.ends_with("[branch.main]\nmodel = \"my/model@v3\"\n"),
+        "{toml}"
+    );
+
+    // `checkout -b` copies it; a branch whose commits use another model refuses a change.
+    ok(d, &["checkout", "-b", "side"]);
+    assert_eq!(ok(d, &["config", "model"]), "my/model@v3\n");
+    ok(d, &["add", "vectors.npy", "--model", "m@r1"]);
+    ok(d, &["commit", "-m", "first"]);
+    assert_eq!(
+        fails(d, &["config", "model", "my/model@v3", "--local"], 1),
+        "error: embedding space mismatch: branch side is model m@r1\n"
+    );
+}
+
 #[test]
 fn push_pull_fetch_through_a_directory_remote() {
     let (a, b) = (workspace(), workspace());

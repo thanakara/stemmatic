@@ -233,6 +233,7 @@ pub fn pull(
         }
         _ => {
             store.write_ref(&local, theirs)?;
+            crate::config::follow_tip(store, &local, theirs)?;
             theirs
         }
     };

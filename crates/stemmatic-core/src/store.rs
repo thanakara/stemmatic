@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::FORMAT_VERSION;
 use crate::error::{Error, IoContext, Result};
 use crate::id::ObjectId;
+use crate::index::Model;
 use crate::object::ObjectKind;
 
 /// Name of the store directory inside a working directory.
@@ -23,11 +24,20 @@ struct Config {
     /// Named remotes; omitted from the file when empty, so v1 stores stay byte-identical.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     remotes: BTreeMap<String, RemoteConfig>,
+    /// Per-branch settings (`[branch."<name>"]`), local like remotes: never pushed.
+    #[serde(default, rename = "branch", skip_serializing_if = "BTreeMap::is_empty")]
+    branches: BTreeMap<String, BranchConfig>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 struct RemoteConfig {
     url: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct BranchConfig {
+    /// `NAME@REVISION` (or a bare name, copied as is from a tip that recorded no revision).
+    model: String,
 }
 
 #[derive(Debug, Clone)]
@@ -52,6 +62,7 @@ impl Store {
         store.write_config(&Config {
             format_version: FORMAT_VERSION,
             remotes: BTreeMap::new(),
+            branches: BTreeMap::new(),
         })?;
         store.write_atomic(
             &store.root.join("HEAD"),
@@ -136,6 +147,28 @@ impl Store {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).at(&dir),
             _ => Ok(()),
         }
+    }
+
+    /// The model configured for `branch`, if any.
+    pub(crate) fn branch_model(&self, branch: &str) -> Result<Option<Model>> {
+        let config = self.read_config()?;
+        Ok(config.branches.get(branch).map(|b| Model::parse(&b.model)))
+    }
+
+    /// Set (or with `None`, remove) `branch`'s model. Writes nothing when it is unchanged.
+    pub(crate) fn set_branch_model(&self, branch: &str, model: Option<&Model>) -> Result<()> {
+        let mut config = self.read_config()?;
+        let new = model.map(ToString::to_string);
+        if config.branches.get(branch).map(|b| &b.model) == new.as_ref() {
+            return Ok(());
+        }
+        match new {
+            Some(model) => config
+                .branches
+                .insert(branch.to_owned(), BranchConfig { model }),
+            None => config.branches.remove(branch),
+        };
+        self.write_config(&config)
     }
 
     /// Open the nearest store at or above `start`, like git does.

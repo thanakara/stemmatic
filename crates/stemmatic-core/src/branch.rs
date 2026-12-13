@@ -9,6 +9,7 @@ use std::path::Path;
 
 use crate::FORMAT_VERSION;
 use crate::commit::{Commit, clean_message, now_unix, rfc3339};
+use crate::config::follow_tip;
 use crate::error::{Error, IoContext, Result};
 use crate::history::History;
 use crate::id::ObjectId;
@@ -148,6 +149,7 @@ pub fn create_branch(store: &Store, name: &str, start: &str) -> Result<ObjectId>
     }
     let id = resolve(store, start)?;
     store.write_ref(name, id)?;
+    follow_tip(store, name, id)?;
     Ok(id)
 }
 
@@ -182,6 +184,7 @@ pub fn delete_branch(store: &Store, name: &str, force: bool) -> Result<ObjectId>
         }
     }
     remove_ref_file(&store.root().join("refs/heads"), name)?;
+    store.set_branch_model(name, None)?;
     Ok(id)
 }
 
@@ -228,8 +231,19 @@ pub fn checkout(store: &Store, target: &str, create: bool, force: bool) -> Resul
     if discard && !force {
         return Err(Error::IndexNotEmpty);
     }
-    if create && let Some(id) = commit {
-        store.write_ref(target, id)?;
+    if create {
+        match commit {
+            Some(id) => {
+                store.write_ref(target, id)?;
+                follow_tip(store, target, id)?;
+            }
+            // Unborn: nothing to start from but the current branch's configured model.
+            None => {
+                if let Head::Branch(current) = store.head()? {
+                    store.set_branch_model(target, store.branch_model(&current)?.as_ref())?;
+                }
+            }
+        }
     }
     if discard {
         Index::default().save(store)?;
@@ -257,6 +271,8 @@ pub fn checkout_orphan(store: &Store, name: &str, force: bool) -> Result<Checkou
     if discard {
         Index::default().save(store)?;
     }
+    // A section left by an earlier unborn branch of this name doesn't carry over.
+    store.set_branch_model(name, None)?;
     let head = Head::Branch(name.to_owned());
     store.set_head(&head)?;
     Ok(Checkout {
@@ -299,6 +315,7 @@ pub fn merge_ff_only(store: &Store, rev: &str) -> Result<Merge> {
         }
         _ => {
             store.write_ref(&branch, theirs)?;
+            follow_tip(store, &branch, theirs)?;
             theirs
         }
     };
@@ -382,6 +399,7 @@ fn switch_to(store: &Store, rev: &str, opts: &PromoteOptions, rollback: bool) ->
             let (added, removed, lost_hashes) = compare(store, a.as_ref(), &b)?;
             if fast_forward {
                 store.write_ref(&branch, theirs)?;
+                follow_tip(store, &branch, theirs)?;
             }
             return Ok(Promote {
                 branch,
@@ -429,6 +447,7 @@ fn switch_to(store: &Store, rev: &str, opts: &PromoteOptions, rollback: bool) ->
     };
     let new = store.put(ObjectKind::Json, commit.to_canonical_json().as_bytes())?;
     store.write_ref(&branch, new)?;
+    store.set_branch_model(&branch, commit.space.space.model.as_ref())?;
     tracing::info!(%new, %theirs, "promoted");
     Ok(Promote {
         branch,

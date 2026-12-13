@@ -35,6 +35,20 @@ def test_round_trip_sorted_by_id(repo: stemmatic.Repo) -> None:
     assert repo.resolve("HEAD") == commit_id
 
 
+def test_model_is_configured_per_branch(repo: stemmatic.Repo) -> None:
+    # Local models only: a Hub name would need the network.
+    assert repo.model() is None
+    with pytest.raises(stemmatic.InvalidInputError, match="a local model needs a revision"):
+        repo.set_model("my/model", local=True)
+    m = repo.set_model("my/model@v3", local=True)
+    assert m == stemmatic.Model("my/model", "v3")
+    assert str(m) == "my/model@v3"
+    assert repo.model() == m
+
+    repo.checkout("model/b", orphan=True)
+    assert repo.model() is None
+
+
 def test_other_dtypes_and_strided_views_are_converted(repo: stemmatic.Repo) -> None:
     x64 = embeddings(10, 32).astype(np.float64)
     view = x64[:, ::2]  # float64, non-contiguous, 16 dims

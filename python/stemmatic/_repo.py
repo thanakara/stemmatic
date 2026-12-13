@@ -29,6 +29,16 @@ def _hexes(hashes: Sequence[bytes | str | None] | None) -> list[str | None] | No
 
 
 @dataclass(frozen=True)
+class Model:
+    name: str
+    revision: str | None
+    """The full commit sha for a Hub model; as given for a local one."""
+
+    def __str__(self) -> str:
+        return self.name if self.revision is None else f"{self.name}@{self.revision}"
+
+
+@dataclass(frozen=True)
 class CommitInfo:
     id: str
     parents: list[str]
@@ -411,6 +421,24 @@ class Repo:
     def remote_remove(self, name: str) -> None:
         """Remove a remote and its tracking refs."""
         self._inner.remote_remove(name)
+
+    def model(self) -> Model | None:
+        """The current branch's configured model."""
+        m = self._inner.model()
+        return None if m is None else Model(*m)
+
+    def set_model(self, model: str, *, local: bool = False) -> Model:
+        """Configure the current branch's model, `NAME[@REVISION]`, and return it as written.
+
+        A Hugging Face Hub model is pinned to the full commit sha of REVISION (default: its
+        default branch); the token for gated or private models comes from HF_TOKEN or
+        `hf auth login`. With `local`, the model is kept as given and needs a revision. A
+        branch whose commits use another model raises InvalidInputError: switch models with
+        `promote`. Load the model at `revision` when you embed.
+        """
+        m = Model(*self._inner.set_model(model, local=local))
+        logger.info("model %s", m)
+        return m
 
     def push(
         self,

@@ -211,7 +211,8 @@ fn to_py(e: Error) -> PyErr {
         | Error::CurrentBranch(_)
         | Error::BranchNotMerged(_)
         | Error::IndexNotEmpty
-        | Error::EmptyMessage => InvalidInputError::new_err(msg),
+        | Error::EmptyMessage
+        | Error::Model { .. } => InvalidInputError::new_err(msg),
         _ => StemmaticError::new_err(msg),
     }
 }
@@ -516,6 +517,28 @@ impl Repo {
 
     fn remote_remove(&self, name: &str) -> PyResult<()> {
         self.store.remove_remote(name).map_err(to_py)
+    }
+
+    /// The current branch's configured model as `(name, revision)`, or None.
+    fn model(&self) -> PyResult<Option<(String, Option<String>)>> {
+        let m = stemmatic_core::model(&self.store).map_err(to_py)?;
+        Ok(m.map(|m| (m.name, m.revision)))
+    }
+
+    /// Configure the current branch's model (`NAME[@REV]`); returns `(name, revision)`.
+    #[pyo3(signature = (model, *, local=false))]
+    fn set_model(
+        &self,
+        py: Python<'_>,
+        model: &str,
+        local: bool,
+    ) -> PyResult<(String, Option<String>)> {
+        let store = &self.store;
+        let m = Model::parse(model);
+        let m = py
+            .detach(|| stemmatic_core::set_model(store, m, local, &stemmatic_hf::HubModels))
+            .map_err(to_py)?;
+        Ok((m.name, m.revision))
     }
 
     /// Push `branch` (default: the current one) to `remote`; returns a report dict.
