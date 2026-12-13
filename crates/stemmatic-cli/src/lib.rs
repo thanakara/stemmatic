@@ -1125,18 +1125,39 @@ fn print_diff(
     match &r.drift {
         Some(d) if d.count > 0 => {
             println!(
-                "drift (1 - cos) of the {} re-embedded: mean {:.4}  p50 {:.4}  p95 {:.4}  max {:.4}",
-                d.count, d.mean, d.p50, d.p95, d.max
+                "drift (1 - cos) of the {} re-embedded: mean {}  p50 {}  p95 {}  max {}",
+                d.count,
+                sig3(d.mean),
+                sig3(d.p50.into()),
+                sig3(d.p95.into()),
+                sig3(d.max.into())
             );
             println!("most moved:");
             for m in &d.most_moved {
-                println!("  {:.4}  {}", m.distance, m.chunk_id);
+                println!("  {:>8}  {}", sig3(m.distance.into()), m.chunk_id);
             }
         }
         Some(_) => println!("drift:  none (no chunk was re-embedded)"),
         None => {} // across spaces: the space line says why
     }
     Ok(())
+}
+
+/// 3 significant digits, so float noise doesn't read as zero: `0.400`, `0.0123`, `6.60e-7`
+/// (scientific below 1e-3); exact zero is `0`.
+fn sig3(x: f64) -> String {
+    if x == 0.0 {
+        return "0".into();
+    }
+    let sci = format!("{x:.2e}");
+    let exp: i32 = sci
+        .split_once('e')
+        .map_or(0, |(_, e)| e.parse().unwrap_or(0));
+    if exp < -3 {
+        sci
+    } else {
+        format!("{x:.*}", (2 - exp).max(0) as usize)
+    }
 }
 
 fn show_record(
@@ -1147,7 +1168,7 @@ fn show_record(
 ) -> stemmatic_core::Result<()> {
     let v = stemmatic_core::record_vector(store, r)?;
     let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
-    let head: Vec<String> = v.iter().take(4).map(|x| format!("{x:.4}")).collect();
+    let head: Vec<String> = v.iter().take(4).map(|&x| sig3(x.into())).collect();
     let more = if v.len() > 4 { ", …" } else { "" };
     let hex = |h: &[u8; 32]| stemmatic_core::ObjectId::from_bytes(*h).to_hex();
     println!("chunk {} in {} ({rev})", r.chunk_id, commit.short());

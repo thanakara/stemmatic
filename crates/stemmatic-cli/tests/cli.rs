@@ -445,10 +445,7 @@ fn show_commit_and_chunk_lineage() {
     // ids c, a, b hold rows 0..3 of arange(12) * 0.5.
     let b = ok(d, &["show", "b"]);
     assert!(b.contains("chunk b in ") && b.contains("row 2"), "{b}");
-    assert!(
-        b.contains("[4.0000, 4.5000, 5.0000, 5.5000] (4 dims"),
-        "{b}"
-    );
+    assert!(b.contains("[4.00, 4.50, 5.00, 5.50] (4 dims"), "{b}");
     // A .npy carries no lineage: no hash lines at all, rather than "-" placeholders.
     assert!(!b.contains("hash"), "{b}");
 

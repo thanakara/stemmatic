@@ -1,6 +1,7 @@
 """The `stem` console script shipped in the Python package."""
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -47,12 +48,21 @@ def test_diff_report_and_json(tmp_path: Path) -> None:
     out = stem(tmp_path, "diff", "HEAD~1")
     assert out.returncode == 0, out.stderr
     assert "chunks: 0 added, 0 removed, 1 re-embedded, 3 unchanged" in out.stdout
-    assert "0.4000  a" in out.stdout  # 1 - cos = 1 - 0.6
+    assert "   0.400  a" in out.stdout  # 1 - cos = 1 - 0.6, 3 significant digits
 
     report = json.loads(stem(tmp_path, "diff", "HEAD~1", "--json").stdout)
     assert report["reembedded"] == 1
     assert report["drift"]["most_moved"] == [{"chunk_id": "a", "distance": pytest.approx(0.4)}]
     assert "eval" not in report
+
+    # Float noise (b turned by 1e-3 rad: 1 - cos ~ 5e-7) shows as such, not as 0.0000.
+    np.save(tmp_path / "noise.npy", np.array([[0, 1e-3, 1 - 5e-7, 0]], dtype=np.float32))
+    (tmp_path / "noise.ids.txt").write_text("c\n")
+    assert stem(tmp_path, "add", "noise.npy", "--model", "m", "--normalized").returncode == 0
+    assert stem(tmp_path, "commit", "-m", "three").returncode == 0
+    out = stem(tmp_path, "diff", "HEAD~1").stdout
+    assert re.search(r"max \d\.\d\de-7\n", out), out
+    assert re.search(r"\n +\d\.\d\de-7  c\n", out), out
 
     assert stem(tmp_path, "diff", "HEAD~1", "--eval", "faq").returncode == 2, "eval is gone"
     assert stem(tmp_path, "eval", "list").returncode == 2
