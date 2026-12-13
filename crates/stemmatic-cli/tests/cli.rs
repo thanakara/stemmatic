@@ -360,10 +360,12 @@ fn branch_lists_each_space_once_and_notes_only_exceptions() {
     ok(d, &["checkout", "main"]);
     ok(d, &["promote", "cand"]);
 
-    // main shares m2 with cand; the two m1 spaces name only the field that differs.
+    // main shares m2 with cand, and comes first in its group as the current branch; the two
+    // m1 spaces name only the field that differs.
+    assert_eq!(ok(d, &["branch", "--show-current"]), "main\n");
     assert_eq!(
         ok(d, &["branch"]),
-        "m2  4-d\n    cand  promoted to main\n  * main  origin: 2 ahead\n\n\
+        "m2  4-d\n  * main  origin: 2 ahead\n    cand  promoted to main\n\n\
          m1  4-d, not normalized\n    keep  in main\n\n\
          m1  4-d, normalized\n    norm\n"
     );
@@ -398,6 +400,19 @@ fn branch_lists_each_space_once_and_notes_only_exceptions() {
         list.starts_with("(no commits yet)\n  * next\n\nm2  4-d\n    cand\n"),
         "{list}"
     );
+    assert_eq!(ok(d, &["branch", "--show-current"]), "next\n");
+
+    // Detached: no current branch to print; the detached HEAD leads its group.
+    ok(d, &["checkout", cand]);
+    assert_eq!(ok(d, &["branch", "--show-current"]), "");
+    let list = ok(d, &["branch"]);
+    assert!(
+        list.starts_with(&format!(
+            "m2  4-d\n  * (HEAD detached at {cand})\n    cand\n"
+        )),
+        "{list}"
+    );
+    fails(d, &["branch", "--show-current", "-v"], 2);
 }
 
 #[test]

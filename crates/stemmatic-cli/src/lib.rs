@@ -147,6 +147,9 @@ enum Command {
         /// List remote-tracking refs instead.
         #[arg(short, long, conflicts_with = "name")]
         remotes: bool,
+        /// Print the current branch's name (nothing when HEAD is detached).
+        #[arg(long, conflicts_with_all = ["name", "verbose", "remotes"])]
+        show_current: bool,
         /// Revision the new branch starts at.
         #[arg(default_value = "HEAD")]
         start: String,
@@ -519,12 +522,18 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
             name,
             verbose,
             remotes,
+            show_current,
             start,
             delete,
             force_delete,
         } => {
             let store = open()?;
             match name {
+                None if show_current => {
+                    if let Some(b) = stemmatic_core::current_branch(&store)? {
+                        println!("{b}");
+                    }
+                }
                 Some(name) if delete || force_delete => {
                     let id = stemmatic_core::delete_branch(&store, &name, force_delete)?;
                     println!("Deleted branch {name} (was {})", id.short());
@@ -1013,8 +1022,9 @@ fn branch_rows(store: &Store, verbose: bool) -> stemmatic_core::Result<Vec<Row>>
     Ok(rows)
 }
 
-/// `rows` under one heading per embedding space: the current row's space first, then in
-/// order of appearance; branches with no commits under `(no commits yet)`.
+/// `rows` under one heading per embedding space: the current row's space first (with the
+/// current row first in it), then in order of appearance; branches with no commits under
+/// `(no commits yet)`.
 fn print_branches(rows: &[Row], verbose: bool) {
     type Space<'a> = Option<&'a stemmatic_core::commit::CommitSpace>;
     let mut groups: Vec<(Space, Vec<&Row>)> = Vec::new();
@@ -1030,8 +1040,12 @@ fn print_branches(rows: &[Row], verbose: bool) {
         }
     }
     if let Some(i) = groups.iter().position(|(_, g)| g.iter().any(|r| r.current)) {
-        let group = groups.remove(i);
-        groups.insert(0, group);
+        let (space, mut group) = groups.remove(i);
+        if let Some(j) = group.iter().position(|r| r.current) {
+            let current = group.remove(j);
+            group.insert(0, current);
+        }
+        groups.insert(0, (space, group));
     }
 
     let plain: Vec<String> = groups.iter().map(|(s, _)| heading(*s, verbose)).collect();
