@@ -4,7 +4,7 @@ use arrow_buffer::ScalarBuffer;
 use stemmatic_core::ingest::{Ids, MatrixFile};
 use stemmatic_core::{
     AddOptions, CommitOptions, Error, Index, Model, Shard, Space, Store, add, add_matrix, commit,
-    rm, shard,
+    reset, rm, shard,
 };
 
 mod common;
@@ -344,6 +344,50 @@ fn whole_set_and_patch_dont_mix_once_the_branch_has_commits() {
     );
     add(&store, &ids(3..4), vecs(1, 2, 0.5), 2, &patch).unwrap();
     assert!(Index::load(&store).unwrap().patch);
+}
+
+#[test]
+fn reset_discards_staged_changes_and_keeps_head() {
+    let (_dir, store) = tmp_store();
+    add(
+        &store,
+        &ids(0..4),
+        vecs(4, 2, 0.0),
+        2,
+        &AddOptions::default(),
+    )
+    .unwrap();
+    let one = CommitOptions {
+        message: "one".into(),
+        created_at: Some(1),
+    };
+    let c1 = commit(&store, &one).unwrap();
+    assert!(!reset(&store).unwrap());
+
+    // A forgotten --patch: the whole set refuses the patch add until it is reset.
+    add(
+        &store,
+        &ids(0..1),
+        vecs(1, 2, 0.5),
+        2,
+        &AddOptions::default(),
+    )
+    .unwrap();
+    let patch = AddOptions {
+        patch: true,
+        ..AddOptions::default()
+    };
+    assert!(add(&store, &ids(1..2), vecs(1, 2, 0.5), 2, &patch).is_err());
+    assert!(reset(&store).unwrap());
+    assert!(Index::load(&store).unwrap().is_empty());
+    assert_eq!(store.read_ref("main").unwrap(), Some(c1));
+    add(&store, &ids(1..2), vecs(1, 2, 0.5), 2, &patch).unwrap();
+
+    // An unreadable index goes too.
+    std::fs::write(store.root().join("index"), b"not arrow").unwrap();
+    assert!(Index::load(&store).is_err());
+    assert!(reset(&store).unwrap());
+    assert!(Index::load(&store).unwrap().is_empty());
 }
 
 #[test]

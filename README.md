@@ -102,7 +102,7 @@ stemmatic never runs your model or your chunker – it records and compares. The
 | Pins the model to its Hub revision and records it in every commit. | Name the model once per branch (`stem config model`); a model not on the Hub needs `--local` and `NAME@REVISION`. |
 | Trusts that revision: it can't tell which model made a vector. | Embed with the pinned revision (`revision=` when loading the model), every run. |
 | Matches rows by id. | Keep ids stable: the same id means the same item. |
-| Deletes the rows a whole-set add lacks; a patch leaves them. | Say which one each add is: the whole set (the default) or `--patch`. |
+| Deletes the rows a whole-set add lacks; a patch leaves them. | Say which one each add is: the whole set (the default) or `--patch`; `stem reset` discards a wrong one. |
 | Says what changed (`diff`, `plan`). | Decide which model is better, and what to promote or roll back. |
 
 A branch's model, revision included, is fixed by its first commit. A new model or a new revision
@@ -156,7 +156,7 @@ stem rollback HEAD~1                # back to bge-m3, if you change your mind
 
 | | |
 |---|---|
-| Record | `init` `config` `add` `rm` `commit` `status` `plan` |
+| Record | `init` `config` `add` `rm` `reset` `commit` `status` `plan` |
 | Inspect | `log` `show` `diff` `export` |
 | Branches | `branch` `checkout` `merge` `promote` `rollback` |
 | Remotes | `remote` `push` `fetch` `pull` |

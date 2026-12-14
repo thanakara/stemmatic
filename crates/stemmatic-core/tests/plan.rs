@@ -3,26 +3,18 @@ use std::sync::Arc;
 use arrow_array::{ArrayRef, RecordBatch, StringArray};
 use stemmatic_core::table::Table;
 use stemmatic_core::{
-    AddOptions, CommitOptions, Error, HashKind, Head, Index, Lineage, LocalRemote, Model,
-    NoProgress, ObjectId, PlanOptions, StagedCounts, StaleAll, Store, add_with_lineage, commit,
-    plan, push, rm, status,
+    AddOptions, CommitOptions, Error, HashKind, Head, Index, Lineage, LocalRemote, NoProgress,
+    ObjectId, StagedCounts, StaleAll, Store, add_with_lineage, commit, plan, push, rm, status,
 };
 
 mod common;
 
-/// A store whose `main` is configured as `m1@r1`, the model these plans compare with.
+/// A store whose `main` is configured as `m1@r1`.
 fn tmp_store() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::init(dir.path()).unwrap();
     common::configure(&store, "m1@r1");
     (dir, store)
-}
-
-fn model(name: &str, revision: Option<&str>) -> Model {
-    Model {
-        name: name.into(),
-        revision: revision.map(Into::into),
-    }
 }
 
 /// `n` chunks `doc-00..`, text `text-<i>`, all from one source document.
@@ -82,10 +74,7 @@ fn plan_lists_exactly_the_changed_chunks() {
     }
     ids.remove(4);
     lineage.remove(4);
-    let opts = PlanOptions {
-        model: Some(model("m1", None)), // same name; no revision given: still the same model
-    };
-    let p = plan(&store, Some(c1), ids.clone(), lineage.clone(), &opts).unwrap();
+    let p = plan(&store, Some(c1), ids.clone(), lineage.clone()).unwrap();
     assert_eq!(p.commit, Some(c1));
     assert_eq!(p.stale, names(&["doc-02", "doc-05", "doc-09"]));
     assert_eq!(p.new, names(&["doc-10", "doc-11"]));
@@ -106,32 +95,9 @@ fn plan_lists_exactly_the_changed_chunks() {
     );
     rm(&store, &p.deleted).unwrap();
     let c2 = commit_at(&store, 2);
-    let again = plan(&store, Some(c2), ids, lineage, &opts).unwrap();
+    let again = plan(&store, Some(c2), ids, lineage).unwrap();
     assert!(again.new.is_empty() && again.stale.is_empty() && again.deleted.is_empty());
     assert_eq!(again.unchanged, 11);
-}
-
-#[test]
-fn a_model_change_makes_everything_stale() {
-    let (_dir, store) = tmp_store();
-    let (ids, lineage) = chunks(0..4);
-    stage(&store, &ids, lineage.clone());
-    let c1 = commit_at(&store, 1);
-    let run = |opts: PlanOptions| plan(&store, Some(c1), ids.clone(), lineage.clone(), &opts);
-
-    let p = run(PlanOptions {
-        model: Some(model("m2", None)),
-    })
-    .unwrap();
-    assert_eq!((p.stale.len(), p.unchanged), (4, 0));
-    assert!(matches!(p.all_stale, Some(StaleAll::Model { .. })));
-
-    let p = run(PlanOptions {
-        model: Some(model("m1", Some("r2"))),
-    })
-    .unwrap();
-    assert_eq!(p.stale.len(), 4, "a different revision of the same model");
-    assert_eq!(run(PlanOptions::default()).unwrap().unchanged, 4);
 }
 
 #[test]
@@ -146,14 +112,14 @@ fn hashes_known_on_one_side_only_are_stale() {
     now[0].source_hash = Some([8; 32]); // the source document changed
     now[1].source_hash = None; //          source no longer known
     now[2].text = Some("text-2".into()); // text now known
-    let p = plan(&store, Some(c1), ids.clone(), now, &PlanOptions::default()).unwrap();
+    let p = plan(&store, Some(c1), ids.clone(), now).unwrap();
     assert_eq!(p.stale, ids);
 
     // A pre-computed text hash equals hashing the text.
     let mut hashed = lineage.clone();
     hashed[0].text_hash = Some(*blake3::hash(b"text-0").as_bytes());
     hashed[0].text = None;
-    let p = plan(&store, Some(c1), ids, hashed, &PlanOptions::default()).unwrap();
+    let p = plan(&store, Some(c1), ids, hashed).unwrap();
     assert_eq!(p.unchanged, 3);
 }
 
@@ -165,7 +131,7 @@ fn a_missing_hash_kind_is_named() {
     let (ids, lineage) = chunks(0..4); // text and source_hash
     stage(&store, &ids, lineage.clone());
     let c1 = commit_at(&store, 1);
-    let run = |l: Vec<Lineage>| plan(&store, Some(c1), ids.clone(), l, &PlanOptions::default());
+    let run = |l: Vec<Lineage>| plan(&store, Some(c1), ids.clone(), l);
 
     let no_source: Vec<Lineage> = lineage
         .iter()
@@ -211,7 +177,7 @@ fn a_hash_kind_the_commit_lacks_is_named() {
             ..l
         })
         .collect();
-    let p = plan(&store, Some(c1), ids, text_only, &PlanOptions::default()).unwrap();
+    let p = plan(&store, Some(c1), ids, text_only).unwrap();
     assert_eq!((p.stale.len(), p.unchanged), (4, 0));
     assert_eq!(p.all_stale, Some(StaleAll::Unrecorded(HashKind::Text)));
 }
@@ -220,27 +186,13 @@ fn a_hash_kind_the_commit_lacks_is_named() {
 fn plan_edge_cases() {
     let (_dir, store) = tmp_store();
     let (ids, lineage) = chunks(0..3);
-    let p = plan(
-        &store,
-        None,
-        ids.clone(),
-        Vec::new(),
-        &PlanOptions::default(),
-    )
-    .unwrap();
+    let p = plan(&store, None, ids.clone(), Vec::new()).unwrap();
     assert_eq!((p.new, p.commit), (ids.clone(), None));
 
     let dup = vec!["a".to_owned(), "a".to_owned()];
-    let err = plan(&store, None, dup, Vec::new(), &PlanOptions::default()).unwrap_err();
+    let err = plan(&store, None, dup, Vec::new()).unwrap_err();
     assert!(matches!(err, Error::DuplicateId(_)), "{err:?}");
-    let err = plan(
-        &store,
-        None,
-        ids,
-        lineage[..1].to_vec(),
-        &PlanOptions::default(),
-    )
-    .unwrap_err();
+    let err = plan(&store, None, ids, lineage[..1].to_vec()).unwrap_err();
     assert!(matches!(err, Error::InvalidInput(_)), "{err:?}");
 }
 

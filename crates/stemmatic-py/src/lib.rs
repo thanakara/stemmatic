@@ -313,10 +313,6 @@ fn hash_hex(h: Option<[u8; 32]>) -> Option<String> {
     h.map(|h| ObjectId::from_bytes(h).to_hex())
 }
 
-fn to_model(name: Option<String>, revision: Option<String>) -> Option<Model> {
-    name.map(|name| Model { name, revision })
-}
-
 fn add_options(patch: bool, threads: Option<usize>, store_text: bool) -> AddOptions {
     let defaults = AddOptions::default();
     AddOptions {
@@ -464,6 +460,11 @@ impl Repo {
     fn rm(&self, py: Python<'_>, ids: Vec<String>) -> PyResult<usize> {
         let store = &self.store;
         py.detach(|| stemmatic_core::rm(store, &ids)).map_err(to_py)
+    }
+
+    /// Discard all staged changes; returns whether anything was staged.
+    fn reset(&self) -> PyResult<bool> {
+        stemmatic_core::reset(&self.store).map_err(to_py)
     }
 
     /// Commit the staged changes; returns the commit id (hex).
@@ -703,8 +704,7 @@ impl Repo {
 
     /// What to re-embed: compare chunks (ids + lineage, no vectors) with `revision`, or with
     /// nothing when `revision` is None and the branch has no commits yet.
-    #[pyo3(signature = (ids, *, texts=None, text_hashes=None, source_hashes=None, model=None, model_revision=None, revision=None))]
-    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (ids, *, texts=None, text_hashes=None, source_hashes=None, revision=None))]
     fn plan<'py>(
         &self,
         py: Python<'py>,
@@ -712,8 +712,6 @@ impl Repo {
         texts: Option<Vec<Option<String>>>,
         text_hashes: Option<Vec<Option<String>>>,
         source_hashes: Option<Vec<Option<String>>>,
-        model: Option<String>,
-        model_revision: Option<String>,
         revision: Option<String>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let store = &self.store;
@@ -726,11 +724,8 @@ impl Repo {
             },
         };
         let lineage = lineage(ids.len(), texts, text_hashes, source_hashes)?;
-        let opts = stemmatic_core::PlanOptions {
-            model: to_model(model, model_revision),
-        };
         let p = py
-            .detach(|| stemmatic_core::plan(store, at, ids, lineage, &opts))
+            .detach(|| stemmatic_core::plan(store, at, ids, lineage))
             .map_err(to_py)?;
         let d = PyDict::new(py);
         d.set_item("commit", hex(p.commit))?;
@@ -739,7 +734,6 @@ impl Repo {
         d.set_item("deleted", p.deleted)?;
         d.set_item("unchanged", p.unchanged)?;
         let reason = match p.all_stale {
-            Some(stemmatic_core::StaleAll::Model { .. }) => Some("model".to_owned()),
             Some(stemmatic_core::StaleAll::MissingHash(kind)) => Some(kind.name().to_owned()),
             Some(stemmatic_core::StaleAll::Unrecorded(kind)) => {
                 Some(format!("unrecorded_{}", kind.name()))

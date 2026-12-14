@@ -136,6 +136,11 @@ fn add_commit_log_export_round_trip() {
         err.contains("staged changes are a whole set; rm is a patch"),
         "{err}"
     );
+    // reset discards the staging; with nothing staged it says nothing.
+    assert_eq!(ok(d, &["reset"]), "Discarded staged changes\n");
+    assert!(ok(d, &["status"]).contains("Nothing staged"));
+    assert_eq!(ok(d, &["reset"]), "");
+    ok(d, &["add", "vectors.npy"]);
     ok(d, &["commit", "-m", "same"]);
     ok(d, &["rm", "a"]);
     let err = fails(d, &["add", "vectors.npy"], 1);
@@ -710,12 +715,8 @@ fn status_and_plan() {
     );
 
     chunk_table(&d.join("edit.arrow"), &[("a", "A"), ("d", "D")]);
-    let p = ok(d, &["plan", "edit.arrow", "--model", "other", "-o", "plan"]);
+    let p = ok(d, &["plan", "edit.arrow", "-o", "plan"]);
     assert!(p.contains("1 new, 1 stale, 2 deleted"), "{p}");
-    assert!(
-        p.contains("every chunk is stale: model m@r1 -> other"),
-        "{p}"
-    );
     assert_eq!(fs::read_to_string(d.join("plan/new.txt")).unwrap(), "d\n");
     assert_eq!(fs::read_to_string(d.join("plan/stale.txt")).unwrap(), "a\n");
     assert_eq!(

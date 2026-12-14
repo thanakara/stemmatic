@@ -252,6 +252,17 @@ impl Index {
         })
     }
 
+    /// Remove `.stem/index` without reading it, so an unreadable one goes too. Returns whether
+    /// there was one (`save` never writes an empty index).
+    pub(crate) fn discard(store: &Store) -> Result<bool> {
+        let path = store.root().join(FILE);
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e).at(&path),
+        }
+    }
+
     /// Replace `.stem/index` atomically (or remove it when nothing is staged).
     pub fn save(&self, store: &Store) -> Result<()> {
         let path = store.root().join(FILE);

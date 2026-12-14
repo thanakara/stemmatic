@@ -481,6 +481,13 @@ pub fn rm<S: AsRef<str>>(store: &Store, ids: &[S]) -> Result<usize> {
     Ok(ids.len())
 }
 
+/// Discard everything staged (`reset`); commits and refs stay as they are, and the staged
+/// shards are left for `gc`. Returns whether anything was staged.
+pub fn reset(store: &Store) -> Result<bool> {
+    let _lock = store.lock()?;
+    Index::discard(store)
+}
+
 /// Reject bad ids before any shard is written: empty, containing a line break (they must
 /// survive a one-per-line `ids.txt` export), or duplicated (cheap: sorts references only).
 fn validate_ids<S: AsRef<str>>(ids: &[S]) -> Result<()> {

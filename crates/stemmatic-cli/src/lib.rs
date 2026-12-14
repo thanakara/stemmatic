@@ -60,6 +60,9 @@ enum Command {
         #[arg(long)]
         from: Option<PathBuf>,
     },
+    /// Discard all staged changes, e.g. a whole set added without --patch. Commits and
+    /// branches stay as they are.
+    Reset,
     /// Record the staged changes as a new commit on the current branch.
     Commit {
         /// Commit message, cleaned up as git does (an empty one is refused).
@@ -78,9 +81,6 @@ enum Command {
         /// Revision to compare with (default: HEAD; nothing committed means all new).
         #[arg(long)]
         at: Option<String>,
-        /// Model the chunks will be embedded with, as NAME or NAME@REVISION.
-        #[arg(long)]
-        model: Option<String>,
         /// Write new.txt, stale.txt and deleted.txt (one id per line) to this directory.
         #[arg(short, long)]
         output: Option<PathBuf>,
@@ -715,6 +715,11 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
             let n = rm(&open()?, &ids)?;
             println!("staged {n} deletion(s)");
         }
+        Command::Reset => {
+            if stemmatic_core::reset(&open()?)? {
+                println!("Discarded staged changes");
+            }
+        }
         Command::Commit { message } => {
             let store = open()?;
             let opts = CommitOptions {
@@ -772,12 +777,7 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
                 }
             }
         }
-        Command::Plan {
-            chunks,
-            at,
-            model,
-            output,
-        } => {
+        Command::Plan { chunks, at, output } => {
             let store = open()?;
             let rev = at.as_deref().unwrap_or("HEAD");
             let commit = match resolve(&store, rev) {
@@ -786,10 +786,7 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
                 Err(e) => return Err(e),
             };
             let table = stemmatic_core::table::Table::read_chunks(&chunks)?;
-            let opts = stemmatic_core::PlanOptions {
-                model: model.as_deref().map(Model::parse),
-            };
-            let p = stemmatic_core::plan(&store, commit, table.ids, table.lineage, &opts)?;
+            let p = stemmatic_core::plan(&store, commit, table.ids, table.lineage)?;
             let against = commit.map_or_else(
                 || "nothing committed".to_owned(),
                 |id| format!("{} ({rev})", id.short()),
@@ -802,9 +799,6 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
                 p.unchanged
             );
             match &p.all_stale {
-                Some(stemmatic_core::StaleAll::Model { was, now }) => {
-                    println!("every chunk is stale: model {was} -> {now}");
-                }
                 Some(stemmatic_core::StaleAll::MissingHash(kind)) => println!(
                     "all kept chunks are stale: the input has no {}, but {rev} records one",
                     kind.name()

@@ -3,24 +3,19 @@
 //! `plan` compares a candidate chunk set (ids plus text/source hashes, no vectors) with a
 //! commit. stemmatic stays out of chunking, so the caller runs their chunker and hands over the
 //! result. A chunk is new (id not in the commit), deleted (in the commit, not in the input) or
-//! stale (in both, but a hash differs or is known on one side only). If the model changed
-//! (both sides known and different), every kept chunk is stale; so it is when the input lacks
-//! a hash kind the commit records (or the other way round), and `all_stale` then says which.
+//! stale (in both, but a hash differs or is known on one side only). When the input lacks a
+//! hash kind the commit records (or the other way round), every kept chunk is stale, and
+//! `all_stale` says which kind. The model isn't compared: a branch keeps its first model, so
+//! chunks for another one go on their own branch.
 
 use crate::commit::Commit;
 use crate::error::{Error, Result};
 use crate::history::History;
 use crate::id::ObjectId;
-use crate::index::{Index, Lineage, Model, Space, check_lineage_len};
+use crate::index::{Index, Lineage, Space, check_lineage_len};
 use crate::manifest;
 use crate::refs::Head;
 use crate::store::Store;
-
-#[derive(Debug, Clone, Default)]
-pub struct PlanOptions {
-    /// The model the chunks will be embedded with.
-    pub model: Option<Model>,
-}
 
 /// A lineage hash `plan` compares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,10 +37,6 @@ impl HashKind {
 /// Why every chunk is stale.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StaleAll {
-    Model {
-        was: Model,
-        now: Model,
-    },
     /// The input has no hash of this kind at all, but the commit records one. A missing hash
     /// never counts as unchanged, so every kept chunk is stale (e.g. a pipeline that stopped
     /// emitting `source_hash`).
@@ -74,7 +65,6 @@ pub fn plan(
     at: Option<ObjectId>,
     ids: Vec<String>,
     mut lineage: Vec<Lineage>,
-    opts: &PlanOptions,
 ) -> Result<Plan> {
     check_lineage_len(&lineage, ids.len())?;
     lineage.resize(ids.len(), Lineage::default());
@@ -100,7 +90,6 @@ pub fn plan(
         return Ok(out);
     };
     let commit = Commit::read(store, at)?;
-    out.all_stale = stale_all(&commit, opts);
     let input_has = [
         input.iter().any(|(_, l)| l.text_hash.is_some()),
         input.iter().any(|(_, l)| l.source_hash.is_some()),
@@ -118,7 +107,7 @@ pub fn plan(
                 kept_has[0] |= r.text_hash.is_some();
                 kept_has[1] |= r.source_hash.is_some();
                 let same = r.text_hash == l.text_hash && r.source_hash == l.source_hash;
-                if same && out.all_stale.is_none() {
+                if same {
                     out.unchanged += 1;
                 } else {
                     out.stale.push(id);
@@ -127,7 +116,7 @@ pub fn plan(
         }
     }
     out.deleted.extend(records.map(|r| r.chunk_id));
-    if out.all_stale.is_none() && out.unchanged == 0 && !out.stale.is_empty() {
+    if out.unchanged == 0 && !out.stale.is_empty() {
         let kinds = || {
             [HashKind::Text, HashKind::Source]
                 .into_iter()
@@ -143,17 +132,6 @@ pub fn plan(
             });
     }
     Ok(out)
-}
-
-fn stale_all(commit: &Commit, opts: &PlanOptions) -> Option<StaleAll> {
-    let (Some(was), Some(now)) = (&commit.space.space.model, &opts.model) else {
-        return None;
-    };
-    let revs_differ = matches!((&was.revision, &now.revision), (Some(a), Some(b)) if a != b);
-    (was.name != now.name || revs_differ).then(|| StaleAll::Model {
-        was: was.clone(),
-        now: now.clone(),
-    })
 }
 
 /// What committing the index would change, relative to HEAD, counted by id.

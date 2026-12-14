@@ -191,8 +191,9 @@ def test_gc_removes_only_unreachable_objects(repo: stemmatic.Repo) -> None:
     repo.add(ids(5, start=100), embeddings(5, seed=1))  # staged, never committed
     repo.checkout("main", force=True)  # same branch: the index stays
     assert repo.gc(dry_run=True).objects == []
-    repo.checkout("scratch", orphan=True, force=True)  # discards it
-    repo.checkout("main")
+    assert repo.reset()  # discards it, leaving its shard for gc
+    assert repo.status().new == 0
+    assert not repo.reset()
 
     dry = repo.gc(dry_run=True)
     assert dry.dry_run
@@ -278,7 +279,7 @@ def test_status_and_plan(repo: stemmatic.Repo) -> None:
     edited[1] = "changed"
     edited[3] = "changed too"
     names = [*ids(5), "doc0006"]
-    p = repo.plan(names, texts=edited, model="m")
+    p = repo.plan(names, texts=edited)
     assert p.commit == first
     assert (p.new, p.stale, p.deleted, p.unchanged) == (
         ["doc0006"],
@@ -293,7 +294,6 @@ def test_status_and_plan(repo: stemmatic.Repo) -> None:
     as_bytes = [bytes.fromhex(h) for h in stored]
     assert repo.plan(ids(6), text_hashes=stored).unchanged == 6
     assert repo.plan(ids(6), text_hashes=as_bytes).unchanged == 6
-    assert repo.plan(names, texts=edited, model="other").all_stale == "model"
     # Only source hashes, but the commit recorded text hashes: every kept chunk is stale.
     no_text = repo.plan(ids(6), source_hashes=["ab" * 32] * 6)
     assert (no_text.unchanged, no_text.all_stale) == (0, "text_hash")

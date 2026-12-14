@@ -28,7 +28,7 @@ pub mod table;
 mod view;
 
 pub use add::{
-    AddOptions, AddReport, add, add_file, add_matrix, add_with_lineage, default_threads, rm,
+    AddOptions, AddReport, add, add_file, add_matrix, add_with_lineage, default_threads, reset, rm,
     sibling_ids,
 };
 pub use branch::{
@@ -46,9 +46,7 @@ pub use index::{Index, Lineage, Location, Model, Space, Staged};
 pub use lock::WriteLock;
 pub use manifest::{ManifestEntry, Record};
 pub use object::{ObjectKind, ObjectWriter};
-pub use plan::{
-    HashKind, Plan, PlanOptions, StagedCounts, StaleAll, Status, Upstream, plan, status,
-};
+pub use plan::{HashKind, Plan, StagedCounts, StaleAll, Status, Upstream, plan, status};
 pub use read::{VectorBatches, Vectors, export, vector_batches, vectors};
 pub use refs::Head;
 pub use remote::{

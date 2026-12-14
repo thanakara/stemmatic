@@ -102,8 +102,8 @@ class Plan:
     deleted: list[str]
     unchanged: int
     all_stale: str | None
-    """Why every kept chunk is stale: "model" (it changed), "text_hash" /
-    "source_hash" (the input has none of that hash, but the commit records it), or
+    """Why every kept chunk is stale: "text_hash" / "source_hash" (the input has none of
+    that hash, but the commit records it), or
     "unrecorded_text_hash" / "unrecorded_source_hash" (the input has that hash, but the commit
     records none, e.g. its vectors were added without lineage)."""
 
@@ -394,6 +394,14 @@ class Repo:
         """Stage deletion of `ids` (a patch)."""
         return self._inner.rm(list(ids))
 
+    def reset(self) -> bool:
+        """Discard all staged changes, e.g. a whole set added without `patch=True`; returns
+        whether anything was staged. Commits and branches stay as they are."""
+        discarded = self._inner.reset()
+        if discarded:
+            logger.info("discarded staged changes")
+        return discarded
+
     def commit(self, message: str) -> str:
         """Commit the staged changes; returns the commit id.
 
@@ -555,23 +563,18 @@ class Repo:
         texts: Sequence[str | None] | None = None,
         text_hashes: Sequence[bytes | str | None] | None = None,
         source_hashes: Sequence[bytes | str | None] | None = None,
-        model: str | None = None,
-        model_revision: str | None = None,
         revision: str | None = None,
     ) -> Plan:
         """What to re-embed: compare your current chunks with `revision` (default HEAD).
 
         Pass one entry per id: `texts` (hashed exactly as `add` does) or precomputed
-        `text_hashes`, and optionally `source_hashes`. No vectors are needed. A different
-        `model` than the commit recorded makes every chunk stale.
+        `text_hashes`, and optionally `source_hashes`. No vectors are needed.
         """
         d = self._inner.plan(
             list(ids),
             texts=None if texts is None else list(texts),
             text_hashes=_hexes(text_hashes),
             source_hashes=_hexes(source_hashes),
-            model=model,
-            model_revision=model_revision,
             revision=revision,
         )
         plan = Plan(**d)
