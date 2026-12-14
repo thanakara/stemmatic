@@ -300,6 +300,11 @@ def load_cached(name: str, corpus: Corpus) -> Cached:
     )
 
 
+def pin_model(repo, c: Cached) -> None:
+    """Configure the current branch with the model and Hub revision `c` was embedded with."""
+    repo.set_model(f"{c.model}@{c.meta['revision']}")
+
+
 def ndcg_at_10(corpus: Corpus, c: Cached) -> float:
     """BEIR's headline metric, as a check that the cached vectors (and prompts) are sane."""
     top = np.argsort(-(c.queries @ c.docs.T), axis=1, kind="stable")[:, :10]
@@ -368,15 +373,9 @@ def cmd_roundtrip(args: argparse.Namespace) -> None:
     report["models"] = {}
     for c in cached:
         src.checkout(c.branch, orphan=True)
+        pin_model(src, c)
         with Timer() as add:
-            src.add(
-                corpus.ids,
-                c.docs,
-                model=c.model,
-                model_revision=c.meta["revision"],
-                normalized=True,
-                texts=corpus.texts,
-            )
+            src.add(corpus.ids, c.docs, texts=corpus.texts)
         with Timer() as commit:
             commit_id = src.commit(f"scifact: {c.model}")
         report["models"][c.model] = {
@@ -403,7 +402,7 @@ def cmd_roundtrip(args: argparse.Namespace) -> None:
                 "b": b.branch,
                 "same_space": d.same_space,
                 "unchanged": d.unchanged,
-                "reembedded": d.reembedded,
+                "changed": d.changed,
                 "s": t.s,
                 **ov,
             }
@@ -514,11 +513,11 @@ def cmd_incremental(args: argparse.Namespace) -> None:
         raise SystemExit("pass --bucket <owner>/<bucket> (or set STEM_TEST_BUCKET), or --local")
     corpus = load_scifact()
     c = load_cached(args.model, corpus)
-    lineage = {"model": c.model, "model_revision": c.meta["revision"], "normalized": True}
     work = CACHE / "incremental"
     shutil.rmtree(work, ignore_errors=True)
     src = stemmatic.Repo.init(work / "src")
-    src.add(corpus.ids, c.docs, texts=corpus.texts, **lineage)
+    pin_model(src, c)
+    src.add(corpus.ids, c.docs, texts=corpus.texts)
     src.commit("scifact base")
     report: dict = {"env": env_info(), "model": c.model, "docs": len(corpus.ids)}
 
@@ -549,9 +548,8 @@ def cmd_incremental(args: argparse.Namespace) -> None:
             texts[chunk_id] = texts[donor][len(texts[donor]) // 2 :]
         ids = list(texts)
 
-        lineage_only = {k: v for k, v in lineage.items() if k != "normalized"}
         with Timer() as t:
-            plan = src.plan(ids, texts=[texts[i] for i in ids], **lineage_only)
+            plan = src.plan(ids, texts=[texts[i] for i in ids])
         report["plan"] = {
             "stale": len(plan.stale),
             "new": len(plan.new),
@@ -569,7 +567,7 @@ def cmd_incremental(args: argparse.Namespace) -> None:
         model, _ = load_model(c.model)
         with Timer() as embed:
             vecs = encode(model, [texts[i] for i in todo], query=False, batch=32, progress=False)
-        src.add(todo, vecs, texts=[texts[i] for i in todo], **lineage)
+        src.add(todo, vecs, texts=[texts[i] for i in todo], patch=True)
         src.rm(plan.deleted)
         with Timer() as commit:
             src.commit(f"revise {len(edited)} passages, -{len(deleted)} +{len(added)}")
@@ -595,9 +593,9 @@ def cmd_incremental(args: argparse.Namespace) -> None:
         report["diff"] = {
             "added": d.added,
             "removed": d.removed,
-            "reembedded": d.reembedded,
+            "changed": d.changed,
             "unchanged": d.unchanged,
-            "only_edited": d.reembedded == len(edited) - len(same)
+            "only_edited": d.changed == len(edited) - len(same)
             and {m.chunk_id for m in d.drift.most_moved} <= set(edited) - set(same),
             "drift": {k: round(getattr(d.drift, k), 4) for k in ("mean", "p50", "p95", "max")},
             "most_moved": [(m.chunk_id, round(m.distance, 4)) for m in d.drift.most_moved[:5]],
@@ -646,14 +644,8 @@ def cmd_migrate(args: argparse.Namespace) -> None:
     a, b, c = (stemmatic.Repo.init(work / name) for name in "abc")
 
     def add_commit(repo, cached: Cached) -> str:
-        repo.add(
-            corpus.ids,
-            cached.docs,
-            model=cached.model,
-            model_revision=cached.meta["revision"],
-            normalized=True,
-            texts=corpus.texts,
-        )
+        pin_model(repo, cached)
+        repo.add(corpus.ids, cached.docs, texts=corpus.texts)
         return repo.commit(f"scifact: {cached.model}")
 
     ndcg = {x.model: round(float(ndcg_at_10(corpus, x)), 4) for x in cached}
