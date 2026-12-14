@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0](https://github.com/thanakara/stemmatic/compare/v0.10.2...v0.11.0) - 2026-12-14
+
+### <!-- 0 -->Features
+
+- [**breaking**] add stem reset; drop plan --model
+- [**breaking**] add takes the whole set by default; --patch for a partial add
+- [**breaking**] add takes the branch's configured model and detects normalization
+- stem config model pins a branch's model on the Hub
+- *(cli)* branch --show-current; list the current branch first in its group
+
+### <!-- 1 -->Performance
+
+- *(core)* commit drops dead rows from staged shards
+
+### <!-- 2 -->Bug Fixes
+
+- *(core)* refuse empty commit messages; default promote/rollback message names the commit
+- *(core)* say "not on a branch" for a detached HEAD, with no hint
+- *(cli)* print diff drift in significant digits
+
+### <!-- 3 -->Refactoring
+
+- [**breaking**] drop the chunker fingerprint
+- *(diff)* [**breaking**] rename re-embedded to changed
+- *(status)* [**breaking**] rename re-added to existing
+
+### <!-- 4 -->Documentation
+
+- README setup step, guarantees, mechanism and policy, scope
+
 ## [0.10.2](https://github.com/thanakara/stemmatic/compare/v0.10.1...v0.10.2) - 2026-12-08
 
 ### <!-- 2 -->Bug Fixes
