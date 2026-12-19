@@ -92,7 +92,7 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Phases {
 #[derive(Default)]
 struct Repeats {
     times: Vec<f64>,
-    runs: Vec<Vec<(&'static str, Duration)>>,
+    spans: Vec<Vec<(&'static str, Duration)>>,
     id: Option<ObjectId>,
 }
 
@@ -107,7 +107,7 @@ impl Repeats {
         };
         let id = commit(store, &opts)?;
         self.times.push(t.elapsed().as_secs_f64());
-        self.runs.push(phases.take());
+        self.spans.push(phases.take());
         ensure!(
             *self.id.get_or_insert(id) == id,
             "{case}: commit ids differ across repeats"
@@ -203,28 +203,20 @@ pub fn run(
         full.commit(&store, &phases, "full")?;
     }
     let parent = Commit::read(&store, full.id())?;
-    out.push(report(&store, "full", rows, None, &parent, full)?);
+    out.push(report(&store, "full", rows, None, full)?);
 
     for (case, picked) in cases(rows, seed) {
         let case_ids: Vec<&str> = picked.iter().map(|&i| ids[i].as_str()).collect();
         let fresh: ScalarBuffer<f32> = data::vectors(seed ^ 0x1, picked.len(), dims).into();
-        let mut runs = Repeats::default();
+        let mut timed = Repeats::default();
         for r in 0..repeats {
             checkout(&store, "main", false, false)?;
             let branch = format!("{}-{r}", case.replace(['%', ' '], "-"));
             checkout(&store, &branch, true, false)?;
             add(&store, &case_ids, fresh.clone(), dims, &patch)?;
-            runs.commit(&store, &phases, case)?;
+            timed.commit(&store, &phases, case)?;
         }
-        let new = Commit::read(&store, runs.id())?;
-        out.push(report(
-            &store,
-            case,
-            picked.len(),
-            Some(&parent),
-            &new,
-            runs,
-        )?);
+        out.push(report(&store, case, picked.len(), Some(&parent), timed)?);
     }
 
     // The whole set again, 3 rows in every 20 re-embedded: ~85% of the staged rows are
@@ -239,22 +231,14 @@ pub fn run(
     }
     drop(fresh);
     let whole: ScalarBuffer<f32> = whole.into();
-    let mut runs = Repeats::default();
+    let mut timed = Repeats::default();
     for r in 0..repeats {
         checkout(&store, "main", false, false)?;
         checkout(&store, &format!("85-same-{r}"), true, false)?;
         add(&store, &ids, whole.clone(), dims, &opts)?;
-        runs.commit(&store, &phases, case)?;
+        timed.commit(&store, &phases, case)?;
     }
-    let new = Commit::read(&store, runs.id())?;
-    out.push(report(
-        &store,
-        case,
-        changed.len(),
-        Some(&parent),
-        &new,
-        runs,
-    )?);
+    out.push(report(&store, case, changed.len(), Some(&parent), timed)?);
 
     drop(store);
     std::fs::remove_dir_all(&work)?;
@@ -278,17 +262,15 @@ fn report(
     case: &str,
     rows: usize,
     parent: Option<&Commit>,
-    new: &Commit,
-    repeats: Repeats,
+    timed: Repeats,
 ) -> Result<CommitCase> {
+    let new = &Commit::read(store, timed.id())?;
     let mut new_shard_rows = 0;
     for s in &new.shards {
         if parent.is_none_or(|p| p.shards.binary_search(s).is_err()) {
             new_shard_rows += Shard::open(store, *s)?.rows();
         }
     }
-    let commit = repeats.id().to_string()[..12].to_owned();
-    let min_s = repeats.times.iter().copied().fold(f64::INFINITY, f64::min);
     let c = CommitCase {
         case: case.to_owned(),
         rows,
@@ -296,10 +278,11 @@ fn report(
         parent_segments: parent.unwrap_or(new).manifest.len(),
         written: parent.map_or(new.manifest.len(), |p| missing_segments(new, p)),
         new_shard_rows,
-        median_s: median(repeats.times),
-        min_s,
-        commit,
-        phases_ms: phase_medians(&repeats.runs),
+        // Before `median_s`, which takes `times`.
+        commit: timed.id().to_string()[..12].to_owned(),
+        min_s: timed.times.iter().copied().fold(f64::INFINITY, f64::min),
+        median_s: median(timed.times),
+        phases_ms: phase_medians(&timed.spans),
     };
     let touched = c
         .touched

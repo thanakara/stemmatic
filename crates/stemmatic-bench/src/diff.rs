@@ -54,7 +54,7 @@ pub fn run(
     fresh_dir(&work)?;
     let store = init_store(&work, "model-a")?;
     let ids: Vec<String> = (0..rows_n).map(|i| format!("doc-{i:09}")).collect();
-    let message = CommitOptions {
+    let commit_opts = CommitOptions {
         message: "bench".into(),
         ..CommitOptions::default()
     };
@@ -72,22 +72,22 @@ pub fn run(
         dims,
         &opts,
     )?;
-    let a = commit(&store, &message)?;
+    let a = commit(&store, &commit_opts)?;
     // 1% re-embed, spread over the whole key range (the hard case for segment reuse).
     let picked: Vec<String> = ids.iter().step_by(100).cloned().collect();
     let fresh = data::vectors(seed ^ 0x1, picked.len(), dims);
     add(&store, &picked, fresh.into(), dims, &patch)?;
-    let b = commit(&store, &message)?;
+    let b = commit(&store, &commit_opts)?;
     // Then 1% in one contiguous run: diff b..d decodes only the segments it touches.
     let run = &ids[rows_n / 2..rows_n / 2 + rows_n / 100];
     let fresh = data::vectors(seed ^ 0x3, run.len(), dims);
     add(&store, run, fresh.into(), dims, &patch)?;
-    let d = commit(&store, &message)?;
+    let d = commit(&store, &commit_opts)?;
     checkout_orphan(&store, "model/b", false)?;
     configure(&store, "model-b")?;
     let c_vectors = data::vectors(seed ^ 0x2, rows_n, other_dims);
     add(&store, &ids, c_vectors.into(), other_dims, &opts)?;
-    let c = commit(&store, &message)?;
+    let c = commit(&store, &commit_opts)?;
 
     let mut cases = Vec::new();
     for (case, x, y, want) in [

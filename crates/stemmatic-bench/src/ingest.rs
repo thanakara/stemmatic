@@ -128,9 +128,9 @@ pub fn run(args: &crate::IngestArgs) -> Result<IngestResult> {
                 Some(exe) => {
                     let npy = std::path::absolute(&input.npy)?;
                     let npy = npy.to_string_lossy();
-                    let mut args = vec!["add", &*npy];
-                    args.extend(model_flag);
-                    stem_cmd(exe, &out, &args)?;
+                    let mut argv = vec!["add", &*npy];
+                    argv.extend(model_flag);
+                    stem_cmd(exe, &out, &argv)?;
                 }
                 None => run_case(case, &input, &out)?,
             }

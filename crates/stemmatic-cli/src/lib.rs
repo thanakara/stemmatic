@@ -1015,7 +1015,9 @@ fn branch_rows(store: &Store, verbose: bool) -> stemmatic_core::Result<Vec<Row>>
 fn print_branches(rows: &[Row], verbose: bool) {
     type Space<'a> = Option<&'a stemmatic_core::commit::CommitSpace>;
     let mut groups: Vec<(Space, Vec<&Row>)> = Vec::new();
-    for row in rows {
+    // Grouped in order of first appearance, so the current row goes first.
+    let current = rows.iter().filter(|r| r.current);
+    for row in current.chain(rows.iter().filter(|r| !r.current)) {
         let space = row.tip.as_ref().map(|(_, c)| &c.space);
         let fp = space.map(|s| &s.fingerprint);
         match groups
@@ -1025,14 +1027,6 @@ fn print_branches(rows: &[Row], verbose: bool) {
             Some((_, group)) => group.push(row),
             None => groups.push((space, vec![row])),
         }
-    }
-    let current = groups
-        .iter()
-        .enumerate()
-        .find_map(|(i, (_, g))| Some((i, g.iter().position(|r| r.current)?)));
-    if let Some((i, j)) = current {
-        groups[i].1[..=j].rotate_right(1);
-        groups[..=i].rotate_right(1);
     }
 
     let plain: Vec<String> = groups.iter().map(|(s, _)| heading(*s, verbose)).collect();
