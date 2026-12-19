@@ -211,38 +211,31 @@ impl ModelResolver for HubModels {
             model: name.to_owned(),
             message,
         };
+        let hub_err = |e| fail(model_message(e));
         let (rt, client) = hub_client().map_err(fail)?;
         let (owner, repo) = name.split_once('/').unwrap_or(("", name));
         let repo = client.model(owner, repo);
         rt.block_on(async {
             // A 404 for a revision can't tell a missing model from a missing revision: ask for
             // the model first.
-            let info = repo.info().send().await.map_err(|e| model_err(name, e))?;
-            let info = match revision {
-                Some(rev) => {
-                    let at = repo.info().revision(rev).send().await;
-                    at.map_err(|e| model_err(name, e))?
-                }
-                None => info,
-            };
+            let mut info = repo.info().send().await.map_err(hub_err)?;
+            if let Some(rev) = revision {
+                info = repo.info().revision(rev).send().await.map_err(hub_err)?;
+            }
             info.sha
                 .ok_or_else(|| fail("the Hub sent no commit sha".into()))
         })
     }
 }
 
-fn model_err(name: &str, e: HFError) -> Error {
-    let message = match e {
+fn model_message(e: HFError) -> String {
+    match e {
         HFError::RepoNotFound { .. } => "not found on the Hub".to_owned(),
         HFError::RevisionNotFound { revision, .. } => format!("revision {revision:?} not found"),
         // Without a token the Hub answers 401 for a model that doesn't exist, too.
         HFError::AuthRequired { .. } => "not found on the Hub, or no access".to_owned(),
         HFError::Forbidden { .. } => "no access".to_owned(),
         e => e.to_string(),
-    };
-    Error::Model {
-        model: name.to_owned(),
-        message,
     }
 }
 
