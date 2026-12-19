@@ -60,23 +60,25 @@ pub fn set_model(
         }
     };
     let _lock = store.lock()?;
-    let mismatch = |holder: &str, have: Option<Model>| {
-        (have.as_ref() != Some(&pinned))
-            .then(|| Error::SpaceMismatch(format!("{holder} {}", describe_model(have.as_ref()))))
+    let check = |holder: &str, have: Option<Model>| {
+        if have.as_ref() == Some(&pinned) {
+            Ok(())
+        } else {
+            Err(Error::SpaceMismatch(format!(
+                "{holder} {}",
+                describe_model(have.as_ref())
+            )))
+        }
     };
-    if let Some(tip) = store.read_ref(&branch)?
-        && let Some(e) = mismatch(
+    if let Some(tip) = store.read_ref(&branch)? {
+        check(
             &format!("branch {branch} is"),
             Commit::read(store, tip)?.space.space.model,
-        )
-    {
-        return Err(e);
+        )?;
     }
     // Staged vectors carry the model they were added with; commit records it.
-    if let Some(staged) = Index::load(store)?.space
-        && let Some(e) = mismatch("staged vectors are", staged.model)
-    {
-        return Err(e);
+    if let Some(staged) = Index::load(store)?.space {
+        check("staged vectors are", staged.model)?;
     }
     store.set_branch_model(&branch, Some(&pinned))?;
     Ok(pinned)

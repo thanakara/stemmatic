@@ -265,13 +265,11 @@ impl Index {
 
     /// Replace `.stem/index` atomically (or remove it when nothing is staged).
     pub fn save(&self, store: &Store) -> Result<()> {
-        let path = store.root().join(FILE);
         if self.is_empty() {
-            return match fs::remove_file(&path) {
-                Err(e) if e.kind() != ErrorKind::NotFound => Err(e).at(&path),
-                _ => Ok(()),
-            };
+            Self::discard(store)?;
+            return Ok(());
         }
+        let path = store.root().join(FILE);
         let meta = Meta {
             format_version: FORMAT_VERSION,
             kind: "index".into(),

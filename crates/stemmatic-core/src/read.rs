@@ -349,6 +349,14 @@ mod tests {
     use super::*;
     use crate::{AddOptions, CommitOptions, Model, add, commit, resolve};
 
+    /// A new store in `dir` with `main`'s model configured, ready for `add`.
+    fn init(dir: &Path) -> Store {
+        let store = Store::init(dir).unwrap();
+        let model = Model::parse("test/model@r1");
+        store.set_branch_model("main", Some(&model)).unwrap();
+        store
+    }
+
     fn add_rows(store: &Store, ns: &[usize], salt: f32) {
         let ids: Vec<String> = ns.iter().map(|n| format!("doc-{n:03}")).collect();
         let values: Vec<f32> = ns.iter().flat_map(|&n| [n as f32 + salt, -1.0]).collect();
@@ -370,9 +378,7 @@ mod tests {
     #[test]
     fn small_blocks_cross_shards_and_broken_runs() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::init(dir.path()).unwrap();
-        let model = Model::parse("test/model@r1");
-        store.set_branch_model("main", Some(&model)).unwrap();
+        let store = init(dir.path());
         add_rows(&store, &(0..23).collect::<Vec<_>>(), 0.0);
         add_rows(&store, &[3, 9, 10, 17], 0.5);
         let head = resolve(&store, "HEAD").unwrap();
@@ -408,9 +414,7 @@ mod tests {
     #[test]
     fn batches_equal_vectors_for_any_batch_size() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::init(dir.path()).unwrap();
-        let model = Model::parse("test/model@r1");
-        store.set_branch_model("main", Some(&model)).unwrap();
+        let store = init(dir.path());
         add_rows(&store, &(0..23).collect::<Vec<_>>(), 0.0);
         add_rows(&store, &[3, 9, 10, 17], 0.5);
         let head = resolve(&store, "HEAD").unwrap();
@@ -432,9 +436,7 @@ mod tests {
     #[test]
     fn batches_cross_segments() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::init(dir.path()).unwrap();
-        let model = Model::parse("test/model@r1");
-        store.set_branch_model("main", Some(&model)).unwrap();
+        let store = init(dir.path());
         let n = crate::manifest::SEG_MAX + 9_000;
         let ids: Vec<String> = (0..n).map(|i| format!("doc-{i:07}")).collect();
         let values: Vec<f32> = (0..n).map(|i| i as f32).collect();

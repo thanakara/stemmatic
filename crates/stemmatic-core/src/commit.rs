@@ -585,9 +585,8 @@ fn compact(store: &Store, kept: &[ObjectId], mut staged: Vec<&mut Staged>) -> Re
     let partly_dead: HashMap<ObjectId, Shard> = live
         .into_par_iter()
         .filter(|(id, _)| kept.binary_search(id).is_err())
-        .map(|(id, n)| Ok((id, Shard::open(store, id)?, n)))
-        .filter_map(|r| match r {
-            Ok((id, shard, n)) => (n < shard.rows()).then_some(Ok((id, shard))),
+        .filter_map(|(id, n)| match Shard::open(store, id) {
+            Ok(shard) => (n < shard.rows()).then_some(Ok((id, shard))),
             Err(e) => Some(Err(e)),
         })
         .collect::<Result<_>>()?;
