@@ -88,6 +88,38 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Phases {
     }
 }
 
+/// One case's commits: seconds and spans per repeat, and the id every repeat produced.
+#[derive(Default)]
+struct Repeats {
+    times: Vec<f64>,
+    runs: Vec<Vec<(&'static str, Duration)>>,
+    id: Option<ObjectId>,
+}
+
+impl Repeats {
+    /// Commit the staged rows, timed; every repeat must produce the same id.
+    fn commit(&mut self, store: &Store, phases: &Phases, case: &str) -> Result<()> {
+        phases.take();
+        let t = Instant::now();
+        let opts = CommitOptions {
+            message: case.to_owned(),
+            created_at: Some(CREATED_AT),
+        };
+        let id = commit(store, &opts)?;
+        self.times.push(t.elapsed().as_secs_f64());
+        self.runs.push(phases.take());
+        ensure!(
+            *self.id.get_or_insert(id) == id,
+            "{case}: commit ids differ across repeats"
+        );
+        Ok(())
+    }
+
+    fn id(&self) -> ObjectId {
+        self.id.expect("repeats >= 1")
+    }
+}
+
 /// The changed row numbers per case: about 1% (or 0.1%) of `rows`.
 fn cases(rows: usize, seed: u64) -> Vec<(&'static str, Vec<usize>)> {
     // "Documents" of 100 consecutive chunks; 1% of them, picked at random.
@@ -156,69 +188,42 @@ pub fn run(
     };
     let ids: Vec<String> = (0..rows).map(id).collect();
     let base: ScalarBuffer<f32> = data::vectors(seed, rows, dims).into();
-    let message = |case: &str| CommitOptions {
-        message: case.to_owned(),
-        created_at: Some(CREATED_AT),
-    };
 
     println!("commit {rows} x {dims}: median of {repeats} (min); phases in ms");
     let mut out = Vec::new();
 
     // Full commit: main first (the base every other case branches from), then orphans.
-    let (mut times, mut runs, mut base_id) = (Vec::new(), Vec::new(), None);
+    let mut full = Repeats::default();
     for r in 0..repeats {
         if r > 0 {
             checkout_orphan(&store, &format!("full-{r}"), false)?;
             configure(&store, "bench/a")?;
         }
         add(&store, &ids, base.clone(), dims, &opts)?;
-        phases.take();
-        let t = Instant::now();
-        let id = commit(&store, &message("full"))?;
-        times.push(t.elapsed().as_secs_f64());
-        runs.push(phases.take());
-        ensure!(
-            *base_id.get_or_insert(id) == id,
-            "full commit ids differ across repeats"
-        );
+        full.commit(&store, &phases, "full")?;
     }
-    let base_id = base_id.expect("repeats >= 1");
-    let parent = Commit::read(&store, base_id)?;
-    out.push(report(
-        &store, "full", rows, None, &parent, &parent, base_id, times, &runs,
-    )?);
+    let parent = Commit::read(&store, full.id())?;
+    out.push(report(&store, "full", rows, None, &parent, full)?);
 
     for (case, picked) in cases(rows, seed) {
         let case_ids: Vec<&str> = picked.iter().map(|&i| ids[i].as_str()).collect();
         let fresh: ScalarBuffer<f32> = data::vectors(seed ^ 0x1, picked.len(), dims).into();
-        let (mut times, mut runs, mut case_id) = (Vec::new(), Vec::new(), None);
+        let mut runs = Repeats::default();
         for r in 0..repeats {
             checkout(&store, "main", false, false)?;
             let branch = format!("{}-{r}", case.replace(['%', ' '], "-"));
             checkout(&store, &branch, true, false)?;
             add(&store, &case_ids, fresh.clone(), dims, &patch)?;
-            phases.take();
-            let t = Instant::now();
-            let id = commit(&store, &message(case))?;
-            times.push(t.elapsed().as_secs_f64());
-            runs.push(phases.take());
-            ensure!(
-                *case_id.get_or_insert(id) == id,
-                "{case}: commit ids differ across repeats"
-            );
+            runs.commit(&store, &phases, case)?;
         }
-        let id = case_id.expect("repeats >= 1");
-        let new = Commit::read(&store, id)?;
+        let new = Commit::read(&store, runs.id())?;
         out.push(report(
             &store,
             case,
             picked.len(),
-            Some(touched(&parent, &new)),
-            &parent,
+            Some(&parent),
             &new,
-            id,
-            times,
-            &runs,
+            runs,
         )?);
     }
 
@@ -229,38 +234,26 @@ pub fn run(
     let changed: Vec<usize> = (0..rows).filter(|i| i % 20 < 3).collect();
     let mut whole = data::vectors(seed, rows, dims);
     let fresh = data::vectors(seed ^ 0x2, changed.len(), dims);
-    for (k, &i) in changed.iter().enumerate() {
-        whole[i * dims..][..dims].copy_from_slice(&fresh[k * dims..][..dims]);
+    for (&i, v) in changed.iter().zip(fresh.chunks_exact(dims)) {
+        whole[i * dims..][..dims].copy_from_slice(v);
     }
     drop(fresh);
     let whole: ScalarBuffer<f32> = whole.into();
-    let (mut times, mut runs, mut case_id) = (Vec::new(), Vec::new(), None);
+    let mut runs = Repeats::default();
     for r in 0..repeats {
         checkout(&store, "main", false, false)?;
         checkout(&store, &format!("85-same-{r}"), true, false)?;
         add(&store, &ids, whole.clone(), dims, &opts)?;
-        phases.take();
-        let t = Instant::now();
-        let id = commit(&store, &message(case))?;
-        times.push(t.elapsed().as_secs_f64());
-        runs.push(phases.take());
-        ensure!(
-            *case_id.get_or_insert(id) == id,
-            "{case}: commit ids differ across repeats"
-        );
+        runs.commit(&store, &phases, case)?;
     }
-    let id = case_id.expect("repeats >= 1");
-    let new = Commit::read(&store, id)?;
+    let new = Commit::read(&store, runs.id())?;
     out.push(report(
         &store,
         case,
         changed.len(),
-        Some(touched(&parent, &new)),
-        &parent,
+        Some(&parent),
         &new,
-        id,
-        times,
-        &runs,
+        runs,
     )?);
 
     drop(store);
@@ -273,52 +266,40 @@ pub fn run(
     })
 }
 
-/// Parent segments `new` doesn't reuse.
-fn touched(parent: &Commit, new: &Commit) -> usize {
-    let reused: HashSet<ObjectId> = new.manifest.iter().map(|e| e.id).collect();
-    parent
-        .manifest
-        .iter()
-        .filter(|e| !reused.contains(&e.id))
-        .count()
+/// Segments in `a`'s manifest that `b`'s doesn't have.
+fn missing_segments(a: &Commit, b: &Commit) -> usize {
+    let have: HashSet<ObjectId> = b.manifest.iter().map(|e| e.id).collect();
+    a.manifest.iter().filter(|e| !have.contains(&e.id)).count()
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Print and return one case; `parent` is None for the full commit.
 fn report(
     store: &Store,
     case: &str,
     rows: usize,
-    touched: Option<usize>,
-    parent: &Commit,
+    parent: Option<&Commit>,
     new: &Commit,
-    id: ObjectId,
-    times: Vec<f64>,
-    runs: &[Vec<(&'static str, Duration)>],
+    repeats: Repeats,
 ) -> Result<CommitCase> {
-    let old: HashSet<ObjectId> = parent.manifest.iter().map(|e| e.id).collect();
-    let written = if touched.is_none() {
-        new.manifest.len()
-    } else {
-        new.manifest.iter().filter(|e| !old.contains(&e.id)).count()
-    };
-    let mut shard_rows = 0;
+    let mut new_shard_rows = 0;
     for s in &new.shards {
-        if touched.is_none() || parent.shards.binary_search(s).is_err() {
-            shard_rows += Shard::open(store, *s)?.rows();
+        if parent.is_none_or(|p| p.shards.binary_search(s).is_err()) {
+            new_shard_rows += Shard::open(store, *s)?.rows();
         }
     }
-    let min_s = times.iter().copied().fold(f64::INFINITY, f64::min);
+    let commit = repeats.id().to_string()[..12].to_owned();
+    let min_s = repeats.times.iter().copied().fold(f64::INFINITY, f64::min);
     let c = CommitCase {
         case: case.to_owned(),
         rows,
-        touched,
-        parent_segments: parent.manifest.len(),
-        written,
-        new_shard_rows: shard_rows,
-        median_s: median(times),
+        touched: parent.map(|p| missing_segments(p, new)),
+        parent_segments: parent.unwrap_or(new).manifest.len(),
+        written: parent.map_or(new.manifest.len(), |p| missing_segments(new, p)),
+        new_shard_rows,
+        median_s: median(repeats.times),
         min_s,
-        commit: id.to_string()[..12].to_owned(),
-        phases_ms: phase_medians(runs),
+        commit,
+        phases_ms: phase_medians(&repeats.runs),
     };
     let touched = c
         .touched

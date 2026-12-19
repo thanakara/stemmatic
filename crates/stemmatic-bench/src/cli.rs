@@ -10,8 +10,6 @@
 //! command ran in more than one process.
 
 use std::fs::{self, File};
-#[cfg(windows)]
-use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -144,6 +142,7 @@ impl Job {
     /// Call right after spawn: a launcher starts its worker only after its own startup, and
     /// processes inherit the job.
     fn assign(child: &Child) -> Result<Self> {
+        use std::io;
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
         // SAFETY: no attributes and no name; `Job` closes the handle on drop.
