@@ -59,7 +59,8 @@ pub(crate) fn scan_refs(dir: &Path) -> Result<Vec<(String, ObjectId)>> {
 /// How a branch's tip relates to the current branch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Relation {
-    /// A promote commit on the current branch took this tip's vectors.
+    /// A promote commit on the current branch took this tip's vectors, and the branch still
+    /// serves its space (a rollback or a later promote to another space makes it `Contained`).
     Promoted,
     /// The tip is in the current branch's history (fast-forwarded into it, or left behind).
     Contained,
@@ -110,11 +111,16 @@ pub fn branch_list(store: &Store) -> Result<Vec<BranchInfo>> {
             upstreams: Vec::new(),
         });
     }
+    let current_space = current_tip
+        .map(|id| Commit::read(store, id))
+        .transpose()?
+        .map(|c| c.space);
     for (name, tip) in branches(store)? {
         let is_current = current.as_deref() == Some(name.as_str());
+        let commit = Commit::read(store, tip)?;
         let relation = if is_current {
             None
-        } else if promoted.contains(&tip) {
+        } else if promoted.contains(&tip) && current_space.as_ref() == Some(&commit.space) {
             Some(Relation::Promoted)
         } else if contained.contains(&tip) {
             Some(Relation::Contained)
@@ -123,7 +129,7 @@ pub fn branch_list(store: &Store) -> Result<Vec<BranchInfo>> {
         };
         out.push(BranchInfo {
             upstreams: history.upstreams(&remotes, &name, tip)?,
-            tip: Some((tip, Commit::read(store, tip)?)),
+            tip: Some((tip, commit)),
             name,
             current: is_current,
             relation,

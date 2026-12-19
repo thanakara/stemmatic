@@ -465,6 +465,17 @@ fn branch_list_relates_branches_to_the_current_one() {
     assert_eq!(row("other").relation, None);
     assert!(row("other").upstreams.is_empty());
 
+    // Rolled back, main serves model a again: model/b is only in its history. Promoted again
+    // (a single-parent commit, since its tip is already an ancestor), it's marked again.
+    rollback(&store, "HEAD~1", &at(6)).unwrap();
+    let rel = |name: &str| {
+        let list = branch_list(&store).unwrap();
+        list.into_iter().find(|b| b.name == name).unwrap().relation
+    };
+    assert_eq!(rel("model/b"), Some(Relation::Contained));
+    promote(&store, "model/b", &at(7)).unwrap();
+    assert_eq!(rel("model/b"), Some(Relation::Promoted));
+
     // An unborn current branch comes first, and nothing relates to it.
     checkout_orphan(&store, "next", false).unwrap();
     let list = branch_list(&store).unwrap();
