@@ -507,9 +507,9 @@ impl Repo {
         local: bool,
     ) -> PyResult<(String, Option<String>)> {
         let store = &self.store;
-        let m = Model::parse(model);
+        let model = Model::parse(model);
         let m = py
-            .detach(|| stemmatic_core::set_model(store, m, local, &stemmatic_hf::HubModels))
+            .detach(|| stemmatic_core::set_model(store, model, local, &stemmatic_hf::HubModels))
             .map_err(to_py)?;
         Ok((m.name, m.revision))
     }

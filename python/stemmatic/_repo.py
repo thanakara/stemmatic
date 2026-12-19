@@ -102,10 +102,10 @@ class Plan:
     deleted: list[str]
     unchanged: int
     all_stale: str | None
-    """Why every kept chunk is stale: "text_hash" / "source_hash" (the input has none of
-    that hash, but the commit records it), or
-    "unrecorded_text_hash" / "unrecorded_source_hash" (the input has that hash, but the commit
-    records none, e.g. its vectors were added without lineage)."""
+    """Why every kept chunk is stale: "text_hash" / "source_hash" (the input has none of that
+    hash, but the commit records it), or "unrecorded_text_hash" / "unrecorded_source_hash" (the
+    input has that hash, but the commit records none, e.g. its vectors were added without
+    lineage)."""
 
 
 @dataclass(frozen=True)
@@ -514,8 +514,8 @@ class Repo:
         """Point HEAD at branch `target`, or detach it at any other revision.
 
         `create` makes branch `target` at the current commit first (staged changes carry
-        over); `orphan` starts a branch with no commits and no model, e.g. for another model. Staged
-        changes are otherwise refused unless `force`, which discards them.
+        over); `orphan` starts a branch with no commits and no model, e.g. for another model.
+        Staged changes are otherwise refused unless `force`, which discards them.
         """
         return CheckoutResult(**self._inner.checkout(target, create, orphan, force))
 
