@@ -1026,13 +1026,13 @@ fn print_branches(rows: &[Row], verbose: bool) {
             None => groups.push((space, vec![row])),
         }
     }
-    if let Some(i) = groups.iter().position(|(_, g)| g.iter().any(|r| r.current)) {
-        let (space, mut group) = groups.remove(i);
-        if let Some(j) = group.iter().position(|r| r.current) {
-            let current = group.remove(j);
-            group.insert(0, current);
-        }
-        groups.insert(0, (space, group));
+    let current = groups
+        .iter()
+        .enumerate()
+        .find_map(|(i, (_, g))| Some((i, g.iter().position(|r| r.current)?)));
+    if let Some((i, j)) = current {
+        groups[i].1[..=j].rotate_right(1);
+        groups[..=i].rotate_right(1);
     }
 
     let plain: Vec<String> = groups.iter().map(|(s, _)| heading(*s, verbose)).collect();
