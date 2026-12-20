@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.1](https://github.com/thanakara/stemmatic/compare/v0.11.0...v0.11.1) - 2026-12-20
+
+### <!-- 2 -->Bug Fixes
+
+- *(branch)* mark promoted only while the current branch serves its space
+
+### <!-- 3 -->Refactoring
+
+- *(py)* simplify code changed since v0.10.1
+- *(core)* simplify code changed since v0.10.1
+- *(hf)* simplify code changed since v0.10.1
+- tidy branch grouping and the commit bench report
+- *(cli)* put the current branch first in one pass
+
 ## [0.11.0](https://github.com/thanakara/stemmatic/compare/v0.10.2...v0.11.0) - 2026-12-14
 
 ### <!-- 0 -->Features
