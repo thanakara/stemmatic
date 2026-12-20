@@ -47,20 +47,20 @@ impl Store {
     /// Commit a branch points to, or `None` if the branch has no commits yet.
     pub fn read_ref(&self, branch: &str) -> Result<Option<ObjectId>> {
         validate_branch(branch)?;
-        read_ref_file(&self.root().join("refs/heads").join(branch))
+        read_ref_file(&join_slashed(&self.heads_dir(), branch))
     }
 
     /// Last known commit of `branch` on `remote` (updated by fetch and push).
     pub fn read_remote_ref(&self, remote: &str, branch: &str) -> Result<Option<ObjectId>> {
         let dir = self.remote_refs_dir(remote)?;
         validate_branch(branch)?;
-        read_ref_file(&dir.join(branch))
+        read_ref_file(&join_slashed(&dir, branch))
     }
 
     pub fn write_remote_ref(&self, remote: &str, branch: &str, id: ObjectId) -> Result<()> {
         let dir = self.remote_refs_dir(remote)?;
         validate_branch(branch)?;
-        self.write_ref_file(&dir.join(branch), id)
+        self.write_ref_file(&join_slashed(&dir, branch), id)
     }
 
     /// Every tracking ref of `remote` as (branch, last known commit), sorted by branch.
@@ -78,18 +78,36 @@ impl Store {
     /// Point `branch` at `id`, atomically.
     pub fn write_ref(&self, branch: &str, id: ObjectId) -> Result<()> {
         validate_branch(branch)?;
-        self.write_ref_file(&self.root().join("refs/heads").join(branch), id)
+        self.write_ref_file(&join_slashed(&self.heads_dir(), branch), id)
+    }
+
+    /// `refs/heads`.
+    pub(crate) fn heads_dir(&self) -> PathBuf {
+        join_slashed(self.root(), "refs/heads")
+    }
+
+    /// `refs/remotes`.
+    pub(crate) fn remotes_dir(&self) -> PathBuf {
+        join_slashed(self.root(), "refs/remotes")
     }
 
     /// `refs/remotes/<remote>`, after checking the remote name.
     fn remote_refs_dir(&self, remote: &str) -> Result<PathBuf> {
         validate_remote(remote)?;
-        Ok(self.root().join("refs/remotes").join(remote))
+        Ok(self.remotes_dir().join(remote))
     }
 
     fn write_ref_file(&self, path: &Path, id: ObjectId) -> Result<()> {
         self.write_atomic(path, format!("{id}\n").as_bytes())
     }
+}
+
+/// `dir` joined with each `/`-separated component of `rel` (a ref name, an object key), so a
+/// path shown in an error uses one separator throughout (`refs\heads\model\a` on Windows).
+pub(crate) fn join_slashed(dir: &Path, rel: &str) -> PathBuf {
+    let mut path = dir.to_path_buf();
+    path.extend(rel.split('/'));
+    path
 }
 
 /// The commit in ref file `path`, or `None` if there is no such file: nothing there, a file
@@ -128,7 +146,7 @@ pub(crate) fn empty_ref_dir(path: PathBuf) -> Error {
 /// Delete ref `name` below `dir` (missing is fine), then the directories a nested name leaves
 /// empty (`model/a` → `model/`).
 pub(crate) fn remove_ref_file(dir: &Path, name: &str) -> Result<()> {
-    let path = dir.join(name);
+    let path = join_slashed(dir, name);
     match fs::remove_file(&path) {
         Ok(()) => {}
         Err(e) if e.kind() == ErrorKind::NotFound => {}

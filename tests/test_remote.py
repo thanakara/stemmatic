@@ -92,7 +92,7 @@ def test_non_fast_forward_and_diverged(pair: tuple[stemmatic.Repo, stemmatic.Rep
     a.add(ids(5, start=200), embeddings(5, seed=2))
     ours = a.commit("a")
 
-    with pytest.raises(stemmatic.NonFastForwardError, match="fetch first"):
+    with pytest.raises(stemmatic.NonFastForwardError, match="is not an ancestor"):
         a.push(progress=False)
     assert issubclass(stemmatic.NonFastForwardError, stemmatic.RemoteError)
     assert a.push(force=True, progress=False).new == ours

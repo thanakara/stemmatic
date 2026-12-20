@@ -347,7 +347,10 @@ fn push_pull_fetch_through_a_directory_remote() {
     ok(a.path(), &["rm", "b"]);
     ok(a.path(), &["commit", "-m", "drop b"]);
     let err = fails(a.path(), &["push"], 1);
-    assert!(err.contains("fetch first, or --force"), "{err}");
+    assert_eq!(
+        err,
+        "error: rejected: origin/main is not an ancestor of the local branch\n"
+    );
     assert!(ok(a.path(), &["push", "--force"]).contains("(forced)"));
     let err = fails(b.path(), &["pull"], 1);
     assert!(err.contains("have diverged"), "{err}");
@@ -364,6 +367,9 @@ fn push_pull_fetch_through_a_directory_remote() {
     );
     let err = fails(a.path(), &["push", "nope"], 1);
     assert!(err.contains("unknown remote"), "{err}");
+    // A branch that doesn't exist isn't an unborn one.
+    let err = fails(a.path(), &["push", "origin", "nope"], 1);
+    assert_eq!(err, "error: no branch \"nope\"\n");
 }
 
 #[test]
@@ -659,7 +665,7 @@ fn promote_notes_lost_lineage_and_rollback_goes_back() {
     );
     let out = ok(d, &["rollback", "HEAD~1"]);
     assert!(
-        out.ends_with("(rolled back to HEAD~1; now m1; +0 / -1 ids vs main)\n"),
+        out.ends_with("(rolled back to HEAD~1; now m1@r1; +0 / -1 ids vs main)\n"),
         "{out}"
     );
     assert!(
@@ -750,4 +756,74 @@ fn rm_from_reads_ids_like_add() {
     fs::write(d.join("blank.txt"), b"c\n\n").unwrap();
     let err = fails(d, &["rm", "--from", "blank.txt"], 1);
     assert!(err.contains("blank.txt: line 2: empty id"), "{err}");
+}
+
+/// An error says each fact once: the OS text of a missing file isn't repeated as its cause.
+#[test]
+fn a_missing_file_is_reported_once() {
+    let dir = workspace();
+    let d = dir.path();
+    for args in [
+        &["rm", "--from", "missing.txt"][..],
+        &["add", "missing.npy"],
+    ] {
+        let err = fails(d, args, 1);
+        assert_eq!(err.lines().count(), 1, "{err}");
+        assert!(err.starts_with("error: missing."), "{err}");
+    }
+}
+
+/// A local remote's path is printed as a path: absolute, without escaped separators.
+#[test]
+fn a_missing_remote_directory_is_named_by_its_path() {
+    let dir = workspace();
+    let d = dir.path();
+    ok(d, &["remote", "add", "typo", "sub/../nope"]);
+    let path = std::path::absolute(d.join("sub/../nope")).unwrap();
+    assert_eq!(
+        fails(d, &["fetch", "typo"], 1),
+        format!("error: remote {}: no such directory\n", path.display())
+    );
+}
+
+/// Every fast-forward that changes the branch's model says so, with the revisions.
+#[test]
+fn fast_forwards_report_a_model_change() {
+    let dir = workspace();
+    let d = dir.path();
+    ok(d, &["add", "vectors.npy"]);
+    ok(d, &["commit", "-m", "one"]);
+    ok(d, &["branch", "main2"]);
+    ok(d, &["checkout", "--orphan", "big"]);
+    configure(d, "m@r2");
+    ok(d, &["add", "vectors.npy"]);
+    ok(d, &["commit", "-m", "big"]);
+    ok(d, &["branch", "cand", "main"]);
+    ok(d, &["checkout", "cand"]);
+    let out = ok(d, &["promote", "big"]);
+    assert!(
+        out.contains("(promoted big; now m@r2; +0 / -0 ids vs cand)"),
+        "{out}"
+    );
+
+    ok(d, &["checkout", "main"]);
+    let out = ok(d, &["merge", "--ff-only", "cand"]);
+    assert!(
+        out.ends_with(
+            " (fast-forward)\nmain: model changed m@r1 -> m@r2 (embed queries with the new model)\n"
+        ),
+        "{out}"
+    );
+    ok(d, &["checkout", "main2"]);
+    let out = ok(d, &["promote", "cand"]);
+    assert!(
+        out.ends_with("main2: model changed m@r1 -> m@r2 (embed queries with the new model)\n"),
+        "{out}"
+    );
+    // The same model: no line.
+    ok(d, &["branch", "same"]);
+    ok(d, &["rm", "a"]);
+    ok(d, &["commit", "-m", "drop a"]);
+    ok(d, &["checkout", "same"]);
+    assert!(!ok(d, &["merge", "--ff-only", "main2"]).contains("model changed"));
 }

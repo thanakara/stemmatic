@@ -107,12 +107,12 @@ def test_promote_push_pull_and_push_delete(tmp_path: Path) -> None:
 
     out = stem(a, "promote", "model/large")
     assert out.returncode == 0, out.stderr
-    assert "(promoted model/large; now large; +0 / -0 ids vs main)" in out.stdout
+    assert "(promoted model/large; now large@r1; +0 / -0 ids vs main)" in out.stdout
     assert "already has model/large's vectors" in stem(a, "promote", "model/large").stdout
     assert stem(a, "push").returncode == 0  # no -f
     out = stem(b, "pull")
     assert "(fast-forward;" in out.stdout
-    assert "main: model changed small -> large" in out.stdout
+    assert "main: model changed small@r1 -> large@r1" in out.stdout
 
     assert stem(a, "branch", "-d", "model/large").returncode == 0
     out = stem(a, "push", "--delete", "origin", "model/large")

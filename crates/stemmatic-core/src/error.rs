@@ -32,7 +32,8 @@ pub enum Error {
     #[error("remote {0:?} already exists")]
     RemoteExists(String),
 
-    #[error("remote {remote:?}: {message}")]
+    /// `remote` is a remote's name, or its url or path where the name isn't known.
+    #[error("remote {remote}: {message}")]
     Remote { remote: String, message: String },
 
     /// A model that can't be configured: not on the Hub, a revision that doesn't resolve, no
@@ -40,9 +41,7 @@ pub enum Error {
     #[error("model {model:?}: {message}")]
     Model { model: String, message: String },
 
-    #[error(
-        "rejected: {remote}/{branch} is not an ancestor of the local branch (fetch first, or --force)"
-    )]
+    #[error("rejected: {remote}/{branch} is not an ancestor of the local branch")]
     NonFastForward { remote: String, branch: String },
 
     #[error("rejected: {branch} on {remote} changed while this push ran")]
@@ -62,7 +61,7 @@ pub enum Error {
     UnknownBranch(String),
     #[error("cannot delete the current branch {0:?}")]
     CurrentBranch(String),
-    #[error("branch {0:?} is not merged into any other branch (use -D to delete it anyway)")]
+    #[error("branch {0:?} is not merged into any other branch")]
     BranchNotMerged(String),
     #[error("there are staged changes")]
     IndexNotEmpty,

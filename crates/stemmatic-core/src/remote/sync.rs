@@ -78,9 +78,13 @@ pub fn push(
     force: bool,
     progress: &dyn Progress,
 ) -> Result<PushReport> {
-    let new = store
-        .read_ref(branch)?
-        .ok_or_else(|| Error::UnbornBranch(branch.to_owned()))?;
+    let Some(new) = store.read_ref(branch)? else {
+        return Err(if store.head()? == Head::Branch(branch.to_owned()) {
+            Error::UnbornBranch(branch.to_owned())
+        } else {
+            Error::UnknownBranch(branch.to_owned())
+        });
+    };
     clear_tracking_path(store, name, remote, branch)?;
     let old = remote.read_ref(branch)?;
     let mut report = PushReport {

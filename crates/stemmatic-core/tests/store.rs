@@ -1,5 +1,6 @@
 use std::fs;
 use std::io::Write;
+use std::path::PathBuf;
 
 use stemmatic_core::{Error, Head, ObjectId, ObjectKind, ObjectWriter, Store};
 
@@ -81,6 +82,17 @@ fn damaged_ref_names_its_file() {
             "{err}"
         );
     }
+
+    // A nested ref's path is printed with one separator throughout.
+    store.write_ref("model/a", id).unwrap();
+    let rel: PathBuf = ["refs", "heads", "model", "a"].iter().collect();
+    fs::write(store.root().join(&rel), "garbage\n").unwrap();
+    let err = store.read_ref("model/a").unwrap_err().to_string();
+    let want = format!(
+        "{}: doesn't hold a commit id",
+        store.root().join(&rel).display()
+    );
+    assert!(err.ends_with(&want), "{err}");
 }
 
 #[test]

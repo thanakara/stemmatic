@@ -154,7 +154,9 @@ impl Store {
         if path.contains("://") {
             return None;
         }
-        Some(self.root.parent().unwrap_or(Path::new("")).join(path))
+        let joined = self.root.parent().unwrap_or(Path::new("")).join(path);
+        // Normalized for messages (on Windows also `..` and `/`); lexical, no I/O.
+        Some(std::path::absolute(&joined).unwrap_or(joined))
     }
 
     pub fn add_remote(&self, name: &str, url: &str) -> Result<()> {
@@ -200,7 +202,7 @@ impl Store {
             return Err(Error::UnknownRemote(name.to_owned()));
         }
         self.write_config(&config)?;
-        let dir = self.root.join("refs/remotes").join(name);
+        let dir = self.remotes_dir().join(name);
         match fs::remove_dir_all(&dir) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).at(&dir),
             _ => Ok(()),

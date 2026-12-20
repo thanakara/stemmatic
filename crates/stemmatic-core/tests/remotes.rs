@@ -62,8 +62,10 @@ fn relative_local_urls_are_from_the_store_folder() {
     // The same from a subfolder: the process's current directory plays no part.
     for store in [store, Store::discover(&work.join("sub")).unwrap()] {
         let url = |name| PathBuf::from(store.remote_url(name).unwrap());
-        assert_eq!(url("origin"), work.join("../r"));
-        assert_eq!(url("file"), work.join("../r2"));
+        // Absolute (on Windows also with `..` resolved), so messages show a plain path.
+        let abs_of = |p: PathBuf| std::path::absolute(p).unwrap();
+        assert_eq!(url("origin"), abs_of(work.join("../r")));
+        assert_eq!(url("file"), abs_of(work.join("../r2")));
         assert_eq!(url("abs"), abs);
         assert_eq!(store.remote_url("hub").unwrap(), "hf://buckets/me/b");
         // Listed as written.

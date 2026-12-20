@@ -563,7 +563,7 @@ fn fetch_of_a_commit_missing_on_the_remote_says_so() {
     let err = fetch(&s.b, "origin", &s.remote, false, &NoProgress).unwrap_err();
     assert_eq!(
         err.to_string(),
-        format!("remote \"origin\": object {tip} (json) is missing on the remote")
+        format!("remote origin: object {tip} (json) is missing on the remote")
     );
     assert_eq!(s.b.read_remote_ref("origin", "main").unwrap(), None);
 }

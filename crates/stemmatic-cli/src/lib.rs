@@ -288,10 +288,16 @@ where
     match execute(cli.command) {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("error: {e}");
+            let mut said = e.to_string();
+            eprintln!("error: {said}");
+            // A cause the message already carries (an I/O error's OS text) isn't repeated.
             let mut source = std::error::Error::source(&e);
             while let Some(cause) = source {
-                eprintln!("  caused by: {cause}");
+                let text = cause.to_string();
+                if !said.contains(&text) {
+                    eprintln!("  caused by: {text}");
+                    said.push_str(&text);
+                }
                 source = cause.source();
             }
             if let Error::Diverged { upstream, .. } = &e {
@@ -368,12 +374,33 @@ fn connect(store: &Store, name: &str) -> stemmatic_core::Result<Box<dyn stemmati
     stemmatic_hf::connect(&store.remote_url(name)?)
 }
 
-/// A commit's model name, or its width when no model was recorded.
+/// A commit's model (`name@rev`), or its width when no model was recorded.
 fn model_name(c: &Commit) -> String {
     match &c.space.space.model {
-        Some(m) => m.name.clone(),
+        Some(m) => m.to_string(),
         None => format!("{}-d vectors", c.space.space.dims),
     }
+}
+
+/// After a fast-forward (pull, merge, promote) from `old` to `new`: say so when the branch's
+/// model changed.
+fn model_change(
+    store: &Store,
+    branch: &str,
+    old: Option<stemmatic_core::ObjectId>,
+    new: stemmatic_core::ObjectId,
+) -> stemmatic_core::Result<()> {
+    let Some(old) = old.filter(|&old| old != new) else {
+        return Ok(());
+    };
+    let (a, b) = (
+        model_name(&Commit::read(store, old)?),
+        model_name(&Commit::read(store, new)?),
+    );
+    if a != b {
+        println!("{branch}: model changed {a} -> {b} (embed queries with the new model)");
+    }
+    Ok(())
 }
 
 /// `old..new`, or `new branch at new`.
@@ -436,6 +463,9 @@ fn switch_to(
             format!("{done} {revision}; now {model}{delta}")
         };
         println!("{}: {} ({how})", p.branch, moved(p.old, p.new));
+        if p.fast_forward {
+            model_change(&store, &p.branch, p.old, p.new)?;
+        }
     }
     for kind in &p.lost_hashes {
         println!("note: {revision} records no {}", kind.name());
@@ -515,17 +545,7 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
                     r.fetch.objects,
                     size(r.fetch.bytes)
                 );
-                if let Some(old) = r.old {
-                    let (a, b) = (Commit::read(&store, old)?, Commit::read(&store, r.new)?);
-                    if a.space.fingerprint != b.space.fingerprint {
-                        println!(
-                            "{}: model changed {} -> {} (embed queries with the new model)",
-                            r.branch,
-                            model_name(&a),
-                            model_name(&b)
-                        );
-                    }
-                }
+                model_change(&store, &r.branch, r.old, r.new)?;
             }
         }
         Command::Promote { revision, message } => switch_to(&revision, message, false)?,
@@ -603,11 +623,13 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
                     "only fast-forward merges are supported; pass --ff-only".into(),
                 ));
             }
-            let m = stemmatic_core::merge_ff_only(&open()?, &revision)?;
+            let store = open()?;
+            let m = stemmatic_core::merge_ff_only(&store, &revision)?;
             if m.up_to_date() {
                 println!("{}: already up to date", m.branch);
             } else {
                 println!("{}: {} (fast-forward)", m.branch, moved(m.old, m.new));
+                model_change(&store, &m.branch, m.old, m.new)?;
             }
         }
         Command::Gc { dry_run } => {

@@ -88,9 +88,9 @@ pub fn gc(store: &Store, dry_run: bool) -> Result<GcReport> {
 /// Commits every ref points to: local branches, remote-tracking refs, and a detached HEAD. A
 /// ref that can't be read (HEAD's branch included) is an error, never a branch left out.
 fn roots(store: &Store) -> Result<Vec<ObjectId>> {
-    let mut refs = scan_refs(&store.root().join("refs/heads"))?;
+    let mut refs = scan_refs(&store.heads_dir())?;
     // One scan per remote: a remote's own directory may be empty (all its branches deleted).
-    let remotes = store.root().join("refs/remotes");
+    let remotes = store.remotes_dir();
     match fs::read_dir(&remotes) {
         Ok(entries) => {
             for entry in entries {

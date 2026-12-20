@@ -14,7 +14,7 @@ use crate::error::{Error, IoContext, Result};
 use crate::gc::sweep_tmp;
 use crate::id::ObjectId;
 use crate::object::ObjectKind;
-use crate::refs::{read_ref_file, remove_ref_file, validate_branch};
+use crate::refs::{join_slashed, read_ref_file, remove_ref_file, validate_branch};
 use crate::store::Store;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -35,7 +35,15 @@ impl LocalRemote {
     }
 
     fn heads(&self) -> PathBuf {
-        self.root.join("refs/heads")
+        join_slashed(&self.root, "refs/heads")
+    }
+
+    fn head_path(&self, branch: &str) -> PathBuf {
+        join_slashed(&self.heads(), branch)
+    }
+
+    fn object_path(&self, obj: ObjectRef) -> PathBuf {
+        join_slashed(&self.root, &object_key(obj))
     }
 
     /// Hold `<root>/lock` while a ref is read and replaced, so two pushes can't both see the
@@ -90,7 +98,7 @@ impl Remote for LocalRemote {
 
     fn read_ref(&self, branch: &str) -> Result<Option<ObjectId>> {
         validate_branch(branch)?;
-        read_ref_file(&self.heads().join(branch))
+        read_ref_file(&self.head_path(branch))
     }
 
     fn put_objects(
@@ -104,7 +112,7 @@ impl Remote for LocalRemote {
         sweep_tmp(&self.root.join("tmp"), false)?;
         progress.start(objects.len(), local_size(store, objects)?);
         let copy = |&obj: &ObjectRef| -> Result<()> {
-            let dest = self.root.join(object_key(obj));
+            let dest = self.object_path(obj);
             if dest.is_file() {
                 return Ok(());
             }
@@ -134,7 +142,7 @@ impl Remote for LocalRemote {
     ) -> Result<bool> {
         validate_branch(branch)?;
         let _lock = self.lock()?;
-        let path = self.heads().join(branch);
+        let path = self.head_path(branch);
         let current = read_ref_file(&path)?;
         if current != old && current != Some(new) {
             return Ok(false);
@@ -152,7 +160,7 @@ impl Remote for LocalRemote {
     fn delete_ref(&self, branch: &str, old: ObjectId) -> Result<bool> {
         validate_branch(branch)?;
         let _lock = self.lock()?;
-        match read_ref_file(&self.heads().join(branch))? {
+        match read_ref_file(&self.head_path(branch))? {
             Some(id) if id != old => Ok(false),
             _ => remove_ref_file(&self.heads(), branch).map(|()| true),
         }
@@ -166,13 +174,13 @@ impl Remote for LocalRemote {
     ) -> Result<()> {
         let sizes: u64 = objects
             .iter()
-            .map(|&obj| fs::metadata(self.root.join(object_key(obj))).map_or(0, |m| m.len()))
+            .map(|&obj| fs::metadata(self.object_path(obj)).map_or(0, |m| m.len()))
             .sum();
         progress.start(objects.len(), sizes);
         objects
             .par_iter()
             .try_for_each(|&(id, kind)| -> Result<()> {
-                let src = self.root.join(object_key((id, kind)));
+                let src = self.object_path((id, kind));
                 let tmp = store.tmp_path();
                 let bytes = fs::copy(&src, &tmp).at(&src)?;
                 store.import_object(&tmp, id, kind)?;

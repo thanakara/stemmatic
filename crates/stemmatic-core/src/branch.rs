@@ -26,7 +26,7 @@ use crate::store::Store;
 
 /// Every local branch with its commit, sorted by name.
 pub fn branches(store: &Store) -> Result<Vec<(String, ObjectId)>> {
-    scan_refs(&store.root().join("refs/heads"))
+    scan_refs(&store.heads_dir())
 }
 
 /// Every ref file below `dir` as (`/`-joined relative name, commit), sorted by name. Names that
@@ -227,7 +227,7 @@ pub fn delete_branch(store: &Store, name: &str, force: bool) -> Result<ObjectId>
             return Err(Error::BranchNotMerged(name.to_owned()));
         }
     }
-    remove_ref_file(&store.root().join("refs/heads"), name)?;
+    remove_ref_file(&store.heads_dir(), name)?;
     store.remove_branch_config(name)?;
     Ok(id)
 }
