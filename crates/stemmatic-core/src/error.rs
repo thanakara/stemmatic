@@ -1,5 +1,8 @@
 use std::path::{Path, PathBuf};
 
+use crate::id::ObjectId;
+use crate::object::ObjectKind;
+
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
@@ -106,6 +109,13 @@ pub enum Error {
     SpaceMismatch(String),
     #[error("corrupt {}: {message}", path.display())]
     Corrupt { path: PathBuf, message: String },
+    /// An object something points to is not in the store (Python: CorruptError).
+    #[error("object {} is missing", path.display())]
+    MissingObject {
+        id: ObjectId,
+        kind: ObjectKind,
+        path: PathBuf,
+    },
     #[error(transparent)]
     Arrow(#[from] arrow_schema::ArrowError),
 }

@@ -116,6 +116,68 @@ fn ids_with_line_breaks_are_rejected_at_add() {
     }
 }
 
+/// A deleted shard, segment or commit is "object <path> is missing", not a raw OS error, on
+/// every read path (vectors, export, commit, log).
+#[test]
+fn missing_objects_are_named() {
+    let (dir, store) = tmp_store();
+    add_docs(&store, &[1, 2, 3], 0.0);
+    commit_now(&store, 1);
+    let head = resolve(&store, "HEAD").unwrap();
+    let c1 = stemmatic_core::Commit::read(&store, head).unwrap();
+    let missing = |r: stemmatic_core::Result<_>, id, kind| match r {
+        Err(Error::MissingObject {
+            id: i,
+            kind: k,
+            path,
+        }) => {
+            assert_eq!((i, k), (id, kind));
+            assert_eq!(path, store.object_path(id, kind));
+        }
+        Err(e) => panic!("{e}"),
+        Ok(_) => panic!("no error"),
+    };
+
+    let shard = c1.shards[0];
+    let shard_path = store.object_path(shard, ObjectKind::Arrow);
+    let bytes = std::fs::read(&shard_path).unwrap();
+    std::fs::remove_file(&shard_path).unwrap();
+    missing(vectors(&store, head).map(|_| ()), shard, ObjectKind::Arrow);
+    let (npy, ids) = (dir.path().join("o.npy"), dir.path().join("o.txt"));
+    missing(
+        export(&store, head, &npy, &ids).map(|_| ()),
+        shard,
+        ObjectKind::Arrow,
+    );
+    add_docs(&store, &[2], 9.0); // re-embeds a row of a kept shard: commit reads the others
+    let opts = CommitOptions {
+        message: "m".into(),
+        created_at: Some(2),
+    };
+    missing(commit(&store, &opts).map(|_| ()), shard, ObjectKind::Arrow);
+    std::fs::write(&shard_path, bytes).unwrap();
+
+    let segment = c1.manifest[0].id;
+    std::fs::remove_file(store.object_path(segment, ObjectKind::Arrow)).unwrap();
+    missing(
+        vectors(&store, head).map(|_| ()),
+        segment,
+        ObjectKind::Arrow,
+    );
+
+    std::fs::remove_file(store.object_path(head, ObjectKind::Json)).unwrap();
+    missing(
+        stemmatic_core::Commit::read(&store, head).map(|_| ()),
+        head,
+        ObjectKind::Json,
+    );
+    let err = vectors(&store, head).unwrap_err().to_string();
+    assert!(
+        err.starts_with("object ") && err.ends_with(" is missing"),
+        "{err}"
+    );
+}
+
 #[test]
 fn mismatched_shard_is_reported_not_served() {
     let (_dir, store) = tmp_store();

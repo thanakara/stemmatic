@@ -217,13 +217,20 @@ fn fetch_locked(
         .collect();
     remote.get_objects(store, &commits, &NoProgress)?;
 
+    let missing = |id: ObjectId, kind: ObjectKind| Error::Remote {
+        remote: name.to_owned(),
+        message: format!("object {} ({}) is missing on the remote", id, kind.ext()),
+    };
+    // Every commit the remote has is here now, so one the walk can't find isn't on it either.
     let tips: Vec<ObjectId> = refs.iter().map(|&(_, id)| id).collect();
-    let data = reachable(store, &tips, |_| false, |(id, kind)| !store.has(id, kind))?;
+    let data = reachable(store, &tips, |_| false, |(id, kind)| !store.has(id, kind)).map_err(
+        |e| match e {
+            Error::MissingObject { id, kind, .. } => missing(id, kind),
+            e => e,
+        },
+    )?;
     if let Some(&(id, kind)) = data.iter().find(|obj| !available.contains(obj)) {
-        return Err(Error::Remote {
-            remote: name.to_owned(),
-            message: format!("object {} ({}) is missing on the remote", id, kind.ext()),
-        });
+        return Err(missing(id, kind));
     }
     remote.get_objects(store, &data, progress)?;
     report.objects = commits.len() + data.len();

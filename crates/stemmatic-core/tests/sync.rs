@@ -552,6 +552,22 @@ fn corrupt_remote_object_is_rejected_on_fetch() {
     assert_eq!(s.b.read_remote_ref("origin", "main").unwrap(), None);
 }
 
+/// A remote branch whose commit the remote lacks: fetch says so, naming the commit, instead
+/// of an OS error about a local path.
+#[test]
+fn fetch_of_a_commit_missing_on_the_remote_says_so() {
+    let s = setup();
+    let tip = add_commit(&s.a, 0..10, 0.0, 1);
+    push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap();
+    std::fs::remove_file(s.remote.root().join(object_key((tip, ObjectKind::Json)))).unwrap();
+    let err = fetch(&s.b, "origin", &s.remote, false, &NoProgress).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!("remote \"origin\": object {tip} (json) is missing on the remote")
+    );
+    assert_eq!(s.b.read_remote_ref("origin", "main").unwrap(), None);
+}
+
 /// A remote ref damaged into a directory isn't a branch gone from the remote: fetch fails
 /// naming it, and the tracking ref stays, `prune` or not.
 #[test]

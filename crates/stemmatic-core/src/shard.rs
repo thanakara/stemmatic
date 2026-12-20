@@ -3,7 +3,6 @@
 //! Uncompressed on purpose: floats barely compress, and uncompressed IPC can be memory-mapped
 //! and read with no copy.
 
-use std::fs::File;
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
@@ -135,7 +134,7 @@ pub struct Shard {
 impl Shard {
     pub fn open(store: &Store, id: ObjectId) -> Result<Self> {
         let path = store.object_path(id, ObjectKind::Arrow);
-        let file = File::open(&path).at(&path)?;
+        let file = store.open_object(id, ObjectKind::Arrow)?;
         // SAFETY: objects are write-once and never modified in place (Design §2.1). stemmatic only
         // creates files by rename, so the mapped bytes cannot change while mapped.
         let mmap = unsafe { Mmap::map(&file) }.at(&path)?;

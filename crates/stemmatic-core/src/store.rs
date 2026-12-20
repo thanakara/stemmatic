@@ -98,6 +98,9 @@ impl Store {
                 supported: FORMAT_VERSION,
             });
         }
+        // Copy tools drop empty directories, and every write stages in `tmp/`. Best effort:
+        // a read-only store still opens for reading.
+        let _ = fs::create_dir_all(store.root.join("tmp"));
         Ok(store)
     }
 

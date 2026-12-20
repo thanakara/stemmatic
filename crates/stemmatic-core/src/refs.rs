@@ -97,7 +97,14 @@ impl Store {
 /// A directory with no ref in it is an error ([`empty_ref_dir`]).
 pub(crate) fn read_ref_file(path: &Path) -> Result<Option<ObjectId>> {
     match fs::read_to_string(path) {
-        Ok(text) => text.trim_end().parse().map(Some),
+        Ok(text) => text
+            .trim_end()
+            .parse()
+            .map(Some)
+            .map_err(|_| Error::Corrupt {
+                path: path.to_path_buf(),
+                message: "doesn't hold a commit id".into(),
+            }),
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(None),
         Err(_) if path.is_dir() => {
             if crate::branch::scan_refs(path)?.is_empty() {

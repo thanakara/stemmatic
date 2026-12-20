@@ -532,7 +532,7 @@ fn keep_identical(store: &Store, mut pairs: Vec<(&mut Location, Location)>) -> R
         }
         let file = match files.entry(loc.shard) {
             Entry::Occupied(f) => f.into_mut(),
-            Entry::Vacant(v) => v.insert(File::open(path()).at(&path())?),
+            Entry::Vacant(v) => v.insert(store.open_object(loc.shard, ObjectKind::Arrow)?),
         };
         buf.resize(row_bytes, 0);
         match read_exact_at(file, buf, offset + (loc.row as usize * row_bytes) as u64) {
@@ -643,7 +643,7 @@ fn read_rows(
     rows: impl ExactSizeIterator<Item = u32>,
 ) -> Result<Vec<f32>> {
     let path = store.object_path(id, ObjectKind::Arrow);
-    let file = File::open(&path).at(&path)?;
+    let file = store.open_object(id, ObjectKind::Arrow)?;
     let row_bytes = shard.dims() * 4;
     let mut values = vec![0f32; rows.len() * shard.dims()];
     // SAFETY: a byte view of the f32 buffer; any bytes are a valid f32. Shards store

@@ -190,7 +190,7 @@ fn to_py(e: Error) -> PyErr {
     match e {
         Error::NotARepo(_) => NotARepoError::new_err(msg),
         Error::Locked(_) => LockedError::new_err(msg),
-        Error::Corrupt { .. } => CorruptError::new_err(msg),
+        Error::Corrupt { .. } | Error::MissingObject { .. } => CorruptError::new_err(msg),
         Error::NonFastForward { .. } | Error::RemoteMoved { .. } => {
             NonFastForwardError::new_err(msg)
         }

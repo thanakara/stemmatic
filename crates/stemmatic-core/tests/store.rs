@@ -54,6 +54,35 @@ fn open_and_discover() {
     ));
 }
 
+/// A copy tool that drops empty directories loses `tmp/`: opening the store brings it back, so
+/// writes (objects, refs) work again.
+#[test]
+fn open_recreates_a_missing_tmp_dir() {
+    let (dir, store) = tmp_store();
+    fs::remove_dir(store.root().join("tmp")).unwrap();
+    assert!(store.put(ObjectKind::Json, b"{}").is_err());
+    let store = Store::open(dir.path()).unwrap();
+    let id = store.put(ObjectKind::Json, b"{}").unwrap();
+    store.write_ref("main", id).unwrap();
+}
+
+/// A ref that doesn't parse (a BOM, garbage) is a CorruptError naming the ref file.
+#[test]
+fn damaged_ref_names_its_file() {
+    let (_dir, store) = tmp_store();
+    let id = store.put(ObjectKind::Json, b"{}").unwrap();
+    store.write_ref("main", id).unwrap();
+    let path = store.root().join("refs/heads/main");
+    for bad in [format!("\u{feff}{id}\n"), "garbage\n".to_owned()] {
+        fs::write(&path, bad).unwrap();
+        let err = store.read_ref("main").unwrap_err();
+        assert!(
+            matches!(&err, Error::Corrupt { path: p, .. } if *p == path),
+            "{err}"
+        );
+    }
+}
+
 #[test]
 fn rejects_unknown_format_version() {
     let (dir, store) = tmp_store();

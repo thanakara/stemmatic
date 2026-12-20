@@ -143,6 +143,19 @@ def test_errors_map_to_exception_classes(
     assert issubclass(stemmatic.RevisionError, stemmatic.StemmaticError)
 
 
+def test_damaged_store_files_are_corrupt_errors(repo: stemmatic.Repo, tmp_path: Path) -> None:
+    repo.add(ids(3), embeddings(3))
+    repo.commit("one")
+    for shard in (tmp_path / ".stem/objects").rglob("*.arrow"):
+        shard.unlink()
+    with pytest.raises(stemmatic.CorruptError, match=r"object .+ is missing$"):
+        repo.vectors()
+    ref = tmp_path / ".stem/refs/heads/main"
+    ref.write_bytes(b"\xef\xbb\xbf" + ref.read_bytes())
+    with pytest.raises(stemmatic.CorruptError, match=r"main: doesn't hold a commit id$"):
+        repo.vectors()
+
+
 def test_remotes(repo: stemmatic.Repo) -> None:
     assert repo.remotes() == {}
     repo.remote_add("origin", "hf://buckets/me/b")

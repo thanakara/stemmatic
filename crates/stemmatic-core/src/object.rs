@@ -4,10 +4,10 @@
 //! to `objects/<h[0:2]>/<h[2:]>.<ext>`. Writing an object that already exists is a no-op.
 
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter, Read, Write};
 use std::path::PathBuf;
 
-use crate::error::{IoContext, Result};
+use crate::error::{Error, IoContext, Result};
 use crate::id::ObjectId;
 use crate::store::Store;
 
@@ -136,7 +136,22 @@ impl Store {
     }
 
     pub fn read(&self, id: ObjectId, kind: ObjectKind) -> Result<Vec<u8>> {
+        let mut file = self.open_object(id, kind)?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)
+            .at(&self.object_path(id, kind))?;
+        Ok(bytes)
+    }
+
+    /// Open object `id`; one that isn't there is [`Error::MissingObject`].
+    pub fn open_object(&self, id: ObjectId, kind: ObjectKind) -> Result<File> {
         let path = self.object_path(id, kind);
-        fs::read(&path).at(&path)
+        match File::open(&path) {
+            Ok(file) => Ok(file),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                Err(Error::MissingObject { id, kind, path })
+            }
+            Err(e) => Err(e).at(&path),
+        }
     }
 }

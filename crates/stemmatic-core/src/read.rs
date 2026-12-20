@@ -306,7 +306,7 @@ fn read_runs<'a>(
         let path = store.object_path(id, ObjectKind::Arrow);
         let file = match inputs.entry(id) {
             Entry::Occupied(f) => f.into_mut(),
-            Entry::Vacant(v) => v.insert(File::open(&path).at(&path)?),
+            Entry::Vacant(v) => v.insert(store.open_object(id, ObjectKind::Arrow)?),
         };
         let offset = shard.data_offset() + (first * row_bytes) as u64;
         read_exact_at(file, &mut buf[start * row_bytes..end * row_bytes], offset).at(&path)?;
