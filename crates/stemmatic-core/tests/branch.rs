@@ -550,6 +550,37 @@ fn branch_list_relates_branches_to_the_current_one() {
 }
 
 #[test]
+fn promoted_mark_follows_the_latest_switch_in_one_space() {
+    let (_dir, store) = tmp_store();
+    commit_one(&store, "a", 1);
+    for (n, cand) in [(10, "cand"), (11, "cand2")] {
+        checkout(&store, cand, true, false).unwrap();
+        commit_one(&store, cand, n);
+        checkout(&store, "main", false, false).unwrap();
+    }
+    commit_one(&store, "b", 2);
+    let rel = |name: &str| {
+        let list = branch_list(&store).unwrap();
+        list.into_iter().find(|b| b.name == name).unwrap().relation
+    };
+
+    promote(&store, "cand", &at(3)).unwrap();
+    assert_eq!(rel("cand"), Some(Relation::Promoted));
+    // A commit on top doesn't switch: the promote is still the latest switch.
+    commit_one(&store, "c", 4);
+    assert_eq!(rel("cand"), Some(Relation::Promoted));
+    // Rolled back to main's own vectors (same space): cand is only in main's history.
+    rollback(&store, "HEAD~2", &at(5)).unwrap();
+    assert_eq!(rel("cand"), Some(Relation::Contained));
+    // Promoted again, then another candidate of the same space: the mark moves.
+    promote(&store, "cand", &at(6)).unwrap();
+    assert_eq!(rel("cand"), Some(Relation::Promoted));
+    promote(&store, "cand2", &at(7)).unwrap();
+    assert_eq!(rel("cand"), Some(Relation::Contained));
+    assert_eq!(rel("cand2"), Some(Relation::Promoted));
+}
+
+#[test]
 fn branch_per_model() {
     let (_dir, store) = tmp_store();
     commit_one(&store, "a", 1);

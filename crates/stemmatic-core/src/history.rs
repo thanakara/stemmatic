@@ -13,6 +13,8 @@ use crate::store::Store;
 pub(crate) struct History<'a> {
     store: &'a Store,
     parents: HashMap<ObjectId, Vec<ObjectId>>,
+    /// A digest of each read commit's vectors (space and manifest): equal digests, same vectors.
+    contents: HashMap<ObjectId, ObjectId>,
 }
 
 impl<'a> History<'a> {
@@ -20,6 +22,7 @@ impl<'a> History<'a> {
         Self {
             store,
             parents: HashMap::new(),
+            contents: HashMap::new(),
         }
     }
 
@@ -27,13 +30,53 @@ impl<'a> History<'a> {
     pub(crate) fn parents(&mut self, id: ObjectId) -> Result<&[ObjectId]> {
         if !self.parents.contains_key(&id) {
             let parents = if self.store.has(id, ObjectKind::Json) {
-                Commit::read(self.store, id)?.parents
+                let commit = Commit::read(self.store, id)?;
+                let content = serde_json::to_vec(&(&commit.space, &commit.manifest))
+                    .expect("commit serializes");
+                self.contents.insert(id, ObjectId::of(&content));
+                commit.parents
             } else {
                 Vec::new()
             };
             self.parents.insert(id, parents);
         }
         Ok(&self.parents[&id])
+    }
+
+    /// The commit whose vectors the latest switch (promote or rollback) on `tip`'s first-parent
+    /// chain took, if that switch was a promote: a commit with a second parent, or a one-parent
+    /// commit with the same vectors as an earlier second parent (a promote of an ancestor).
+    /// A switch back to the branch's own vectors (rollback) promotes nothing. `ancestors` is
+    /// `self.ancestors(tip)`.
+    pub(crate) fn promoted(
+        &mut self,
+        tip: ObjectId,
+        ancestors: &HashSet<ObjectId>,
+    ) -> Result<Option<ObjectId>> {
+        let mut second = HashSet::new();
+        let mut by_content: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
+        for &id in ancestors {
+            second.extend(self.parents(id)?.iter().skip(1).copied());
+            if let Some(&content) = self.contents.get(&id) {
+                by_content.entry(content).or_default().push(id);
+            }
+        }
+        let mut next = Some(tip);
+        // At most one step per ancestor, even if a damaged commit is its own parent.
+        for _ in 0..ancestors.len() {
+            let Some(id) = next else { break };
+            let parents = self.parents(id)?;
+            if let Some(&theirs) = parents.get(1) {
+                return Ok(Some(theirs));
+            }
+            next = parents.first().copied();
+            let same = self.contents.get(&id).and_then(|c| by_content.get(c));
+            let copies: Vec<ObjectId> = same.into_iter().flatten().copied().collect();
+            if copies.iter().any(|&c| c != id) {
+                return Ok(copies.into_iter().find(|c| second.contains(c)));
+            }
+        }
+        Ok(None)
     }
 
     /// `tip` and every ancestor we have locally.

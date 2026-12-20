@@ -59,8 +59,8 @@ pub(crate) fn scan_refs(dir: &Path) -> Result<Vec<(String, ObjectId)>> {
 /// How a branch's tip relates to the current branch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Relation {
-    /// A promote commit on the current branch took this tip's vectors, and the branch still
-    /// serves its space (a rollback or a later promote to another space makes it `Contained`).
+    /// The latest promote or rollback on the current branch's first-parent history took this
+    /// tip's vectors (a later rollback or promote of another branch makes it `Contained`).
     Promoted,
     /// The tip is in the current branch's history (fast-forwarded into it, or left behind).
     Contained,
@@ -90,12 +90,10 @@ pub fn branch_list(store: &Store) -> Result<Vec<BranchInfo>> {
     };
     let mut history = History::new(store);
     let mut contained = HashSet::new();
-    let mut promoted: HashSet<ObjectId> = HashSet::new();
+    let mut promoted = None;
     if let Some(tip) = current_tip {
         contained = history.ancestors(tip)?;
-        for &id in &contained {
-            promoted.extend(history.parents(id)?.iter().skip(1));
-        }
+        promoted = history.promoted(tip, &contained)?;
     }
     let remotes: Vec<String> = store.remotes()?.into_keys().collect();
 
@@ -111,16 +109,12 @@ pub fn branch_list(store: &Store) -> Result<Vec<BranchInfo>> {
             upstreams: Vec::new(),
         });
     }
-    let current_space = current_tip
-        .map(|id| Commit::read(store, id))
-        .transpose()?
-        .map(|c| c.space);
     for (name, tip) in branches(store)? {
         let is_current = current.as_deref() == Some(name.as_str());
         let commit = Commit::read(store, tip)?;
         let relation = if is_current {
             None
-        } else if promoted.contains(&tip) && current_space.as_ref() == Some(&commit.space) {
+        } else if promoted == Some(tip) {
             Some(Relation::Promoted)
         } else if contained.contains(&tip) {
             Some(Relation::Contained)
