@@ -9,6 +9,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::io::ErrorKind;
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use crate::branch::scan_refs;
@@ -54,7 +55,7 @@ pub fn gc(store: &Store, dry_run: bool) -> Result<GcReport> {
         dry_run,
         ..GcReport::default()
     };
-    sweep_tmp(store, dry_run, &mut report)?;
+    (report.tmp_files, report.tmp_bytes) = sweep_tmp(&store.root().join("tmp"), dry_run)?;
     if dry_run {
         return Ok(report);
     }
@@ -122,17 +123,18 @@ fn garbage(store: &Store) -> Result<Vec<(ObjectRef, u64)>> {
     Ok(out)
 }
 
-/// Remove `tmp/` files older than [`TMP_GRACE`] (left by crashed or killed processes).
-fn sweep_tmp(store: &Store, dry_run: bool, report: &mut GcReport) -> Result<()> {
-    let dir = store.root().join("tmp");
-    let entries = match fs::read_dir(&dir) {
+/// Remove the files in `dir` (a store's or a local remote's `tmp/`) older than [`TMP_GRACE`],
+/// left by crashed or killed processes; returns how many and their total size.
+pub(crate) fn sweep_tmp(dir: &Path, dry_run: bool) -> Result<(usize, u64)> {
+    let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e).at(&dir),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok((0, 0)),
+        Err(e) => return Err(e).at(dir),
     };
+    let (mut files, mut bytes) = (0, 0);
     let now = SystemTime::now();
     for entry in entries {
-        let entry = entry.at(&dir)?;
+        let entry = entry.at(dir)?;
         let meta = entry.metadata().at(&entry.path())?;
         let old = meta
             .modified()
@@ -143,9 +145,9 @@ fn sweep_tmp(store: &Store, dry_run: bool, report: &mut GcReport) -> Result<()> 
             continue;
         }
         if dry_run || fs::remove_file(entry.path()).is_ok() {
-            report.tmp_files += 1;
-            report.tmp_bytes += meta.len();
+            files += 1;
+            bytes += meta.len();
         }
     }
-    Ok(())
+    Ok((files, bytes))
 }

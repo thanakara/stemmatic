@@ -1,15 +1,17 @@
 //! push / fetch / pull against a local-directory remote (M2 R4). No network.
 
 use std::collections::HashSet;
+use std::fs::File;
 use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
 
 use arrow_buffer::ScalarBuffer;
 use stemmatic_core::remote::object_key;
 use stemmatic_core::{
     AddOptions, Commit, CommitOptions, Error, LocalRemote, NoProgress, ObjectId, ObjectKind,
-    ObjectRef, Progress, PromoteOptions, Remote, Store, add, checkout, checkout_orphan, commit,
-    create_branch, delete_branch, fetch, gc, log, model, promote, pull, push, push_delete, reset,
-    vectors,
+    ObjectRef, Progress, PromoteOptions, Remote, Store, TMP_GRACE, add, checkout, checkout_orphan,
+    commit, create_branch, delete_branch, fetch, gc, log, model, promote, pull, push, push_delete,
+    reset, vectors,
 };
 
 mod common;
@@ -443,6 +445,30 @@ fn interrupted_push_leaves_no_commit_without_its_parents_and_a_repush_completes(
     assert_eq!((r.old, r.new), (None, commits[39]));
     let p = pull(&s.b, "origin", &s.remote, None, &NoProgress).unwrap();
     assert_eq!(history(&s.b, p.new), history(&s.a, commits[39]));
+}
+
+/// A killed push leaves partial copies in the remote's `tmp/`. The next push that uploads
+/// removes those older than gc's grace and leaves younger ones (another push's, in flight).
+#[test]
+fn push_sweeps_old_temp_files_on_the_remote() {
+    let s = setup();
+    add_commit(&s.a, 0..100, 0.0, 1);
+    push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap();
+    let tmp = s.remote.root().join("tmp");
+    std::fs::write(tmp.join("1-0.tmp"), b"killed push").unwrap();
+    std::fs::write(tmp.join("2-0.tmp"), b"in flight").unwrap();
+    let past = SystemTime::now() - TMP_GRACE - Duration::from_secs(60);
+    File::options()
+        .write(true)
+        .open(tmp.join("1-0.tmp"))
+        .unwrap()
+        .set_modified(past)
+        .unwrap();
+
+    add_commit(&s.a, 100..120, 0.0, 2);
+    push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap();
+    assert!(!tmp.join("1-0.tmp").exists());
+    assert!(tmp.join("2-0.tmp").exists());
 }
 
 /// Staged changes belong to the tip they were staged on: committing a whole set after a pull

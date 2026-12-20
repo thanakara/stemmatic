@@ -11,6 +11,7 @@ use rayon::prelude::*;
 use super::{ObjectRef, Progress, Remote, local_size, object_key, scan_objects};
 use crate::branch::scan_refs;
 use crate::error::{Error, IoContext, Result};
+use crate::gc::sweep_tmp;
 use crate::id::ObjectId;
 use crate::object::ObjectKind;
 use crate::refs::{read_ref_file, remove_ref_file, validate_branch};
@@ -98,6 +99,9 @@ impl Remote for LocalRemote {
         objects: &[ObjectRef],
         progress: &dyn Progress,
     ) -> Result<()> {
+        // Partial copies of a killed push stay in `tmp/` (nothing else reads them): the next
+        // upload removes those older than gc's grace, which another push's can't be.
+        sweep_tmp(&self.root.join("tmp"), false)?;
         progress.start(objects.len(), local_size(store, objects)?);
         let copy = |&obj: &ObjectRef| -> Result<()> {
             let dest = self.root.join(object_key(obj));
