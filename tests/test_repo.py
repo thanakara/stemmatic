@@ -342,3 +342,11 @@ def test_normalization_is_detected_and_nan_refused(repo: stemmatic.Repo) -> None
     x[3, 0] = np.nan
     with pytest.raises(stemmatic.InvalidInputError, match='vector "doc0023" has a NaN'):
         repo.add(ids(4, start=20), x)
+
+
+def test_a_branch_that_isnt_normalized_takes_unit_rows(repo: stemmatic.Repo) -> None:
+    repo.add(ids(4), 3 * embeddings(4))
+    repo.commit("not normalized")
+    repo.add(ids(2), embeddings(2, seed=1), patch=True)  # unit length by chance
+    repo.commit("patch")
+    assert repo.show().normalized is False

@@ -3,8 +3,8 @@ use std::path::Path;
 use arrow_buffer::ScalarBuffer;
 use stemmatic_core::ingest::{Ids, MatrixFile};
 use stemmatic_core::{
-    AddOptions, CommitOptions, Error, Index, Model, Shard, Space, Store, add, add_matrix, commit,
-    reset, rm, shard,
+    AddOptions, Commit, CommitOptions, Error, Index, Model, Shard, Space, Store, add, add_matrix,
+    commit, reset, rm, shard,
 };
 
 mod common;
@@ -137,11 +137,6 @@ fn space_is_fixed_once_staged() {
         wider.to_string(),
         "embedding space mismatch: staged vectors are 4-d"
     );
-    let unit = add(&store, &ids(2..3), unit_rows(1, 4), 4, &opts).unwrap_err();
-    assert_eq!(
-        unit.to_string(),
-        "embedding space mismatch: staged vectors are not normalized"
-    );
     // The model can't change under staged vectors either.
     let err = common::try_configure(&store, "other/model@r2").unwrap_err();
     assert_eq!(
@@ -232,6 +227,66 @@ fn normalization_is_detected_from_the_rows() {
         "invalid input: 3 of 4 vectors have unit length"
     );
     assert!(!store.root().join("index").exists());
+}
+
+/// A normalized branch takes unit rows only; one that isn't takes any rows. On an unborn
+/// branch the staging is normalized while every staged row is unit length.
+#[test]
+fn normalization_follows_the_branch() {
+    let opts = AddOptions::default();
+    let patch = AddOptions {
+        patch: true,
+        ..AddOptions::default()
+    };
+    let c = CommitOptions {
+        message: "c".into(),
+        created_at: None,
+    };
+    let committed = |store: &Store| {
+        let tip = stemmatic_core::resolve(store, "HEAD").unwrap();
+        Commit::read(store, tip).unwrap().space.space.normalized
+    };
+
+    // A branch that isn't normalized: rows unit length by chance go in, patch or whole set.
+    let (_dir, store) = tmp_store();
+    add(&store, &ids(0..2), vecs(2, 4, 0.0), 4, &opts).unwrap();
+    commit(&store, &c).unwrap();
+    add(&store, &ids(1..3), unit_rows(2, 4), 4, &patch).unwrap();
+    assert!(!staged_space(&store).unwrap().normalized);
+    commit(&store, &c).unwrap();
+    assert!(!committed(&store));
+    add(&store, &ids(0..3), unit_rows(3, 4), 4, &opts).unwrap();
+    commit(&store, &c).unwrap();
+    assert!(!committed(&store));
+    // Still refused there: most but not all rows unit length.
+    let mut values = unit_rows(4, 4).to_vec();
+    values[12] = 3.0;
+    let err = add(&store, &ids(0..4), values.into(), 4, &patch).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "invalid input: 3 of 4 vectors have unit length"
+    );
+
+    // Unborn: a non-unit add turns a normalized staging "not normalized"; a unit add then
+    // leaves it so while the non-unit rows stay staged.
+    let (_dir, store) = tmp_store();
+    add(&store, &ids(0..2), unit_rows(2, 4), 4, &opts).unwrap();
+    assert!(staged_space(&store).unwrap().normalized);
+    add(&store, &ids(2..3), vecs(1, 4, 0.0), 4, &opts).unwrap();
+    assert!(!staged_space(&store).unwrap().normalized);
+    add(&store, &ids(3..4), unit_rows(1, 4), 4, &patch).unwrap();
+    assert!(!staged_space(&store).unwrap().normalized);
+    // Replacing the non-unit row leaves only unit rows staged: normalized again.
+    add(&store, &ids(2..3), unit_rows(1, 4), 4, &opts).unwrap();
+    assert!(staged_space(&store).unwrap().normalized);
+    commit(&store, &c).unwrap();
+    assert!(committed(&store));
+
+    // Unborn, a non-unit file re-added normalized under the same ids: normalized.
+    let (_dir, store) = tmp_store();
+    add(&store, &ids(0..3), vecs(3, 4, 1.0), 4, &opts).unwrap();
+    add(&store, &ids(0..3), unit_rows(3, 4), 4, &opts).unwrap();
+    assert!(staged_space(&store).unwrap().normalized);
 }
 
 #[test]

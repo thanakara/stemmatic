@@ -343,7 +343,8 @@ class Repo:
 
         The rows get the branch's configured model (`set_model`; none raises
         InvalidInputError). Normalization is detected: all rows unit length means normalized;
-        most but not all raises InvalidInputError, as does a NaN or infinite value.
+        most but not all raises InvalidInputError, as does a NaN or infinite value. A
+        normalized branch takes unit-length rows only; one that isn't takes any rows.
 
         Lineage (optional, one entry per id): `texts` are hashed (blake3) to detect stale chunks
         and kept only with `store_text=True`; `source_hashes` identify each chunk's source

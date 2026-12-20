@@ -3,7 +3,8 @@
 //! Shards are written first and the index is replaced last, so a crash at any point leaves
 //! the store valid (at worst with unreferenced shards, which `gc` removes).
 
-use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -18,14 +19,16 @@ use crate::index::{
     Index, Lineage, Location, Space, Staged, check_lineage_len, describe_model, space_mismatch,
 };
 use crate::ingest::{Ids, MatrixFile};
+use crate::read::{checked_row, open_shard};
 use crate::refs::Head;
-use crate::shard;
+use crate::shard::{self, Shard};
 use crate::store::Store;
 use crate::table::{self, Table, VectorBatches};
 
 /// The space of added rows comes from the branch and the data, never from options: the model
 /// is the one configured for the branch (`stem config model`), dims come from the input, and
-/// normalization is detected while the shards are written.
+/// normalization is detected while the shards are written (a normalized branch takes unit
+/// rows only; one that isn't takes any rows).
 #[derive(Debug, Clone)]
 pub struct AddOptions {
     /// The added rows replace or extend their own ids only; other rows stay. Without it the
@@ -167,8 +170,20 @@ fn add_rows<S: AsRef<str> + Sync>(
         unit.fetch_add(unit_rows(ids, &values, dims)?, Ordering::Relaxed);
         shard::write_values(store, ids, values, dims)
     })?;
-    let normalized = is_normalized(unit.into_inner(), rows)?;
-    index.check_space(&Space::f32(dims, Some(model), normalized), &holder)?;
+    let all_unit = every_row_unit(unit.into_inner(), rows)?;
+    // A branch's commits fix its space: a normalized one takes unit rows only.
+    if let Some(have) = &index.space
+        && tip.is_some()
+        && have.normalized
+        && !all_unit
+    {
+        let want = Space {
+            normalized: false,
+            ..have.clone()
+        };
+        return Err(space_mismatch(&holder, have, &want));
+    }
+    let staged_normalized = index.space.as_ref().map(|s| s.normalized);
 
     let locations = ranges.iter().zip(&shards).flat_map(|(&(_, len), &shard)| {
         (0..len).map(move |row| Location {
@@ -192,9 +207,46 @@ fn add_rows<S: AsRef<str> + Sync>(
         })
         .collect();
     index.stage(staged)?;
+    let normalized = match staged_normalized {
+        None => all_unit,
+        Some(n) if tip.is_some() => n,
+        // Unborn: normalized while every staged row is unit length.
+        Some(n) => all_unit && (n || staged_rows_unit(store, &index, &shards, dims)?),
+    };
+    index.space = Some(Space::f32(dims, Some(model), normalized));
     index.save(store)?;
     tracing::info!(rows, shards = shards.len(), "added");
     Ok(AddReport { rows, dims, shards })
+}
+
+/// Every staged row outside `shards` (this add's) has unit length: read from its shard. A
+/// shard is named by its content, so an earlier add's row in one of `shards` is this add's.
+fn staged_rows_unit(
+    store: &Store,
+    index: &Index,
+    shards: &[ObjectId],
+    dims: usize,
+) -> Result<bool> {
+    let shards: HashSet<&ObjectId> = shards.iter().collect();
+    let mut open: HashMap<ObjectId, Shard> = HashMap::new();
+    for e in index.entries() {
+        let Some(l) = e.location.filter(|l| !shards.contains(&l.shard)) else {
+            continue;
+        };
+        let shard = match open.entry(l.shard) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => e.insert(open_shard(store, l.shard, dims)?),
+        };
+        let row = checked_row(store, shard, &e.chunk_id, l)?;
+        if !is_unit(sum_of_squares(shard.vector(row))) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn is_unit(squares: f64) -> bool {
+    (squares.sqrt() - 1.0).abs() <= UNIT_TOLERANCE
 }
 
 /// How many rows of `values` have unit length. A row with a NaN or infinite value is refused
@@ -209,7 +261,7 @@ fn unit_rows<S: AsRef<str>>(ids: &[S], values: &[f32], dims: usize) -> Result<us
                 id.as_ref()
             )));
         }
-        unit += usize::from((squares.sqrt() - 1.0).abs() <= UNIT_TOLERANCE);
+        unit += usize::from(is_unit(squares));
     }
     Ok(unit)
 }
@@ -228,9 +280,9 @@ fn sum_of_squares(row: &[f32]) -> f64 {
     sums.iter().sum::<f64>() + rest
 }
 
-/// Every row unit length: normalized. Most but not all: refused, as a normalized set with
-/// stray rows. Otherwise not normalized: unnormalized vectors can land near length 1 by chance.
-fn is_normalized(unit: usize, rows: usize) -> Result<bool> {
+/// Whether every row has unit length. Most but not all: refused, as a normalized set with
+/// stray rows (a few is fine: unnormalized vectors can land near length 1 by chance).
+fn every_row_unit(unit: usize, rows: usize) -> Result<bool> {
     if unit == rows {
         Ok(true)
     } else if unit * 2 > rows {

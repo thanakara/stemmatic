@@ -37,7 +37,8 @@ enum Command {
     ///
     /// The rows get the branch's model (`stem config model`). Normalization is detected: all
     /// rows unit length means normalized; most but not all is refused, as is a NaN or
-    /// infinite value.
+    /// infinite value. A normalized branch takes unit-length rows only; one that isn't
+    /// takes any rows.
     Add {
         file: PathBuf,
         /// Ids for .npy/.safetensors, one per line (default: <file stem>.ids.txt next to FILE).

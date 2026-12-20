@@ -86,8 +86,9 @@ for batch_ids, batch in repo.iter_vectors("main"):  # bounded memory
 - **Every commit is kept.** Nothing a commit holds is deleted while a branch, remote-tracking ref or
   `HEAD` reaches it, and only `gc` deletes anything.
 - **Bad input is refused, and nothing is staged or committed**: an add on a branch with no model,
-  rows of which most but not all have unit length (normalization is detected), NaN or infinite
-  values, a whole set staged together with a patch, an empty commit message.
+  rows of which most but not all have unit length (normalization is detected), rows that aren't
+  unit length on a normalized branch, NaN or infinite values, a whole set staged together with a
+  patch, an empty commit message.
 - **`diff` compares bytes.** "Changed" means the vector bytes differ, float noise included. Cosine
   drift is given only between commits in the same embedding space.
 - **`push` and `pull` move only what's missing.** Objects are named by their hash, so data both

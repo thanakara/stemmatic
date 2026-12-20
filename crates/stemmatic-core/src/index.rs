@@ -357,19 +357,6 @@ impl Index {
         store.write_atomic(&path, &bytes)
     }
 
-    /// Fix the staged space on first use; reject a different one afterwards. `holder` names
-    /// the existing space in the error (`branch main is`, `staged vectors are`).
-    pub(crate) fn check_space(&mut self, space: &Space, holder: &str) -> Result<()> {
-        match &self.space {
-            None => {
-                self.space = Some(space.clone());
-                Ok(())
-            }
-            Some(staged) if staged == space => Ok(()),
-            Some(staged) => Err(space_mismatch(holder, staged, space)),
-        }
-    }
-
     /// The first change fixes whether the staging is a patch; `what` (`this add`, `rm`) of the
     /// other kind is refused afterwards. On a branch with no commits (`born` false) both kinds
     /// commit the same rows, so there they mix.
