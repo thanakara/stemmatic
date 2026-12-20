@@ -390,6 +390,145 @@ fn reset_discards_staged_changes_and_keeps_head() {
     assert!(Index::load(&store).unwrap().is_empty());
 }
 
+/// An index that is a valid Arrow file with stemmatic's metadata but the wrong columns, or
+/// rows a commit can't use, is a CorruptError naming `.stem/index`: no panic, no bad commit.
+#[test]
+fn damaged_index_is_corrupt_not_a_panic() {
+    use std::sync::Arc;
+
+    use arrow_array::{
+        ArrayRef, BinaryArray, FixedSizeBinaryArray, Int32Array, RecordBatch, StringArray,
+        UInt32Array,
+    };
+    use arrow_ipc::reader::FileReader;
+    use arrow_ipc::writer::FileWriter;
+    use arrow_schema::{Field, Schema};
+
+    let (_dir, store) = tmp_store();
+    add(
+        &store,
+        &ids(0..2),
+        vecs(2, 2, 0.5),
+        2,
+        &AddOptions::default(),
+    )
+    .unwrap();
+    let path = store.root().join("index");
+    let real = std::fs::read(&path).unwrap();
+    let meta = FileReader::try_new(std::io::Cursor::new(&real), None)
+        .unwrap()
+        .schema()
+        .metadata()
+        .clone();
+    let write = |cols: Vec<(&str, ArrayRef)>| {
+        let fields: Vec<Field> = cols
+            .iter()
+            .map(|(name, a)| Field::new(*name, a.data_type().clone(), true))
+            .collect();
+        let schema = Arc::new(Schema::new(fields).with_metadata(meta.clone()));
+        let batch =
+            RecordBatch::try_new(schema.clone(), cols.into_iter().map(|(_, a)| a).collect())
+                .unwrap();
+        let mut bytes = Vec::new();
+        let mut w = FileWriter::try_new(&mut bytes, &schema).unwrap();
+        w.write(&batch).unwrap();
+        w.finish().unwrap();
+        drop(w);
+        std::fs::write(&path, bytes).unwrap();
+    };
+    let shard = |width: usize| -> ArrayRef {
+        let v = vec![0u8; width];
+        Arc::new(FixedSizeBinaryArray::try_from_iter([&v, &v].into_iter()).unwrap())
+    };
+    let strs = |v: [Option<&str>; 2]| -> ArrayRef { Arc::new(StringArray::from(v.to_vec())) };
+    let rows = |v: [Option<u32>; 2]| -> ArrayRef { Arc::new(UInt32Array::from(v.to_vec())) };
+    let hashes =
+        |len: usize| -> ArrayRef { Arc::new(BinaryArray::from_iter([Some(vec![1u8; len]), None])) };
+    let index = |id: ArrayRef, sh: ArrayRef, row: ArrayRef, text_hash: ArrayRef| {
+        vec![
+            ("chunk_id", id),
+            ("shard", sh),
+            ("row", row),
+            ("text_hash", text_hash),
+            ("source_hash", hashes(32)),
+            ("text", strs([None, None])),
+        ]
+    };
+    let ab = || strs([Some("a"), Some("b")]);
+    let rows01 = || rows([Some(0), Some(1)]);
+
+    // The control: a well-formed index of the same shape loads.
+    write(index(ab(), shard(32), rows01(), hashes(32)));
+    assert_eq!(Index::load(&store).unwrap().entries().len(), 2);
+
+    let damaged: Vec<(&str, Vec<(&str, ArrayRef)>)> = vec![
+        (
+            "chunk_id is int32",
+            index(
+                Arc::new(Int32Array::from(vec![1, 2])),
+                shard(32),
+                rows01(),
+                hashes(32),
+            ),
+        ),
+        (
+            "shard is 16 bytes",
+            index(ab(), shard(16), rows01(), hashes(32)),
+        ),
+        (
+            "only two columns",
+            vec![("chunk_id", ab()), ("shard", shard(32))],
+        ),
+        (
+            "ids not sorted",
+            index(
+                strs([Some("b"), Some("a")]),
+                shard(32),
+                rows01(),
+                hashes(32),
+            ),
+        ),
+        (
+            "duplicate ids",
+            index(
+                strs([Some("a"), Some("a")]),
+                shard(32),
+                rows01(),
+                hashes(32),
+            ),
+        ),
+        (
+            "null chunk_id",
+            index(strs([Some("a"), None]), shard(32), rows01(), hashes(32)),
+        ),
+        (
+            "shard without a row",
+            index(ab(), shard(32), rows([Some(0), None]), hashes(32)),
+        ),
+        (
+            "16-byte text_hash",
+            index(ab(), shard(32), rows01(), hashes(16)),
+        ),
+    ];
+    for (name, cols) in damaged {
+        write(cols);
+        let err = Index::load(&store).unwrap_err();
+        assert!(
+            matches!(&err, Error::Corrupt { path: p, .. } if *p == path),
+            "{name}: {err}"
+        );
+        let opts = CommitOptions {
+            message: "m".into(),
+            created_at: Some(1),
+        };
+        assert!(
+            matches!(commit(&store, &opts), Err(Error::Corrupt { .. })),
+            "{name}"
+        );
+    }
+    assert!(reset(&store).unwrap());
+}
+
 #[test]
 fn whole_set_and_patch_mix_on_an_unborn_branch() {
     let (_dir, store) = tmp_store();

@@ -189,7 +189,8 @@ impl Index {
             path: path.clone(),
             message,
         };
-        let reader = FileReader::try_new(Cursor::new(bytes), None)?;
+        let reader = FileReader::try_new(Cursor::new(bytes), None)
+            .map_err(|e| corrupt(format!("not an index: {e}")))?;
         let meta: Meta = reader
             .schema()
             .metadata()
@@ -203,13 +204,30 @@ impl Index {
             )));
         }
 
-        let mut entries = Vec::new();
+        // Lineage columns arrived after the first indexes; tolerate their absence. Otherwise
+        // the columns are exactly stemmatic's (by name and type), so reading them can't panic.
+        let expected = schema(&meta);
+        let fields = reader.schema().fields().clone();
+        let matches = |n: usize| {
+            fields.len() == n
+                && fields
+                    .iter()
+                    .zip(expected.fields())
+                    .all(|(f, e)| f.name() == e.name() && f.data_type() == e.data_type())
+        };
+        if !matches(3) && !matches(6) {
+            return Err(corrupt("columns don't match a stemmatic index".into()));
+        }
+
+        let mut entries: Vec<Staged> = Vec::new();
         for batch in reader {
-            let batch = batch?;
+            let batch = batch.map_err(|e| corrupt(e.to_string()))?;
             let ids = batch.column(0).as_string::<i32>();
             let shards = batch.column(1).as_fixed_size_binary();
             let rows = batch.column(2).as_primitive::<UInt32Type>();
-            // Lineage columns arrived after the first indexes; tolerate their absence.
+            if ids.null_count() > 0 {
+                return Err(corrupt("a null chunk_id".into()));
+            }
             // Skip per-row work entirely when no row has lineage (the common case).
             let any_lineage = batch.num_columns() == 6
                 && (3..6).any(|c| batch.column(c).null_count() < batch.num_rows());
@@ -220,26 +238,46 @@ impl Index {
                     batch.column(5).as_string::<i32>(),
                 )
             });
-            let hash = |a: &BinaryArray, i: usize| -> Option<[u8; 32]> {
+            let hash = |a: &BinaryArray, i: usize| -> Result<Option<[u8; 32]>> {
                 (!a.is_null(i))
-                    .then(|| a.value(i).try_into().ok())
-                    .flatten()
+                    .then(|| {
+                        a.value(i)
+                            .try_into()
+                            .map_err(|_| corrupt("a lineage hash that isn't 32 bytes".into()))
+                    })
+                    .transpose()
             };
             for i in 0..batch.num_rows() {
+                let chunk_id = ids.value(i);
+                if let Some(last) = entries.last()
+                    && last.chunk_id.as_str() >= chunk_id
+                {
+                    return Err(corrupt(format!(
+                        "chunk ids not sorted and unique ({:?} before {chunk_id:?})",
+                        last.chunk_id
+                    )));
+                }
+                if shards.is_null(i) != rows.is_null(i) {
+                    return Err(corrupt(format!(
+                        "{chunk_id:?} has a shard or a row, not both"
+                    )));
+                }
                 let location = (!shards.is_null(i)).then(|| Location {
                     shard: ObjectId::from_bytes(shards.value(i).try_into().expect("32 bytes")),
                     row: rows.value(i),
                 });
-                let lineage = lineage
-                    .map(|(th, sh, tx)| Lineage {
-                        text_hash: hash(th, i),
-                        source_hash: hash(sh, i),
+                let lineage = match lineage {
+                    Some((th, sh, tx)) => Some(Lineage {
+                        text_hash: hash(th, i)?,
+                        source_hash: hash(sh, i)?,
                         text: (!tx.is_null(i)).then(|| tx.value(i).to_owned()),
                     })
                     .filter(|l| *l != Lineage::default())
-                    .map(Box::new);
+                    .map(Box::new),
+                    None => None,
+                };
                 entries.push(Staged {
-                    chunk_id: ids.value(i).to_owned(),
+                    chunk_id: chunk_id.to_owned(),
                     location,
                     lineage,
                 });
