@@ -258,7 +258,8 @@ enum ConfigSetting {
 
 #[derive(Subcommand)]
 enum RemoteAction {
-    /// Add a remote: hf://buckets/<user>/<bucket>[/<prefix>] or a local directory.
+    /// Add a remote: hf://buckets/<user>/<bucket>[/<prefix>] or a local directory (a relative
+    /// path is from the folder holding .stem/).
     Add { name: String, url: String },
     /// Remove a remote and its tracking refs.
     Remove { name: String },

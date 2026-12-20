@@ -417,7 +417,10 @@ class Repo:
         return self._inner.remotes()
 
     def remote_add(self, name: str, url: str) -> None:
-        """Add a remote: `hf://buckets/<user>/<bucket>[/<prefix>]` or a local directory."""
+        """Add a remote: `hf://buckets/<user>/<bucket>[/<prefix>]` or a local directory.
+
+        A relative path is from the folder holding `.stem/`, not the current directory.
+        """
         self._inner.remote_add(name, url)
 
     def remote_remove(self, name: str) -> None:

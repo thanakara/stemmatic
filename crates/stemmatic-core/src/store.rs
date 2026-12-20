@@ -121,17 +121,50 @@ impl Store {
         Ok(remotes.into_iter().map(|(name, r)| (name, r.url)).collect())
     }
 
-    /// URL of the remote `name`.
+    /// URL of the remote `name`, ready to connect to: a relative local path is resolved against
+    /// the folder holding `.stem/` (not the process's current directory).
     pub fn remote_url(&self, name: &str) -> Result<String> {
-        self.remotes()?
+        let url = self
+            .remotes()?
             .remove(name)
-            .ok_or_else(|| Error::UnknownRemote(name.to_owned()))
+            .ok_or_else(|| Error::UnknownRemote(name.to_owned()))?;
+        let bad = |message: String| Error::Config {
+            path: self.root.join("config.toml"),
+            message: format!("remote {name:?}: {message}"),
+        };
+        if url.trim().is_empty() {
+            return Err(bad("url is empty".into()));
+        }
+        match self.local_remote_path(&url) {
+            Some(path) => match store_problem(&path) {
+                Some(problem) => Err(bad(format!("url {url:?} {problem}"))),
+                None => Ok(path.to_string_lossy().into_owned()),
+            },
+            None => Ok(url),
+        }
+    }
+
+    /// The directory a local remote url (a path or `file://`) names, a relative one joined to
+    /// the folder holding `.stem/`; `None` for other schemes (`hf://`).
+    fn local_remote_path(&self, url: &str) -> Option<PathBuf> {
+        let path = url.strip_prefix("file://").unwrap_or(url);
+        if path.contains("://") {
+            return None;
+        }
+        Some(self.root.parent().unwrap_or(Path::new("")).join(path))
     }
 
     pub fn add_remote(&self, name: &str, url: &str) -> Result<()> {
         crate::refs::validate_remote(name)?;
         if url.trim().is_empty() {
             return Err(Error::InvalidInput("remote url is empty".into()));
+        }
+        if let Some(problem) = self
+            .local_remote_path(url)
+            .as_deref()
+            .and_then(store_problem)
+        {
+            return Err(Error::InvalidInput(format!("remote url {url:?} {problem}")));
         }
         let _lock = self.lock()?;
         let mut config = self.read_config()?;
@@ -256,5 +289,20 @@ impl Store {
             let _ = fs::remove_file(&tmp);
         }
         written
+    }
+}
+
+/// Why the local directory `path` can't be a remote: it is in a store (a `.stem/` folder or
+/// below one), or it holds one. Pushing there would move the store's refs under it.
+fn store_problem(path: &Path) -> Option<&'static str> {
+    if path
+        .components()
+        .any(|c| c.as_os_str().eq_ignore_ascii_case(DIR))
+    {
+        Some("is in a store (.stem/)")
+    } else if path.join(DIR).is_dir() {
+        Some("holds a store (.stem/)")
+    } else {
+        None
     }
 }

@@ -1,5 +1,7 @@
 //! Remotes in config.toml, tracking refs, and `<remote>/<branch>` revisions (M2 R2).
 
+use std::path::PathBuf;
+
 use stemmatic_core::{Error, ObjectId, Store, checkout, checkout_orphan, create_branch, rev};
 
 fn id(byte: char) -> ObjectId {
@@ -43,6 +45,86 @@ fn remotes_round_trip_and_leave_config_bytes_unchanged() {
         Err(Error::UnknownRemote(_))
     ));
     assert_eq!(std::fs::read(&config).unwrap(), pristine);
+}
+
+#[test]
+fn relative_local_urls_are_from_the_store_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("a");
+    std::fs::create_dir_all(work.join("sub")).unwrap();
+    let store = Store::init(&work).unwrap();
+    let abs = dir.path().join("abs");
+    store.add_remote("origin", "../r").unwrap();
+    store.add_remote("file", "file://../r2").unwrap();
+    store.add_remote("abs", abs.to_str().unwrap()).unwrap();
+    store.add_remote("hub", "hf://buckets/me/b").unwrap();
+
+    // The same from a subfolder: the process's current directory plays no part.
+    for store in [store, Store::discover(&work.join("sub")).unwrap()] {
+        let url = |name| PathBuf::from(store.remote_url(name).unwrap());
+        assert_eq!(url("origin"), work.join("../r"));
+        assert_eq!(url("file"), work.join("../r2"));
+        assert_eq!(url("abs"), abs);
+        assert_eq!(store.remote_url("hub").unwrap(), "hf://buckets/me/b");
+        // Listed as written.
+        assert_eq!(store.remotes().unwrap()["origin"], "../r");
+    }
+
+    // An empty url (only by hand) is a config error, not the current directory.
+    let config = work.join(".stem/config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{text}\n[remotes.blank]\nurl = \"\"\n")).unwrap();
+    let store = Store::open(&work).unwrap();
+    let err = store.remote_url("blank").unwrap_err();
+    assert!(matches!(err, Error::Config { .. }), "{err:?}");
+    assert!(
+        err.to_string()
+            .ends_with(r#": remote "blank": url is empty"#),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_store_is_not_a_remote() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    let store = Store::init(&a).unwrap();
+    Store::init(&b).unwrap();
+    for url in [
+        ".stem",
+        ".",
+        "../a",
+        "../b",
+        "../b/.stem",
+        "file://../b/.stem/objects",
+        "../B/.STEM",
+    ] {
+        let err = store.add_remote("x", url).unwrap_err();
+        assert!(matches!(err, Error::InvalidInput(_)), "{url}: {err:?}");
+    }
+    assert!(store.remotes().unwrap().is_empty());
+    store.add_remote("ok", "../c").unwrap();
+
+    // Written by hand: refused when connecting, before anything is pushed or fetched.
+    let config = a.join(".stem/config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        format!("{text}\n[remotes.self]\nurl = \".stem\"\n"),
+    )
+    .unwrap();
+    let err = store.remote_url("self").unwrap_err();
+    assert!(matches!(err, Error::Config { .. }), "{err:?}");
+    assert!(
+        err.to_string()
+            .ends_with(r#": remote "self": url ".stem" is in a store (.stem/)"#),
+        "{err}"
+    );
+    let err = store.add_remote("x", "../b").unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        r#"invalid input: remote url "../b" holds a store (.stem/)"#
+    );
 }
 
 #[test]
