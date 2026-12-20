@@ -2,10 +2,13 @@
 //!
 //! Push is two phases (Design §6): one upload of every missing object (data before commits),
 //! then the ref update on its own. The remote ref is read first and a non-fast-forward is
-//! refused unless forced. Fetch lists the remote once, downloads the commits it lacks, walks
-//! them locally, then downloads the missing data, so its cost doesn't grow with history depth.
+//! refused unless forced. Every object is checked against its id before it is sent. Fetch
+//! lists the remote once, downloads the commits it lacks, walks them locally, then downloads
+//! the missing data, so its cost doesn't grow with history depth.
 
 use std::collections::{HashSet, VecDeque};
+
+use rayon::prelude::*;
 
 use super::{NoProgress, ObjectRef, Progress, Remote, local_size, reachable};
 use crate::commit::Commit;
@@ -109,6 +112,9 @@ pub fn push(
         |obj| !have.contains(&obj),
     )?;
     if !missing.is_empty() {
+        missing
+            .par_iter()
+            .try_for_each(|&(id, kind)| store.verify_object(id, kind))?;
         report.objects = missing.len();
         report.bytes = local_size(store, &missing)?;
         remote.put_objects(store, &missing, progress)?;

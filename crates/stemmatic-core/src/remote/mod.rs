@@ -124,6 +124,12 @@ pub(crate) fn scan_objects(dir: &Path) -> Result<HashSet<ObjectRef>> {
     Ok(out)
 }
 
+fn hash_file(path: &Path) -> Result<ObjectId> {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update_reader(File::open(path).at(path)?).at(path)?;
+    Ok(hasher.finalize().into())
+}
+
 fn local_size(store: &Store, objects: &[ObjectRef]) -> Result<u64> {
     objects.iter().try_fold(0, |sum, &(id, kind)| {
         let path = store.object_path(id, kind);
@@ -137,13 +143,24 @@ impl Store {
         scan_objects(&self.root().join("objects"))
     }
 
+    /// Check that object `id`'s bytes still hash to `id`. Push checks everything it sends: a
+    /// damaged local copy must not reach the remote, where fetch would refuse it for good.
+    pub fn verify_object(&self, id: ObjectId, kind: ObjectKind) -> Result<()> {
+        let path = self.object_path(id, kind);
+        if hash_file(&path)? != id {
+            return Err(Error::Corrupt {
+                path,
+                message: "bytes don't match the object id".into(),
+            });
+        }
+        Ok(())
+    }
+
     /// Move a downloaded file at `src` (inside `.stem/tmp/`) into `objects/`, after checking
     /// that its blake3 hash is `id`. On a mismatch, `src` is deleted and nothing is stored.
     pub fn import_object(&self, src: &Path, id: ObjectId, kind: ObjectKind) -> Result<()> {
-        let mut hasher = blake3::Hasher::new();
-        io::copy(&mut File::open(src).at(src)?, &mut hasher).at(src)?;
         let dest = self.object_path(id, kind);
-        if ObjectId::from(hasher.finalize()) != id {
+        if hash_file(src)? != id {
             let _ = fs::remove_file(src);
             return Err(Error::Corrupt {
                 path: dest,

@@ -552,6 +552,34 @@ fn corrupt_remote_object_is_rejected_on_fetch() {
     assert_eq!(s.b.read_remote_ref("origin", "main").unwrap(), None);
 }
 
+/// A damaged local shard is refused before anything is sent: the remote never gets an object
+/// fetch would refuse for good, and the push goes through once the shard is whole again.
+#[test]
+fn corrupt_local_object_is_refused_on_push() {
+    let s = setup();
+    let tip = add_commit(&s.a, 0..100, 0.0, 1);
+    let shard = Commit::read(&s.a, tip).unwrap().shards[0];
+    let path = s.a.object_path(shard, ObjectKind::Arrow);
+    let good = std::fs::read(&path).unwrap();
+    let mut bad = good.clone();
+    bad[100] ^= 0xff;
+    std::fs::write(&path, bad).unwrap();
+
+    let err = push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap_err();
+    assert!(
+        matches!(&err, Error::Corrupt { path: p, .. } if *p == path),
+        "{err}"
+    );
+    assert!(s.remote.list_objects().unwrap().is_empty());
+    assert_eq!(s.remote.read_ref("main").unwrap(), None);
+    assert_eq!(s.a.read_remote_ref("origin", "main").unwrap(), None);
+
+    std::fs::write(&path, good).unwrap();
+    push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap();
+    fetch(&s.b, "origin", &s.remote, false, &NoProgress).unwrap();
+    assert_eq!(s.b.read_remote_ref("origin", "main").unwrap(), Some(tip));
+}
+
 #[test]
 fn errors_for_unborn_branches_missing_remote_branches_and_empty_remotes() {
     let s = setup();
