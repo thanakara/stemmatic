@@ -162,7 +162,8 @@ fn history_rm_and_revisions() {
     let d = dir.path();
     ok(d, &["add", "vectors.npy"]);
     ok(d, &["commit", "-m", "one"]);
-    assert!(ok(d, &["rm", "a", "b"]).contains("staged 2 deletion(s)"));
+    // Only ids the branch has count as deletions.
+    assert!(ok(d, &["rm", "a", "b", "nope"]).contains("staged 2 deletion(s)"));
     ok(d, &["commit", "-m", "two"]);
 
     let oneline = ok(d, &["log", "--oneline"]);
@@ -417,6 +418,8 @@ fn branch_checkout_merge() {
 
     assert!(ok(d, &["checkout", "HEAD~1"]).starts_with("HEAD is now detached at "));
     assert!(ok(d, &["branch"]).contains("* (HEAD detached at "));
+    assert!(fails(d, &["rm", "a"], 1).contains("HEAD is detached"));
+    assert!(ok(d, &["status"]).contains("Nothing staged"));
     assert!(ok(d, &["checkout", "--orphan", "model/b"]).contains("(no commits yet)"));
     assert!(ok(d, &["branch"]).starts_with("(no commits yet)\n  * model/b\n\nm@r1  4-d\n"));
     ok(d, &["checkout", "main"]);

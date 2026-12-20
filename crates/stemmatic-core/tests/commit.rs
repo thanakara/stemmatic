@@ -234,8 +234,9 @@ fn refuses_empty_and_detached() {
         Err(Error::NothingToCommit)
     ));
 
-    store.set_head(&Head::Detached(id)).unwrap();
+    // Staged on the branch, then HEAD detached under it (rm itself refuses a detached HEAD).
     rm(&store, &ids(0..1)).unwrap();
+    store.set_head(&Head::Detached(id)).unwrap();
     assert!(matches!(
         commit(&store, &at(0, "m")),
         Err(Error::DetachedHead)

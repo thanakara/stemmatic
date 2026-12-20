@@ -221,7 +221,7 @@ pub fn status(store: &Store) -> Result<Status> {
 }
 
 /// For sorted `ids`, whether each is in `commit`, decoding only the segments they fall in.
-fn present(store: &Store, commit: &Commit, ids: &[&str]) -> Result<Vec<bool>> {
+pub(crate) fn present(store: &Store, commit: &Commit, ids: &[&str]) -> Result<Vec<bool>> {
     let segs = &commit.manifest;
     let mut out = vec![false; ids.len()];
     let mut i = 0;

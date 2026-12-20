@@ -3,7 +3,7 @@ use stemmatic_core::{
     AddOptions, Chunker, Commit, CommitOptions, Error, HashKind, Head, Lineage, Model, ObjectId,
     ObjectKind, PromoteOptions, Relation, Store, add, add_with_lineage, branch_list, branches,
     checkout, checkout_orphan, commit, create_branch, current_branch, delete_branch, log,
-    merge_ff_only, promote, reset, resolve, rollback,
+    merge_ff_only, promote, reset, resolve, rollback, status,
 };
 
 mod common;
@@ -157,21 +157,16 @@ fn checkout_branch_detached_and_unborn() {
     let co = checkout(&store, &c1.to_hex()[..8], false, false).unwrap();
     assert_eq!(co.head, Head::Detached(c1));
     assert_eq!(current_branch(&store).unwrap(), None);
-    // No branch, so no model to add with; a deletion stages, but doesn't commit.
+    // No branch to stage for: add and rm are refused, and nothing is staged.
     let values = vec![1.0, 0.0].into();
     let err = add(&store, &["c"], values, 2, &AddOptions::default()).unwrap_err();
     assert!(matches!(err, Error::DetachedHead), "{err:?}");
-    stemmatic_core::rm(&store, &["a"]).unwrap();
-    let err = commit(&store, &msg("m")).unwrap_err();
+    let err = stemmatic_core::rm(&store, &["a"]).unwrap_err();
     assert!(matches!(err, Error::DetachedHead), "{err:?}");
+    assert!(status(&store).unwrap().staged.is_empty());
 
-    // The index is staged for the detached HEAD: switching away needs --force.
-    assert!(matches!(
-        checkout(&store, "first", false, false),
-        Err(Error::IndexNotEmpty)
-    ));
-    let co = checkout(&store, "first", false, true).unwrap();
-    assert!(co.discarded_index);
+    let co = checkout(&store, "first", false, false).unwrap();
+    assert!(!co.discarded_index);
     assert_eq!(co.commit, Some(c2));
     assert_eq!(resolve(&store, "HEAD").unwrap(), c2);
 }

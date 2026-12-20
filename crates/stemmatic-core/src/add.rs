@@ -19,8 +19,8 @@ use crate::index::{
     Index, Lineage, Location, Space, Staged, check_lineage_len, describe_model, space_mismatch,
 };
 use crate::ingest::{Ids, MatrixFile};
+use crate::plan;
 use crate::read::{checked_row, open_shard};
-use crate::refs::Head;
 use crate::shard::{self, Shard};
 use crate::store::Store;
 use crate::table::{self, Table, VectorBatches};
@@ -516,16 +516,23 @@ pub fn add_matrix(
     )
 }
 
-/// Stage deletion of `ids`, a patch. Returns how many were staged.
+/// Stage deletion of `ids`, a patch, on the current branch. Returns how many of them the
+/// branch's tip has (the deletions a commit would make; the others only drop a staged add).
 pub fn rm<S: AsRef<str>>(store: &Store, ids: &[S]) -> Result<usize> {
     validate_ids(ids)?;
     let _lock = store.lock()?;
     let mut index = Index::load(store)?;
-    let born = match store.head()? {
-        Head::Branch(b) => store.read_ref(&b)?.is_some(),
-        Head::Detached(_) => true,
+    let (_, tip) = commit::branch_tip(store)?;
+    index.check_patch(true, "rm", tip.is_some())?;
+    let deleted = match tip {
+        Some(tip) => {
+            let mut sorted: Vec<&str> = ids.iter().map(AsRef::as_ref).collect();
+            sorted.sort_unstable();
+            let present = plan::present(store, &Commit::read(store, tip)?, &sorted)?;
+            present.into_iter().filter(|&p| p).count()
+        }
+        None => 0,
     };
-    index.check_patch(true, "rm", born)?;
     index.stage(
         ids.iter()
             .map(|id| Staged {
@@ -536,7 +543,7 @@ pub fn rm<S: AsRef<str>>(store: &Store, ids: &[S]) -> Result<usize> {
             .collect(),
     )?;
     index.save(store)?;
-    Ok(ids.len())
+    Ok(deleted)
 }
 
 /// Discard everything staged (`reset`); commits and refs stay as they are, and the staged

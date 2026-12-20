@@ -244,7 +244,8 @@ fn status_counts_staged_changes_and_upstreams() {
     // Two existing, one new, two deleted (one of them unknown to HEAD: no change).
     let (ids, lineage) = chunks(4..7);
     stage(&store, &ids, lineage);
-    rm(&store, &["doc-00", "nope"]).unwrap();
+    // rm counts what status counts: only the id HEAD has.
+    assert_eq!(rm(&store, &["doc-00", "nope"]).unwrap(), 1);
     let want = StagedCounts {
         new: 1,
         existing: 2,

@@ -395,7 +395,8 @@ class Repo:
         return rows
 
     def rm(self, ids: Sequence[str]) -> int:
-        """Stage deletion of `ids` (a patch)."""
+        """Stage deletion of `ids` (a patch) on the current branch; returns how many of them
+        the branch has."""
         return self._inner.rm(list(ids))
 
     def reset(self) -> bool:
