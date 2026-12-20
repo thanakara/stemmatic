@@ -20,8 +20,8 @@ pub enum Error {
     Config { path: PathBuf, message: String },
     #[error("invalid object id {0:?}")]
     InvalidObjectId(String),
-    #[error("invalid branch name {0:?}")]
-    InvalidBranchName(String),
+    #[error("invalid branch name {name:?}: {reason}")]
+    InvalidBranchName { name: String, reason: String },
 
     #[error("unknown remote {0:?}")]
     UnknownRemote(String),

@@ -122,43 +122,143 @@ pub(crate) fn remove_ref_file(dir: &Path, name: &str) -> Result<()> {
 
 /// A remote name is a single branch-name component (no `/`).
 pub(crate) fn validate_remote(name: &str) -> Result<()> {
-    if name.contains('/') || validate_branch(name).is_err() {
-        return Err(Error::InvalidInput(format!("invalid remote name {name:?}")));
+    let reason = if name.contains('/') {
+        Some("\"/\" is not allowed".to_owned())
+    } else {
+        name_problem(name, "remote")
+    };
+    match reason {
+        Some(reason) => Err(invalid_remote(name, &reason)),
+        None => Ok(()),
     }
-    Ok(())
 }
 
-/// A conservative subset of git's rules: `/`-separated components of `[A-Za-z0-9._-]`,
-/// none empty, none starting with `.` or `-`, none ending in `.lock`.
+pub(crate) fn invalid_remote(name: &str, reason: &str) -> Error {
+    Error::InvalidInput(format!("invalid remote name {name:?}: {reason}"))
+}
+
+/// A conservative subset of git's rules, also safe as a path on case-insensitive file systems:
+/// `/`-separated components of `[a-z0-9._-]`, none empty, none starting with `.` or `-`, none
+/// ending in `.` or `.lock`, none a Windows device name.
 pub(crate) fn validate_branch(name: &str) -> Result<()> {
-    let ok = !name.is_empty()
-        && name.split('/').all(|c| {
-            !c.is_empty()
-                && !c.starts_with(['.', '-'])
-                && !c.ends_with(".lock")
-                && c.chars()
-                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
-        });
-    if ok {
-        Ok(())
-    } else {
-        Err(Error::InvalidBranchName(name.to_owned()))
+    match name_problem(name, "branch") {
+        Some(reason) => Err(Error::InvalidBranchName {
+            name: name.to_owned(),
+            reason,
+        }),
+        None => Ok(()),
     }
+}
+
+/// Why `name` can't be a `kind` (branch or remote) name, if it can't.
+fn name_problem(name: &str, kind: &str) -> Option<String> {
+    if name.is_empty() {
+        return Some("empty".to_owned());
+    }
+    if name.bytes().any(|b| b.is_ascii_uppercase()) {
+        return Some(format!("{kind} names are lowercase"));
+    }
+    name.split('/').find_map(|c| {
+        let bad_char = c
+            .chars()
+            .find(|&ch| !(ch.is_ascii_lowercase() || ch.is_ascii_digit() || "._-".contains(ch)));
+        Some(if c.is_empty() {
+            "empty component".to_owned()
+        } else if let Some(ch) = bad_char {
+            format!("\"{ch}\" is not allowed")
+        } else if c.starts_with(['.', '-']) {
+            format!("{c:?} starts with \"{}\"", &c[..1])
+        } else if c.ends_with(".lock") {
+            format!("{c:?} ends with \".lock\"")
+        } else if c.ends_with('.') {
+            format!("{c:?} ends with \".\"")
+        } else if is_device_name(c) {
+            format!("{c:?} is a Windows device name")
+        } else {
+            return None;
+        })
+    })
+}
+
+/// `nul`, `con`, `com1`, …, also with an extension (`nul.txt`): Windows opens the device.
+fn is_device_name(component: &str) -> bool {
+    let stem = component.split('.').next().unwrap_or(component);
+    matches!(stem, "con" | "prn" | "aux" | "nul")
+        || ["com", "lpt"].iter().any(|p| {
+            stem.strip_prefix(p)
+                .is_some_and(|n| n.len() == 1 && matches!(n.as_bytes()[0], b'1'..=b'9'))
+        })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::validate_branch;
+    use super::{validate_branch, validate_remote};
 
     #[test]
     fn branch_names() {
-        for good in ["main", "model/bge-m3", "v1.2_rc", "a/b/c"] {
+        for good in [
+            "main",
+            "model/bge-m3",
+            "v1.2_rc",
+            "a/b/c",
+            "null",
+            "com10",
+            "console",
+        ] {
             assert!(validate_branch(good).is_ok(), "{good}");
         }
         for bad in [
             "", "/main", "main/", "a//b", ".hidden", "-x", "a/../b", "x.lock", "sp ace", "é",
+            "Main", "HEAD", "main.", "a./b", "nul", "a/con", "lpt1.txt", "com9",
         ] {
             assert!(validate_branch(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn one_reason_per_rule() {
+        let reason = |name| validate_branch(name).unwrap_err().to_string();
+        assert_eq!(
+            reason("Main"),
+            r#"invalid branch name "Main": branch names are lowercase"#
+        );
+        assert_eq!(reason(""), r#"invalid branch name "": empty"#);
+        assert_eq!(
+            reason("a//b"),
+            r#"invalid branch name "a//b": empty component"#
+        );
+        assert_eq!(
+            reason("a b"),
+            r#"invalid branch name "a b": " " is not allowed"#
+        );
+        assert_eq!(
+            reason("a/.b"),
+            r#"invalid branch name "a/.b": ".b" starts with ".""#
+        );
+        assert_eq!(
+            reason("-b"),
+            r#"invalid branch name "-b": "-b" starts with "-""#
+        );
+        assert_eq!(
+            reason("x.lock"),
+            r#"invalid branch name "x.lock": "x.lock" ends with ".lock""#
+        );
+        assert_eq!(
+            reason("main."),
+            r#"invalid branch name "main.": "main." ends with ".""#
+        );
+        assert_eq!(
+            reason("m/nul"),
+            r#"invalid branch name "m/nul": "nul" is a Windows device name"#
+        );
+        let remote = |name| validate_remote(name).unwrap_err().to_string();
+        assert_eq!(
+            remote("Origin"),
+            r#"invalid input: invalid remote name "Origin": remote names are lowercase"#
+        );
+        assert_eq!(
+            remote("a/b"),
+            r#"invalid input: invalid remote name "a/b": "/" is not allowed"#
+        );
     }
 }

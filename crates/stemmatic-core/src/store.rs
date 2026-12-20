@@ -126,6 +126,14 @@ impl Store {
         if config.remotes.contains_key(name) {
             return Err(Error::RemoteExists(name.to_owned()));
         }
+        // `<remote>/<branch>` must not read as a local branch.
+        if let Some(branch) = crate::branch::branch_names(self)?
+            .into_iter()
+            .find(|b| b.split('/').next() == Some(name))
+        {
+            let reason = format!("branch {branch:?} exists");
+            return Err(crate::refs::invalid_remote(name, &reason));
+        }
         config.remotes.insert(
             name.to_owned(),
             RemoteConfig {

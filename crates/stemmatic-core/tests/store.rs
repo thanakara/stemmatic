@@ -133,7 +133,7 @@ fn refs_and_head_round_trip() {
 
     assert!(matches!(
         store.write_ref("../escape", c1),
-        Err(Error::InvalidBranchName(_))
+        Err(Error::InvalidBranchName { .. })
     ));
     assert!(tmp_is_empty(&store));
 }

@@ -1,6 +1,6 @@
 //! Remotes in config.toml, tracking refs, and `<remote>/<branch>` revisions (M2 R2).
 
-use stemmatic_core::{Error, ObjectId, Store, rev};
+use stemmatic_core::{Error, ObjectId, Store, checkout, checkout_orphan, create_branch, rev};
 
 fn id(byte: char) -> ObjectId {
     byte.to_string().repeat(64).parse().unwrap()
@@ -46,6 +46,39 @@ fn remotes_round_trip_and_leave_config_bytes_unchanged() {
 }
 
 #[test]
+fn branch_names_never_shadow_tracking_refs() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::init(dir.path()).unwrap();
+    store.add_remote("origin", "D:/r").unwrap();
+    store.write_ref("main", id('a')).unwrap();
+    for name in ["origin/main", "origin"] {
+        let err = create_branch(&store, name, "main").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(r#"invalid branch name "{name}": "origin" is a remote"#)
+        );
+        assert!(matches!(
+            checkout(&store, name, true, false),
+            Err(Error::InvalidBranchName { .. })
+        ));
+    }
+
+    // And the other way: no remote named like a branch's first component, unborn HEAD included.
+    store.write_ref("backup/x", id('a')).unwrap();
+    let err = store.add_remote("backup", "D:/b").unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        r#"invalid input: invalid remote name "backup": branch "backup/x" exists"#
+    );
+    checkout_orphan(&store, "fresh", false).unwrap();
+    assert!(matches!(
+        store.add_remote("fresh", "D:/f"),
+        Err(Error::InvalidInput(_))
+    ));
+    assert_eq!(store.remotes().unwrap().len(), 1);
+}
+
+#[test]
 fn remote_branch_revisions_and_removal() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::init(dir.path()).unwrap();
@@ -60,10 +93,6 @@ fn remote_branch_revisions_and_removal() {
         Some(id('a'))
     );
     assert_eq!(rev::resolve(&store, "origin/model/bge").unwrap(), id('a'));
-
-    // A local branch with the same name shadows the tracking ref.
-    store.write_ref("origin/model/bge", id('b')).unwrap();
-    assert_eq!(rev::resolve(&store, "origin/model/bge").unwrap(), id('b'));
 
     // Removing the remote drops its tracking refs; unknown remotes don't resolve.
     store.remove_remote("origin").unwrap();

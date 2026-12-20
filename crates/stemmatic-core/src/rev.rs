@@ -46,7 +46,7 @@ fn resolve_base(store: &Store, base: &str) -> Result<ObjectId> {
     // A branch shadows a hash prefix.
     match store.read_ref(base) {
         Ok(Some(id)) => return Ok(id),
-        Ok(None) | Err(Error::InvalidBranchName(_)) => {}
+        Ok(None) | Err(Error::InvalidBranchName { .. }) => {}
         Err(e) => return Err(e),
     }
     if let Some((remote, branch)) = base.split_once('/')

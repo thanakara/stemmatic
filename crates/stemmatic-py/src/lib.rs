@@ -205,7 +205,7 @@ fn to_py(e: Error) -> PyErr {
         | Error::DuplicateId(_)
         | Error::MixedStaging(_)
         | Error::SpaceMismatch(_)
-        | Error::InvalidBranchName(_)
+        | Error::InvalidBranchName { .. }
         | Error::RemoteExists(_)
         | Error::BranchExists(_)
         | Error::UnknownBranch(_)

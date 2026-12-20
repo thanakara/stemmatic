@@ -65,6 +65,71 @@ fn create_list_delete() {
 }
 
 #[test]
+fn case_and_trailing_dot_aliases_are_refused() {
+    let (_dir, store) = tmp_store();
+    commit_one(&store, "a", 1);
+    checkout(&store, "side", true, false).unwrap();
+    for alias in ["Main", "MAIN", "main."] {
+        assert!(matches!(
+            delete_branch(&store, alias, true),
+            Err(Error::InvalidBranchName { .. })
+        ));
+        assert!(matches!(
+            checkout(&store, alias, false, false),
+            Err(Error::UnknownRevision(_))
+        ));
+    }
+    assert_eq!(current_branch(&store).unwrap().as_deref(), Some("side"));
+    assert_eq!(branches(&store).unwrap().len(), 2);
+    for name in ["Side", "HEAD", "nul", "model/con"] {
+        assert!(matches!(
+            checkout(&store, name, true, false),
+            Err(Error::InvalidBranchName { .. })
+        ));
+        assert!(matches!(
+            checkout_orphan(&store, name, false),
+            Err(Error::InvalidBranchName { .. })
+        ));
+    }
+}
+
+#[test]
+fn new_branch_cannot_nest_with_another() {
+    let (_dir, store) = tmp_store();
+    commit_one(&store, "a", 1);
+    create_branch(&store, "model", "HEAD").unwrap();
+    create_branch(&store, "deep/a/b", "HEAD").unwrap();
+    let err = checkout_orphan(&store, "model/big", false).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        r#"invalid branch name "model/big": branch "model" exists"#
+    );
+    for name in ["model/x", "deep", "deep/a"] {
+        assert!(matches!(
+            create_branch(&store, name, "HEAD"),
+            Err(Error::InvalidBranchName { .. })
+        ));
+    }
+    create_branch(&store, "deep/b", "HEAD").unwrap();
+    assert!(
+        store
+            .root()
+            .join("tmp")
+            .read_dir()
+            .unwrap()
+            .next()
+            .is_none()
+    );
+
+    // An unborn current branch has no ref file yet, but holds its name.
+    checkout_orphan(&store, "solo", false).unwrap();
+    assert!(matches!(
+        create_branch(&store, "solo/x", "main"),
+        Err(Error::InvalidBranchName { .. })
+    ));
+}
+
+#[test]
 fn delete_unmerged_needs_force() {
     let (_dir, store) = tmp_store();
     commit_one(&store, "a", 1);

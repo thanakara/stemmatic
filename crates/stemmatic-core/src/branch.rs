@@ -146,13 +146,47 @@ pub fn current_branch(store: &Store) -> Result<Option<String>> {
     })
 }
 
+/// Every branch name in use: the refs, plus HEAD's branch while it is unborn.
+pub(crate) fn branch_names(store: &Store) -> Result<Vec<String>> {
+    let mut names: Vec<String> = branches(store)?.into_iter().map(|(b, _)| b).collect();
+    if let Some(current) = current_branch(store)?
+        && !names.contains(&current)
+    {
+        names.push(current);
+    }
+    Ok(names)
+}
+
+/// Refuse a name for a new branch: invalid, taken, or one whose ref file would clash with
+/// another branch's (`model` and `model/x`) or shadow a remote's tracking refs (`origin/x`).
+fn check_new_branch(store: &Store, name: &str) -> Result<()> {
+    validate_branch(name)?;
+    let invalid = |reason: String| Error::InvalidBranchName {
+        name: name.to_owned(),
+        reason,
+    };
+    let first = name.split('/').next().unwrap_or(name);
+    if store.remotes()?.contains_key(first) {
+        return Err(invalid(format!("{first:?} is a remote")));
+    }
+    let nested = |a: &str, b: &str| a.strip_prefix(b).is_some_and(|r| r.starts_with('/'));
+    if let Some(other) = branch_names(store)?
+        .into_iter()
+        .find(|b| nested(name, b) || nested(b, name))
+    {
+        return Err(invalid(format!("branch {other:?} exists")));
+    }
+    if store.read_ref(name)?.is_some() {
+        return Err(Error::BranchExists(name.to_owned()));
+    }
+    Ok(())
+}
+
 /// Create `name` at revision `start`.
 pub fn create_branch(store: &Store, name: &str, start: &str) -> Result<ObjectId> {
     validate_branch(name)?;
     let _lock = store.lock()?;
-    if store.read_ref(name)?.is_some() {
-        return Err(Error::BranchExists(name.to_owned()));
-    }
+    check_new_branch(store, name)?;
     let id = resolve(store, start)?;
     store.write_ref(name, id)?;
     follow_tip(store, name, id)?;
@@ -211,10 +245,7 @@ pub struct Checkout {
 pub fn checkout(store: &Store, target: &str, create: bool, force: bool) -> Result<Checkout> {
     let _lock = store.lock()?;
     let (head, commit) = if create {
-        validate_branch(target)?;
-        if store.read_ref(target)?.is_some() {
-            return Err(Error::BranchExists(target.to_owned()));
-        }
+        check_new_branch(store, target)?;
         let start = match resolve(store, "HEAD") {
             Ok(id) => Some(id),
             Err(Error::UnbornBranch(_)) => None,
@@ -267,9 +298,7 @@ pub fn checkout(store: &Store, target: &str, create: bool, force: bool) -> Resul
 pub fn checkout_orphan(store: &Store, name: &str, force: bool) -> Result<Checkout> {
     validate_branch(name)?;
     let _lock = store.lock()?;
-    if store.read_ref(name)?.is_some() {
-        return Err(Error::BranchExists(name.to_owned()));
-    }
+    check_new_branch(store, name)?;
     let discard = !Index::load(store)?.is_empty();
     if discard && !force {
         return Err(Error::IndexNotEmpty);
