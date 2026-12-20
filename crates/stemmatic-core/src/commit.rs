@@ -74,12 +74,19 @@ pub struct Commit {
 }
 
 impl Commit {
+    /// Read commit `id`, after checking its bytes hash to `id`: a damaged commit is an error, not
+    /// wrong rows or a history that loops (a commit can't name itself as an ancestor).
     pub fn read(store: &Store, id: ObjectId) -> Result<Self> {
         let bytes = store.read(id, ObjectKind::Json)?;
-        let commit: Self = serde_json::from_slice(&bytes).map_err(|e| Error::Corrupt {
+        let corrupt = |message: String| Error::Corrupt {
             path: store.object_path(id, ObjectKind::Json),
-            message: format!("bad commit JSON: {e}"),
-        })?;
+            message,
+        };
+        if ObjectId::of(&bytes) != id {
+            return Err(corrupt("bytes don't match the commit id".into()));
+        }
+        let commit: Self =
+            serde_json::from_slice(&bytes).map_err(|e| corrupt(format!("bad commit JSON: {e}")))?;
         if commit.format_version != FORMAT_VERSION {
             return Err(Error::UnsupportedFormat {
                 found: commit.format_version,

@@ -46,6 +46,57 @@ fn chunk_ids(store: &Store, c: &Commit) -> Vec<String> {
         .collect()
 }
 
+/// A commit whose bytes were changed after it was written (still valid JSON) is an error
+/// wherever it is read: not 0 rows, a wrong count carried into new commits, or a log and a
+/// rollback that never end on a commit that names itself as its parent.
+#[test]
+fn a_damaged_commit_is_corrupt_wherever_it_is_read() {
+    type Damage = fn(&mut serde_json::Value, ObjectId);
+    let damages: [(&str, Damage); 3] = [
+        ("manifest emptied", |c, _| {
+            c["manifest"] = serde_json::json!([])
+        }),
+        ("count changed", |c, _| c["stats"]["count"] = 9.into()),
+        ("own parent", |c, tip| {
+            c["parents"] = serde_json::json!([tip.to_hex()])
+        }),
+    ];
+    for (what, damage) in damages {
+        let (_dir, store) = tmp_store();
+        add(
+            &store,
+            &ids(0..3),
+            vecs(3, 4, 0.0),
+            4,
+            &AddOptions::default(),
+        )
+        .unwrap();
+        let first = commit(&store, &at(1, "one")).unwrap();
+        add(&store, &ids(3..4), vecs(1, 4, 7.0), 4, &patch()).unwrap();
+        let tip = commit(&store, &at(2, "two")).unwrap();
+        let path = store.object_path(tip, ObjectKind::Json);
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        damage(&mut json, tip);
+        std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+
+        let corrupt = |r: Result<(), Error>| {
+            let err = r.unwrap_err();
+            assert!(
+                matches!(&err, Error::Corrupt { path: p, message }
+                    if *p == path && message == "bytes don't match the commit id"),
+                "{what}: {err:?}"
+            );
+        };
+        corrupt(Commit::read(&store, tip).map(drop));
+        corrupt(vectors(&store, tip).map(drop));
+        corrupt(stemmatic_core::log(&store, tip).next().unwrap().map(drop));
+        corrupt(stemmatic_core::rollback(&store, &first.to_hex(), &Default::default()).map(drop));
+        corrupt(add(&store, &ids(4..5), vecs(1, 4, 9.0), 4, &patch()).map(drop));
+        assert_eq!(store.read_ref("main").unwrap(), Some(tip), "{what}");
+    }
+}
+
 #[test]
 fn first_commit() {
     let (_dir, store) = tmp_store();
