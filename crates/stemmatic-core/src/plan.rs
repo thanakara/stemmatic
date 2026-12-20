@@ -8,8 +8,9 @@
 //! `all_stale` says which kind. The model isn't compared: a branch keeps its first model, so
 //! chunks for another one go on their own branch.
 
+use crate::add::validate_ids;
 use crate::commit::Commit;
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::history::History;
 use crate::id::ObjectId;
 use crate::index::{Index, Lineage, Space, check_lineage_len};
@@ -67,6 +68,7 @@ pub fn plan(
     mut lineage: Vec<Lineage>,
 ) -> Result<Plan> {
     check_lineage_len(&lineage, ids.len())?;
+    validate_ids(&ids)?;
     lineage.resize(ids.len(), Lineage::default());
     let mut input: Vec<(String, Lineage)> = ids
         .into_iter()
@@ -77,9 +79,6 @@ pub fn plan(
         })
         .collect();
     input.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    if let Some(w) = input.windows(2).find(|w| w[0].0 == w[1].0) {
-        return Err(Error::DuplicateId(w[0].0.clone()));
-    }
 
     let mut out = Plan {
         commit: at,

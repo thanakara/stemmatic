@@ -730,3 +730,21 @@ fn status_and_plan() {
     let p = fails(d, &["plan", "vectors.npy"], 1);
     assert!(p.contains("expected .parquet, .arrow"), "{p}");
 }
+
+/// `rm --from` reads ids like add's sidecar: a BOM and CRLF are not part of the first id.
+#[test]
+fn rm_from_reads_ids_like_add() {
+    let dir = workspace();
+    let d = dir.path();
+    ok(d, &["add", "vectors.npy"]);
+    ok(d, &["commit", "-m", "first"]);
+    fs::write(d.join("gone.txt"), b"\xef\xbb\xbfa\r\nb\r\n").unwrap();
+    ok(d, &["rm", "--from", "gone.txt"]);
+    ok(d, &["commit", "-m", "drop a, b"]);
+    ok(d, &["export", "-o", "out.npy"]);
+    assert_eq!(fs::read_to_string(d.join("out.ids.txt")).unwrap(), "c\n");
+
+    fs::write(d.join("blank.txt"), b"c\n\n").unwrap();
+    let err = fails(d, &["rm", "--from", "blank.txt"], 1);
+    assert!(err.contains("blank.txt: line 2: empty id"), "{err}");
+}

@@ -513,6 +513,7 @@ pub fn add_matrix(
 
 /// Stage deletion of `ids`, a patch. Returns how many were staged.
 pub fn rm<S: AsRef<str>>(store: &Store, ids: &[S]) -> Result<usize> {
+    validate_ids(ids)?;
     let _lock = store.lock()?;
     let mut index = Index::load(store)?;
     let born = match store.head()? {
@@ -540,17 +541,21 @@ pub fn reset(store: &Store) -> Result<bool> {
     Index::discard(store)
 }
 
-/// Reject bad ids before any shard is written: empty, containing a line break (they must
-/// survive a one-per-line `ids.txt` export), or duplicated (cheap: sorts references only).
-fn validate_ids<S: AsRef<str>>(ids: &[S]) -> Result<()> {
-    if let Some(bad) = ids
-        .iter()
-        .map(AsRef::as_ref)
-        .find(|id| id.is_empty() || id.contains(['\n', '\r']))
-    {
-        return Err(Error::InvalidInput(format!(
-            "chunk ids must be non-empty and contain no line breaks: {bad:?}"
-        )));
+/// The id check `add`, `rm` and `plan` share. Refused: empty, containing a line break, or
+/// starting with U+FEFF (ids must survive a one-per-line ids file, whose reader drops a BOM),
+/// and duplicates (cheap: sorts references only).
+pub(crate) fn validate_ids<S: AsRef<str>>(ids: &[S]) -> Result<()> {
+    for id in ids.iter().map(AsRef::as_ref) {
+        let bad = if id.is_empty() {
+            return Err(Error::InvalidInput("empty chunk id".into()));
+        } else if id.contains(['\n', '\r']) {
+            "contains a line break"
+        } else if id.starts_with('\u{feff}') {
+            "starts with U+FEFF"
+        } else {
+            continue;
+        };
+        return Err(Error::InvalidInput(format!("chunk id {id:?} {bad}")));
     }
     let mut sorted: Vec<&str> = ids.iter().map(AsRef::as_ref).collect();
     sorted.par_sort_unstable();

@@ -284,14 +284,28 @@ pub struct Ids {
 impl Ids {
     /// Read and validate: exactly `expected` ids, each non-empty and unique.
     pub fn read(path: &Path, expected: usize) -> Result<Self> {
+        let ids = Self::parse(path, expected)?;
+        if ids.len() != expected {
+            let message = format!("{} ids for {expected} vectors", ids.len());
+            return Err(bad_file(path)(message));
+        }
+        Ok(ids)
+    }
+
+    /// Every id in the file, each non-empty and unique, however many (`rm --from`).
+    pub fn read_all(path: &Path) -> Result<Self> {
+        Self::parse(path, 0)
+    }
+
+    fn parse(path: &Path, capacity: usize) -> Result<Self> {
         let bad = bad_file(path);
         let bytes = fs::read(path).at(path)?;
         let text = String::from_utf8(bytes)
             .map_err(|e| bad(format!("not UTF-8 (byte {})", e.utf8_error().valid_up_to())))?;
         let body_start = if text.starts_with('\u{feff}') { 3 } else { 0 };
 
-        let mut spans = Vec::with_capacity(expected);
-        let mut seen: HashMap<&str, usize> = HashMap::with_capacity(expected);
+        let mut spans = Vec::with_capacity(capacity);
+        let mut seen: HashMap<&str, usize> = HashMap::with_capacity(capacity);
         let mut pos = body_start;
         let body = &text[body_start..];
         let body = body.strip_suffix('\n').unwrap_or(body);
@@ -309,9 +323,6 @@ impl Ids {
             }
             spans.push((pos, pos + id.len()));
             pos += line.len() + 1;
-        }
-        if spans.len() != expected {
-            return Err(bad(format!("{} ids for {expected} vectors", spans.len())));
         }
         drop(seen);
         Ok(Self { text, spans })

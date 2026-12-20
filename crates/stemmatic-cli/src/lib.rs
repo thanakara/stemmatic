@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use clap::{Parser, Subcommand};
+use stemmatic_core::ingest::Ids;
 use stemmatic_core::{
     AddOptions, Commit, CommitOptions, Error, Head, Model, Store, add_file, commit, export, log,
     resolve, rm, sibling_ids,
@@ -57,7 +58,7 @@ enum Command {
     /// Stage deletion of chunk ids (a patch).
     Rm {
         ids: Vec<String>,
-        /// Also read ids from a file, one per line.
+        /// Also read ids from a file, one per line (read like add's ids file).
         #[arg(long)]
         from: Option<PathBuf>,
     },
@@ -703,14 +704,8 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
         }
         Command::Rm { mut ids, from } => {
             if let Some(path) = from {
-                let text =
-                    fs::read_to_string(&path).map_err(|source| Error::Io { path, source })?;
-                ids.extend(
-                    text.lines()
-                        .map(|l| l.trim_end_matches('\r'))
-                        .filter(|l| !l.is_empty())
-                        .map(String::from),
-                );
+                let from = Ids::read_all(&path)?;
+                ids.extend(from.slice(0, from.len()).into_iter().map(String::from));
             }
             if ids.is_empty() {
                 return Err(Error::InvalidInput("no ids given".into()));

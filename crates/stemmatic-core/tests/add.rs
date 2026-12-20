@@ -289,6 +289,54 @@ fn normalization_follows_the_branch() {
     assert!(staged_space(&store).unwrap().normalized);
 }
 
+/// add, rm and plan refuse the same ids: empty, with a line break, or starting with a BOM
+/// (an ids file would lose it on the way back in), and duplicates.
+#[test]
+fn add_rm_and_plan_check_ids_alike() {
+    let (_dir, store) = tmp_store();
+    let opts = AddOptions::default();
+    add(&store, &ids(0..2), vecs(2, 2, 0.0), 2, &opts).unwrap();
+    commit(
+        &store,
+        &CommitOptions {
+            message: "c".into(),
+            created_at: None,
+        },
+    )
+    .unwrap();
+    let head = Some(stemmatic_core::resolve(&store, "HEAD").unwrap());
+    for (bad, message) in [
+        ("", "invalid input: empty chunk id"),
+        (
+            "a\nb",
+            r#"invalid input: chunk id "a\nb" contains a line break"#,
+        ),
+        (
+            "a\rb",
+            r#"invalid input: chunk id "a\rb" contains a line break"#,
+        ),
+        (
+            "\u{feff}a",
+            r#"invalid input: chunk id "\u{feff}a" starts with U+FEFF"#,
+        ),
+    ] {
+        let two = || vec!["ok".to_owned(), bad.to_owned()];
+        let errs = [
+            add(&store, &two(), vecs(2, 2, 0.0), 2, &opts).unwrap_err(),
+            rm(&store, &two()).unwrap_err(),
+            stemmatic_core::plan(&store, head, two(), Vec::new()).unwrap_err(),
+        ];
+        for err in errs {
+            assert_eq!(err.to_string(), message);
+        }
+    }
+    let twice = || vec!["x".to_owned(), "x".to_owned()];
+    assert!(matches!(rm(&store, &twice()), Err(Error::DuplicateId(_))));
+    let err = stemmatic_core::plan(&store, head, twice(), Vec::new()).unwrap_err();
+    assert!(matches!(err, Error::DuplicateId(_)), "{err:?}");
+    assert!(!store.root().join("index").exists());
+}
+
 #[test]
 fn nan_and_infinity_are_refused() {
     let (_dir, store) = tmp_store();

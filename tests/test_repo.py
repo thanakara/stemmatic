@@ -133,7 +133,7 @@ def test_errors_map_to_exception_classes(
         repo.add(["a", "a"], embeddings(2))
     with pytest.raises(stemmatic.InvalidInputError, match="2-D"):
         repo.add(["a"], np.zeros(16, dtype=np.float32))
-    with pytest.raises(stemmatic.InvalidInputError, match="line breaks"):
+    with pytest.raises(stemmatic.InvalidInputError, match="contains a line break"):
         repo.add(["a\nb"], embeddings(1))
     repo.add(ids(2), embeddings(2, 16))
     with pytest.raises(
