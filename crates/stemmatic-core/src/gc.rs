@@ -153,7 +153,12 @@ pub(crate) fn sweep_tmp(dir: &Path, dry_run: bool) -> Result<(usize, u64)> {
     let now = SystemTime::now();
     for entry in entries {
         let entry = entry.at(dir)?;
-        let meta = entry.metadata().at(&entry.path())?;
+        let meta = match entry.metadata() {
+            Ok(meta) => meta,
+            // Renamed or removed since the listing: another push's temp file landing.
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => return Err(e).at(&entry.path()),
+        };
         let old = meta
             .modified()
             .ok()
