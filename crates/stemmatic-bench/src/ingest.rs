@@ -68,12 +68,14 @@ pub fn run(args: &crate::IngestArgs) -> Result<IngestResult> {
     } = *args;
     let rest = Duration::from_secs(args.rest);
     let mut names: Vec<String> = CASES.iter().map(|c| (*c).to_owned()).collect();
+    let mut model_on_add = Vec::new();
     for exe in stem {
         ensure!(exe.exists(), "{} not found", exe.display());
         names.push(format!(
             "cli:{}",
             exe.file_stem().unwrap_or_default().display()
         ));
+        model_on_add.push(takes_model_on_add(exe)?);
     }
     let payload_bytes = (rows * dims * 4) as u64;
     ensure_space(dir, payload_bytes * 2 + payload_bytes / 10)?;
@@ -113,26 +115,34 @@ pub fn run(args: &crate::IngestArgs) -> Result<IngestResult> {
             std::thread::sleep(rest);
             let out = dir.join(format!("ingest-{i}"));
             fresh_dir(&out)?;
-            let cli = case.starts_with("cli:").then(|| &stem[i - CASES.len()]);
-            // A binary from before `stem config model` (<= 0.10) takes the model on add.
+            let cli = case.starts_with("cli:").then(|| i - CASES.len());
+            // Set up the repository before the timer: only the add is timed.
             let mut model_flag: &[&str] = &[];
-            if let Some(exe) = cli {
-                stem_cmd(exe, &out, &["init"])?;
-                if stem_cmd(exe, &out, &["config", "model", "m@bench", "--local"]).is_err() {
-                    model_flag = &["--model", "m"];
+            let store = match (cli, case) {
+                (Some(c), _) => {
+                    stem_cmd(&stem[c], &out, &["init"])?;
+                    if model_on_add[c] {
+                        model_flag = &["--model", "m"];
+                    } else {
+                        stem_cmd(&stem[c], &out, &["config", "model", "m@bench", "--local"])?;
+                    }
+                    None
                 }
-            }
+                (None, "shards-mmap") => Some(Store::init(&out)?),
+                (None, "add") => Some(crate::diff::init_store(&out, "bench/model")?),
+                (None, _) => None,
+            };
             evict(&input.npy)?;
             let start = Instant::now();
             match cli {
-                Some(exe) => {
+                Some(c) => {
                     let npy = std::path::absolute(&input.npy)?;
                     let npy = npy.to_string_lossy();
                     let mut argv = vec!["add", &*npy];
                     argv.extend(model_flag);
-                    stem_cmd(exe, &out, &argv)?;
+                    stem_cmd(&stem[c], &out, &argv)?;
                 }
-                None => run_case(case, &input, &out)?,
+                None => run_case(case, &input, &out, store.as_ref())?,
             }
             let seconds = start.elapsed().as_secs_f64();
             fs::remove_dir_all(&out)?;
@@ -158,7 +168,9 @@ pub fn run(args: &crate::IngestArgs) -> Result<IngestResult> {
     })
 }
 
-fn run_case(case: &str, input: &Input, out: &Path) -> Result<()> {
+/// `store`: the repository the `shards-mmap` and `add` cases write to, made untimed.
+fn run_case(case: &str, input: &Input, out: &Path, store: Option<&Store>) -> Result<()> {
+    let store = || store.ok_or_else(|| anyhow::anyhow!("{case} needs a store"));
     let dims = input.dims;
     let bytes_at = |start: usize| input.data_offset + (start * dims * 4) as u64;
     let parallel = |f: &(dyn Fn(usize, usize, usize) -> Result<()> + Sync)| {
@@ -176,7 +188,7 @@ fn run_case(case: &str, input: &Input, out: &Path) -> Result<()> {
         }),
         "shards-mmap" => {
             // The pre-M8 add: Arrow buffers straight over the mapping, no copy.
-            let store = Store::init(out)?;
+            let store = store()?;
             // SAFETY: read-only mapping of a file nothing else writes during the case.
             let map = unsafe { Mmap::map(&File::open(&input.npy)?)? };
             let (ptr, len) = (std::ptr::NonNull::from(&map[0]), map.len());
@@ -189,21 +201,41 @@ fn run_case(case: &str, input: &Input, out: &Path) -> Result<()> {
             );
             parallel(&|_, start, len| {
                 let v = values.slice(start * dims, len * dims);
-                shard::write_values(&store, &input.ids.slice(start, len), v, dims)?;
+                shard::write_values(store, &input.ids.slice(start, len), v, dims)?;
                 Ok(())
             })
         }
         "add" => {
-            let store = crate::diff::init_store(out, "bench/model")?;
             let matrix = MatrixFile::open(&input.npy)?;
             let opts = AddOptions {
                 threads: input.threads,
                 ..AddOptions::default()
             };
-            add_matrix(&store, &matrix, &input.ids, &opts)?;
+            add_matrix(store()?, &matrix, &input.ids, &opts)?;
             Ok(())
         }
         other => anyhow::bail!("unknown case {other}"),
+    }
+}
+
+/// Whether `exe` predates `stem config model` (0.11.0) and so takes the model on `add`, from
+/// `<exe> --version` (`stem 0.11.1`; `qvr 0.9.0` before the rename).
+fn takes_model_on_add(exe: &Path) -> Result<bool> {
+    let out = Command::new(exe)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    predates_config_model(&text)
+        .ok_or_else(|| anyhow::anyhow!("{} --version: no version in {text:?}", exe.display()))
+}
+
+fn predates_config_model(version_output: &str) -> Option<bool> {
+    let version = version_output.split_whitespace().last()?;
+    let parts: Vec<u64> = version.split('.').map_while(|p| p.parse().ok()).collect();
+    match parts[..] {
+        [major, minor, ..] => Some(major == 0 && minor < 11),
+        _ => None,
     }
 }
 
@@ -298,4 +330,20 @@ fn check_eviction(dir: &Path) -> Result<(f64, f64)> {
     let evicted = read()?;
     fs::remove_file(&path)?;
     Ok((cached, evicted))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::predates_config_model;
+
+    #[test]
+    fn only_binaries_before_0_11_take_the_model_on_add() {
+        assert_eq!(predates_config_model("qvr 0.9.0\n"), Some(true));
+        assert_eq!(predates_config_model("stem 0.10.2\n"), Some(true));
+        assert_eq!(predates_config_model("stem 0.11.0\n"), Some(false));
+        assert_eq!(predates_config_model("stem 0.12.0-rc.1\n"), Some(false));
+        assert_eq!(predates_config_model("stem 1.0.0\n"), Some(false));
+        assert_eq!(predates_config_model(""), None);
+        assert_eq!(predates_config_model("error: unexpected argument"), None);
+    }
 }
