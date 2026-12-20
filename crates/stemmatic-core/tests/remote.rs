@@ -4,7 +4,7 @@
 use arrow_buffer::ScalarBuffer;
 use stemmatic_core::{
     AddOptions, Commit, CommitOptions, Error, Head, LocalRemote, NoProgress, ObjectId, ObjectKind,
-    Remote, Store, add, commit, reachable,
+    PromoteOptions, Remote, Store, add, checkout, commit, create_branch, promote, reachable,
 };
 
 mod common;
@@ -67,6 +67,43 @@ fn reachable_walks_branches_in_upload_order_and_stops_at_known_commits() {
     assert!(!delta.is_empty() && delta.iter().all(|o| !have.contains(o)));
     assert_eq!(delta.last().unwrap(), &(c2, ObjectKind::Json));
     assert!(!delta.contains(&(c1, ObjectKind::Json)));
+}
+
+/// A promote joins two histories; every commit is still listed after all of its parents (a
+/// reversed breadth-first walk put feat's first commit before the commit it branched from).
+#[test]
+fn reachable_lists_every_commit_after_its_parents_across_a_promote() {
+    let (_dir, store) = tmp_store();
+    add_commit(&store, 0, 20, 1);
+    add_commit(&store, 20, 20, 2);
+    create_branch(&store, "feat", "main").unwrap();
+    checkout(&store, "feat", false, false).unwrap();
+    add_commit(&store, 40, 20, 3);
+    add_commit(&store, 60, 20, 4);
+    checkout(&store, "main", false, false).unwrap();
+    add_commit(&store, 80, 20, 5); // diverged: the promote has two parents
+    let opts = PromoteOptions {
+        created_at: Some(6),
+        ..PromoteOptions::default()
+    };
+    let tip = promote(&store, "feat", &opts).unwrap().new;
+    assert_eq!(Commit::read(&store, tip).unwrap().parents.len(), 2);
+
+    let commits: Vec<ObjectId> = reachable(&store, &[tip], |_| false, |_| true)
+        .unwrap()
+        .into_iter()
+        .filter(|o| o.1 == ObjectKind::Json)
+        .map(|o| o.0)
+        .collect();
+    assert_eq!(commits.len(), 6);
+    for (i, &id) in commits.iter().enumerate() {
+        for parent in Commit::read(&store, id).unwrap().parents {
+            assert!(
+                commits[..i].contains(&parent),
+                "{id} is listed before its parent {parent}"
+            );
+        }
+    }
 }
 
 #[test]

@@ -73,24 +73,24 @@ impl Remote for LocalRemote {
         progress: &dyn Progress,
     ) -> Result<()> {
         progress.start(objects.len(), local_size(store, objects)?);
-        // Data objects in parallel, then commits, so a partial copy never shows a commit
-        // without its data.
+        let copy = |&obj: &ObjectRef| -> Result<()> {
+            let dest = self.root.join(object_key(obj));
+            if dest.is_file() {
+                return Ok(());
+            }
+            let src = store.object_path(obj.0, obj.1);
+            self.place(&dest, |tmp| fs::copy(&src, tmp).map(|_| ()))?;
+            progress.advance(fs::metadata(&dest).map_or(0, |m| m.len()));
+            Ok(())
+        };
+        // Data objects in parallel, then commits one by one in order (parents first), so a
+        // partial copy never shows a commit without its data or its history.
         let split = objects
             .iter()
             .position(|&(_, kind)| kind == ObjectKind::Json)
             .unwrap_or(objects.len());
-        for part in [&objects[..split], &objects[split..]] {
-            part.par_iter().try_for_each(|&obj| -> Result<()> {
-                let dest = self.root.join(object_key(obj));
-                if dest.is_file() {
-                    return Ok(());
-                }
-                let src = store.object_path(obj.0, obj.1);
-                self.place(&dest, |tmp| fs::copy(&src, tmp).map(|_| ()))?;
-                progress.advance(fs::metadata(&dest).map_or(0, |m| m.len()));
-                Ok(())
-            })?;
-        }
+        objects[..split].par_iter().try_for_each(copy)?;
+        objects[split..].iter().try_for_each(copy)?;
         progress.finish();
         Ok(())
     }

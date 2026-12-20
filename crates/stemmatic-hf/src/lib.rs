@@ -336,6 +336,8 @@ impl Remote for HfRemote {
         if objects.is_empty() {
             return Ok(());
         }
+        // hf-hub uploads every file's bytes first, then registers the paths in the given order
+        // (`/batch` requests of 1000, one after another), so commits appear parents first.
         let keys: Vec<String> = objects.iter().map(|&o| self.key(&object_key(o))).collect();
         let files: Vec<BucketUpload> = objects
             .iter()

@@ -7,7 +7,7 @@
 mod local;
 mod sync;
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io;
 use std::path::Path;
@@ -45,7 +45,9 @@ pub trait Remote: Send + Sync {
     fn list_refs(&self) -> Result<Vec<(String, ObjectId)>>;
     /// Commit `branch` points to on the remote, or `None` if it doesn't exist.
     fn read_ref(&self, branch: &str) -> Result<Option<ObjectId>>;
-    /// Upload `objects` from `store`, in the given order (data before the commits that use it).
+    /// Upload `objects` from `store` ([`reachable`] order: data, then commits parents first).
+    /// Commits must land in that order, so an interrupted upload never leaves a commit on the
+    /// remote without its data or its parents.
     fn put_objects(
         &self,
         store: &Store,
@@ -155,8 +157,8 @@ impl Store {
 }
 
 /// Objects reachable from `tips` (every parent, every manifest segment, every shard) that
-/// `need` says are missing, ordered shards → segments → commits (oldest commit first), so
-/// uploading in order never exposes a commit before its data.
+/// `need` says are missing, ordered shards → segments → commits (every commit after its
+/// parents), so uploading in order never exposes a commit before its data or its history.
 ///
 /// The walk doesn't descend past commits where `stop` is true: a remote that has a commit
 /// has its whole history, because pushes always send history before the commits using it.
@@ -168,16 +170,15 @@ pub fn reachable(
 ) -> Result<Vec<ObjectRef>> {
     let mut seen = HashSet::new();
     let mut queue: VecDeque<ObjectId> = tips.iter().copied().collect();
-    let (mut shards, mut segments, mut commits) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut shards, mut segments) = (Vec::new(), Vec::new());
+    // Walked commits: their parents, and whether `need` wants the commit itself.
+    let mut walked: HashMap<ObjectId, (Vec<ObjectId>, bool)> = HashMap::new();
     let mut data_seen = HashSet::new();
     while let Some(id) = queue.pop_front() {
         if !seen.insert(id) || stop(id) {
             continue;
         }
         let commit = Commit::read(store, id)?;
-        if need((id, ObjectKind::Json)) {
-            commits.push((id, ObjectKind::Json));
-        }
         for &shard in &commit.shards {
             let obj = (shard, ObjectKind::Arrow);
             if data_seen.insert(shard) && need(obj) {
@@ -191,9 +192,40 @@ pub fn reachable(
             }
         }
         queue.extend(commit.parents.iter().copied());
+        walked.insert(id, (commit.parents, need((id, ObjectKind::Json))));
     }
-    commits.reverse();
     shards.extend(segments);
-    shards.extend(commits);
+    shards.extend(
+        parents_first(tips, &walked)
+            .into_iter()
+            .filter(|id| walked[id].1)
+            .map(|id| (id, ObjectKind::Json)),
+    );
     Ok(shards)
+}
+
+/// The commits of `walked` reachable from `tips`, each after all of its parents (a depth-first
+/// post-order, iterative so a long history can't overflow the stack).
+fn parents_first(
+    tips: &[ObjectId],
+    walked: &HashMap<ObjectId, (Vec<ObjectId>, bool)>,
+) -> Vec<ObjectId> {
+    let mut order = Vec::with_capacity(walked.len());
+    let mut entered = HashSet::new();
+    // `(id, true)` marks a commit whose parents are all placed: it goes next.
+    let mut stack: Vec<(ObjectId, bool)> = tips.iter().map(|&id| (id, false)).collect();
+    while let Some((id, parents_placed)) = stack.pop() {
+        if parents_placed {
+            order.push(id);
+            continue;
+        }
+        let Some((parents, _)) = walked.get(&id) else {
+            continue; // stopped: already on the remote
+        };
+        if entered.insert(id) {
+            stack.push((id, true));
+            stack.extend(parents.iter().map(|&p| (p, false)));
+        }
+    }
+    order
 }

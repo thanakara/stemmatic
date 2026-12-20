@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 
 use arrow_buffer::ScalarBuffer;
+use stemmatic_core::remote::object_key;
 use stemmatic_core::{
     AddOptions, Commit, CommitOptions, Error, LocalRemote, NoProgress, ObjectId, ObjectKind,
     ObjectRef, Progress, PromoteOptions, Remote, Store, add, checkout, checkout_orphan, commit,
@@ -343,6 +344,47 @@ fn crash_between_phases_leaves_the_remote_valid_and_a_repush_completes() {
     let r = push(&s.a, "origin", &counting, "main", false, &NoProgress).unwrap();
     assert_eq!((r.new, r.objects), (c2, 0), "objects were already uploaded");
     assert_eq!(counting.calls(), ["read_ref", "list_objects", "put_ref"]);
+}
+
+/// A push that fails while copying commits (here: one commit can't be written) leaves only
+/// commits whose history is complete on the remote, and the next push sends the rest.
+#[test]
+fn interrupted_push_leaves_no_commit_without_its_parents_and_a_repush_completes() {
+    let s = setup();
+    let commits: Vec<ObjectId> = (0..40)
+        .map(|t| add_commit(&s.a, 0..10, t as f32, t))
+        .collect();
+    // Block an early commit whose fan-out folder no other object uses: that folder is a file.
+    let fan = |obj: ObjectRef| object_key(obj)[..10].to_owned();
+    let all = s.a.list_objects().unwrap();
+    let k = (1..commits.len())
+        .find(|&k| {
+            let mine = fan((commits[k], ObjectKind::Json));
+            all.iter().filter(|&&o| fan(o) == mine).count() == 1
+        })
+        .unwrap();
+    assert!(k < 30, "a late pick would prove little ({k})");
+    let blocked = s.remote.root().join(fan((commits[k], ObjectKind::Json)));
+    std::fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+    std::fs::write(&blocked, b"").unwrap();
+    assert!(push(&s.a, "origin", &s.remote, "main", false, &NoProgress).is_err());
+    std::fs::remove_file(&blocked).unwrap();
+    assert_eq!(s.remote.read_ref("main").unwrap(), None);
+    let landed: HashSet<ObjectId> = s
+        .remote
+        .list_objects()
+        .unwrap()
+        .into_iter()
+        .filter(|o| o.1 == ObjectKind::Json)
+        .map(|o| o.0)
+        .collect();
+    let oldest: HashSet<ObjectId> = commits[..k].iter().copied().collect();
+    assert_eq!(landed, oldest, "oldest first, stopping at the failure");
+
+    let r = push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap();
+    assert_eq!((r.old, r.new), (None, commits[39]));
+    let p = pull(&s.b, "origin", &s.remote, None, &NoProgress).unwrap();
+    assert_eq!(history(&s.b, p.new), history(&s.a, commits[39]));
 }
 
 #[test]
