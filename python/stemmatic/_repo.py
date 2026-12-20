@@ -28,6 +28,13 @@ def _hexes(hashes: Sequence[bytes | str | None] | None) -> list[str | None] | No
     return None if hashes is None else [_hex(h) for h in hashes]
 
 
+def _strs[T: str | None](name: str, values: Sequence[T]) -> list[T]:
+    """`values` as a list; a bare str is refused, since it would split into 1-char entries."""
+    if isinstance(values, str):
+        raise TypeError(f"{name} must be a sequence of str, not a str")
+    return list(values)
+
+
 @dataclass(frozen=True)
 class Model:
     name: str
@@ -361,11 +368,11 @@ class Repo:
                 "converted vectors (%s, %s) to C-contiguous float32", array.dtype, array.shape
             )
         rows, shards = self._inner.add(
-            list(ids),
+            _strs("ids", ids),
             converted,
             patch=patch,
             threads=threads,
-            texts=None if texts is None else list(texts),
+            texts=None if texts is None else _strs("texts", texts),
             source_hashes=_hexes(source_hashes),
             store_text=store_text,
         )
@@ -397,7 +404,7 @@ class Repo:
     def rm(self, ids: Sequence[str]) -> int:
         """Stage deletion of `ids` (a patch) on the current branch; returns how many of them
         the branch has."""
-        return self._inner.rm(list(ids))
+        return self._inner.rm(_strs("ids", ids))
 
     def reset(self) -> bool:
         """Discard all staged changes, e.g. a whole set added without `patch=True`; returns
@@ -524,8 +531,11 @@ class Repo:
 
         `create` makes branch `target` at the current commit first (staged changes carry
         over); `orphan` starts a branch with no commits and no model, e.g. for another model.
-        Staged changes are otherwise refused unless `force`, which discards them.
+        The two don't combine (InvalidInputError). Staged changes are otherwise refused unless
+        `force`, which discards them.
         """
+        if create and orphan:
+            raise _stemmatic.InvalidInputError("create and orphan are exclusive")
         return CheckoutResult(**self._inner.checkout(target, create, orphan, force))
 
     def merge(self, revision: str, *, ff_only: bool = True) -> MergeResult:
@@ -581,8 +591,8 @@ class Repo:
         `text_hashes`, and optionally `source_hashes`. No vectors are needed.
         """
         d = self._inner.plan(
-            list(ids),
-            texts=None if texts is None else list(texts),
+            _strs("ids", ids),
+            texts=None if texts is None else _strs("texts", texts),
             text_hashes=_hexes(text_hashes),
             source_hashes=_hexes(source_hashes),
             revision=revision,

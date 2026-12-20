@@ -4,7 +4,7 @@
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::ptr::NonNull;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_buffer::{Buffer, ScalarBuffer};
 use numpy::{PyArray1, PyArray2, PyArrayMethods, PyUntypedArrayMethods};
@@ -477,8 +477,9 @@ impl Repo {
     }
 
     /// Discard all staged changes; returns whether anything was staged.
-    fn reset(&self) -> PyResult<bool> {
-        stemmatic_core::reset(&self.store).map_err(to_py)
+    fn reset(&self, py: Python<'_>) -> PyResult<bool> {
+        let store = &self.store;
+        py.detach(|| stemmatic_core::reset(store)).map_err(to_py)
     }
 
     /// Commit the staged changes; returns the commit id (hex).
@@ -925,7 +926,11 @@ impl Repo {
         let inner = py
             .detach(|| stemmatic_core::vector_batches(store, id, batch_rows))
             .map_err(to_py)?;
-        Ok(VectorBatches { inner })
+        Ok(VectorBatches {
+            rows: inner.rows(),
+            dims: inner.dims(),
+            inner: Mutex::new(inner),
+        })
     }
 
     /// Write `revision` to `output` (.npy) and `ids` (text); returns the row count.
@@ -947,31 +952,33 @@ impl Repo {
 type IdsAndVectors<'py> = (Vec<String>, Bound<'py, PyArray2<f32>>);
 
 /// Iterator over a commit's (ids, vectors) batches; each array owns Rust's buffer (no copy).
-#[pyclass(module = "stemmatic._stemmatic", name = "VectorBatches")]
+/// Threads may share one: each batch goes to one of them.
+#[pyclass(module = "stemmatic._stemmatic", name = "VectorBatches", frozen)]
 struct VectorBatches {
-    inner: stemmatic_core::VectorBatches,
+    /// Rows in the commit, over all batches.
+    #[pyo3(get)]
+    rows: usize,
+    #[pyo3(get)]
+    dims: usize,
+    /// Locked without the GIL, so a thread waiting for it doesn't block the one reading.
+    inner: Mutex<stemmatic_core::VectorBatches>,
 }
 
 #[pymethods]
 impl VectorBatches {
-    /// Rows in the commit, over all batches.
-    #[getter]
-    fn rows(&self) -> usize {
-        self.inner.rows()
-    }
-
-    #[getter]
-    fn dims(&self) -> usize {
-        self.inner.dims()
-    }
-
     fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
         slf
     }
 
-    fn __next__<'py>(&mut self, py: Python<'py>) -> PyResult<Option<IdsAndVectors<'py>>> {
-        let inner = &mut self.inner;
-        let Some(batch) = py.detach(|| inner.next()).transpose().map_err(to_py)? else {
+    fn __next__<'py>(&self, py: Python<'py>) -> PyResult<Option<IdsAndVectors<'py>>> {
+        // After a panic mid-read (a PanicException) the iterator stays usable.
+        let next = || {
+            self.inner
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .next()
+        };
+        let Some(batch) = py.detach(next).transpose().map_err(to_py)? else {
             return Ok(None);
         };
         ids_and_vectors(py, batch).map(Some)

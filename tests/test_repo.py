@@ -113,6 +113,36 @@ def test_iter_vectors_streams_batches_in_id_order(repo: stemmatic.Repo) -> None:
         repo.iter_vectors(batch_rows=0)
 
 
+def test_threads_can_share_one_iterator(repo: stemmatic.Repo) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    repo.add(ids(5000), embeddings(5000))
+    repo.commit("x")
+    batches = repo.iter_vectors(batch_rows=5)
+
+    def drain() -> list[str]:
+        return [i for b_ids, _ in batches for i in b_ids]
+
+    with ThreadPoolExecutor(8) as pool:
+        drained = [f.result() for f in [pool.submit(drain) for _ in range(8)]]
+    assert sorted(i for got in drained for i in got) == ids(5000)
+
+
+def test_ids_must_not_be_a_bare_str(repo: stemmatic.Repo) -> None:
+    for call in (
+        lambda: repo.add("ab", embeddings(2)),
+        lambda: repo.add(["a"], embeddings(1), texts="x"),
+        lambda: repo.rm("12"),
+        lambda: repo.plan("ab"),
+        lambda: repo.plan(["a"], texts="x"),
+    ):
+        with pytest.raises(TypeError, match="not a str"):
+            call()
+    with pytest.raises(stemmatic.InvalidInputError, match="exclusive"):
+        repo.checkout("x", create=True, orphan=True)
+    assert repo.head == "main"
+
+
 def test_open_discovers_from_subdirectories(repo: stemmatic.Repo, tmp_path: Path) -> None:
     sub = tmp_path / "a" / "b"
     sub.mkdir(parents=True)
