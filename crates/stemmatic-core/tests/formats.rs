@@ -253,6 +253,66 @@ fn safetensors_rejections() {
     assert!(bad_file(MatrixFile::open(&p("tiny.safetensors"))).contains("too short"));
 }
 
+/// A safetensors file with one `embeddings` entry written as given, then `data`.
+fn raw_safetensors(path: &Path, shape: &str, offsets: impl Fn(u64) -> String, data: &[u8]) {
+    // The entry's length can't depend on the offsets it holds: pad to a fixed width.
+    let entry = |offsets: &str| {
+        format!(r#"{{"embeddings":{{"dtype":"F32","shape":{shape},"data_offsets":{offsets}}}}}"#)
+    };
+    let width = entry(&offsets(0)).len() + 64;
+    let mut json = entry(&offsets(width as u64));
+    json.extend(std::iter::repeat_n(' ', width - json.len()));
+    let mut file = (width as u64).to_le_bytes().to_vec();
+    file.extend(json.as_bytes());
+    file.extend(data);
+    fs::write(path, file).unwrap();
+}
+
+/// Offsets and shapes are checked, not wrapped, truncated or filtered (A13).
+#[test]
+fn safetensors_offsets_and_shape_are_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = |n: &str| dir.path().join(n);
+    let data = f32_bytes(); // 3 x 4
+    let ok = |_| "[0,48]".to_owned();
+    raw_safetensors(&p("ok.safetensors"), "[3,4]", ok, &data);
+    assert_eq!(MatrixFile::open(&p("ok.safetensors")).unwrap().rows(), 3);
+
+    // data_offsets that wrap around to the start of the file (its header).
+    let wrap = |header_len: u64| {
+        let begin = u64::MAX - (8 + header_len) + 1;
+        format!("[{begin},{}]", begin.saturating_add(48)) // saturates only in the width probe
+    };
+    raw_safetensors(&p("wrap.safetensors"), "[3,4]", wrap, &data);
+    assert_eq!(
+        bad_file(MatrixFile::open(&p("wrap.safetensors"))),
+        r#"tensor "embeddings" has bad data_offsets"#
+    );
+
+    // rows * dims * 4 = 2^67: wraps to 0 bytes.
+    let big = format!("[{},8]", 1u64 << 62);
+    raw_safetensors(&p("big.safetensors"), &big, |_| "[0,0]".into(), &data);
+    assert_eq!(
+        bad_file(MatrixFile::open(&p("big.safetensors"))),
+        format!(r#"tensor "embeddings" shape {big} overflows"#)
+    );
+
+    for shape in [r#"[3,"x",4]"#, "[3.0,4]", "[-3,4]", "[3,0]", "[12]", "3"] {
+        raw_safetensors(&p("shape.safetensors"), shape, ok, &data);
+        assert_eq!(
+            bad_file(MatrixFile::open(&p("shape.safetensors"))),
+            format!(r#"tensor "embeddings" must be 2-D and non-empty, shape {shape}"#)
+        );
+    }
+    for offsets in ["[0]", "[0,48.0]", "[-1,47]", r#"[0,"48"]"#] {
+        raw_safetensors(&p("off.safetensors"), "[3,4]", |_| offsets.into(), &data);
+        assert_eq!(
+            bad_file(MatrixFile::open(&p("off.safetensors"))),
+            r#"tensor "embeddings" has bad data_offsets"#
+        );
+    }
+}
+
 #[test]
 fn lineage_flows_through_add_and_commit() {
     let dir = tempfile::tempdir().unwrap();

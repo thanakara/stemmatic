@@ -92,39 +92,46 @@ impl MatrixFile {
         if dtype != "F32" {
             return Err(bad(format!("tensor {name:?} is {dtype}; expected F32")));
         }
-        let usizes = |key: &str| -> Vec<usize> {
-            t[key]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_u64().map(|v| v as usize))
-                        .collect()
-                })
-                .unwrap_or_default()
+        // Two entries, every one a non-negative integer; anything else is refused, not dropped.
+        let pair = |key: &str| -> Option<[usize; 2]> {
+            let int = |v: &serde_json::Value| usize::try_from(v.as_u64()?).ok();
+            match t[key].as_array()?.as_slice() {
+                [a, b] => Some([int(a)?, int(b)?]),
+                _ => None,
+            }
         };
-        let shape = usizes("shape");
-        let (rows, dims) = match shape[..] {
-            [r, d] if r > 0 && d > 0 => (r, d),
+        let shape = &t["shape"];
+        let (rows, dims) = match pair("shape") {
+            Some([r, d]) if r > 0 && d > 0 => (r, d),
             _ => {
                 return Err(bad(format!(
-                    "tensor {name:?} must be 2-D and non-empty, shape {shape:?}"
+                    "tensor {name:?} must be 2-D and non-empty, shape {shape}"
                 )));
             }
         };
-        let [begin, end] = usizes("data_offsets")[..] else {
+        let bytes = rows
+            .checked_mul(dims)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| bad(format!("tensor {name:?} shape {shape} overflows")))?;
+        // Offsets count from the end of the header; checked, so none wraps into the header.
+        let data = 8 + header_len as u64;
+        let (start, end) = match pair("data_offsets") {
+            Some([begin, end]) if begin <= end => {
+                (data.checked_add(begin as u64), data.checked_add(end as u64))
+            }
+            _ => (None, None),
+        };
+        let (Some(start), Some(end)) = (start, end) else {
             return Err(bad(format!("tensor {name:?} has bad data_offsets")));
         };
-        let start = 8 + header_len + begin;
-        if end.checked_sub(begin) != Some(rows * dims * 4)
-            || (8 + header_len + end) as u64 > file_len
-        {
+        if end - start != bytes as u64 || end > file_len {
             return Err(bad(format!(
                 "tensor {name:?} data does not match shape ({rows}, {dims})"
             )));
         }
         Ok(Self {
             path: path.to_path_buf(),
-            offset: start as u64,
+            offset: start,
             rows,
             dims,
         })
