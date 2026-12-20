@@ -222,9 +222,10 @@ impl Iterator for VectorBatches {
 /// Write `commit_id`'s vectors to a `.npy` (C-order `<f4`, shape `(rows, dims)`) and its
 /// ids to a text file, one per line, in the same order. Returns the row count.
 ///
-/// Both are written to temp files beside them and renamed into place at the end (ids, then
-/// the `.npy`), so a failed or killed export leaves the earlier files as they were. A path in
-/// a store's `.stem/`, or ids at the `.npy`'s own path, is refused.
+/// Both are written to temp files beside them and renamed into place at the end, so a failed
+/// or killed export leaves the earlier files as they were. The `.npy` is renamed first: it is
+/// the one another process may hold open (a memmap), and if that rename fails the ids aren't
+/// touched. A path in a store's `.stem/`, or ids at the `.npy`'s own path, is refused.
 pub fn export(store: &Store, commit_id: ObjectId, npy: &Path, ids: &Path) -> Result<usize> {
     export_blocks(store, commit_id, npy, ids, BLOCK_BYTES)
 }
@@ -253,8 +254,8 @@ fn export_blocks(
             npy,
         )?;
         write_ids(&records, &ids_tmp, ids)?;
-        fs::rename(&ids_tmp, ids).at(ids)?;
-        fs::rename(&npy_tmp, npy).at(npy)
+        fs::rename(&npy_tmp, npy).at(npy)?;
+        fs::rename(&ids_tmp, ids).at(ids)
     })();
     if written.is_err() {
         let _ = fs::remove_file(&npy_tmp);

@@ -139,6 +139,29 @@ fn a_failed_export_leaves_the_old_files() {
     assert_eq!(names.len(), 2, "{names:?}");
 }
 
+/// A `.npy` that can't be replaced (held open on Windows; here a directory in its place) fails
+/// the export before the ids are touched, so they never pair with the old vectors.
+#[test]
+fn an_npy_that_cannot_be_replaced_leaves_the_ids() {
+    let (_dir, store) = tmp_store();
+    add_docs(&store, &[1, 2, 3], 0.0);
+    commit_now(&store, 1);
+    let head = resolve(&store, "HEAD").unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let (npy, ids) = (out.path().join("o.npy"), out.path().join("o.ids.txt"));
+    std::fs::create_dir(&npy).unwrap();
+    std::fs::write(npy.join("held"), b"").unwrap();
+    std::fs::write(&ids, b"old\n").unwrap();
+
+    assert!(export(&store, head, &npy, &ids).is_err());
+    assert_eq!(std::fs::read(&ids).unwrap(), b"old\n");
+    let names: Vec<_> = std::fs::read_dir(out.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+}
+
 /// Export never writes into a store's `.stem/`, nor ids over its own `.npy`.
 #[test]
 fn export_refuses_paths_in_the_store_and_one_file_for_both() {
