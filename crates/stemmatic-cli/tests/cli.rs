@@ -384,7 +384,7 @@ fn fetch_prune_deletes_tracking_refs_of_branches_gone_from_the_remote() {
 
     assert_eq!(
         ok(b.path(), &["fetch"]),
-        "origin/side: gone from the remote (stem fetch --prune deletes it)\norigin: up to date\n"
+        "origin/side: gone from the remote (stem fetch --prune deletes it)\n"
     );
     assert_eq!(
         ok(b.path(), &["fetch", "--prune"]),

@@ -17,7 +17,7 @@ use crate::index::Index;
 use crate::manifest::Record;
 use crate::object::ObjectKind;
 use crate::plan::{HashKind, Upstream};
-use crate::refs::{Head, read_ref_file, remove_ref_file, validate_branch};
+use crate::refs::{Head, nested_refs, read_ref_file, remove_ref_file, validate_branch};
 use crate::remote::is_ancestor;
 use crate::rev::resolve;
 use crate::store::Store;
@@ -163,10 +163,9 @@ fn check_new_branch(store: &Store, name: &str) -> Result<()> {
     if store.remotes()?.contains_key(first) {
         return Err(invalid(format!("{first:?} is a remote")));
     }
-    let nested = |a: &str, b: &str| a.strip_prefix(b).is_some_and(|r| r.starts_with('/'));
     if let Some(other) = branch_names(store)?
         .into_iter()
-        .find(|b| nested(name, b) || nested(b, name))
+        .find(|b| nested_refs(name, b))
     {
         return Err(invalid(format!("branch {other:?} exists")));
     }

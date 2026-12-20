@@ -531,10 +531,119 @@ fn errors_for_unborn_branches_missing_remote_branches_and_empty_remotes() {
     let s = setup();
     let err = push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap_err();
     assert!(matches!(err, Error::UnbornBranch(_)), "{err}");
+    std::fs::create_dir(s.remote.root()).unwrap();
     assert_eq!(
         fetch(&s.b, "origin", &s.remote, false, &NoProgress).unwrap(),
         Default::default()
     );
     let err = pull(&s.b, "origin", &s.remote, None, &NoProgress).unwrap_err();
     assert!(matches!(err, Error::Remote { .. }), "{err}");
+}
+
+/// A remote directory that doesn't exist (a typo, or never pushed to) or is a file is not an
+/// empty remote: fetch and pull say so, and write nothing.
+#[test]
+fn fetch_from_a_missing_or_file_remote_is_an_error() {
+    let s = setup();
+    let file = s.remote.root().with_extension("npy");
+    std::fs::write(&file, b"not a remote").unwrap();
+    for (remote, what) in [
+        (s.remote.clone(), "no such directory"),
+        (LocalRemote::new(&file), "not a directory"),
+    ] {
+        let err = fetch(&s.b, "origin", &remote, false, &NoProgress).unwrap_err();
+        assert!(
+            matches!(&err, Error::Remote { message, .. } if message == what),
+            "{err:?}"
+        );
+        let err = pull(&s.b, "origin", &remote, None, &NoProgress).unwrap_err();
+        assert!(
+            matches!(&err, Error::Remote { message, .. } if message == what),
+            "{err:?}"
+        );
+    }
+    assert!(!s.remote.root().exists());
+}
+
+/// After `push --delete`, a clone that pulls the branch gets an error, not its stale tracking
+/// ref (which a fetch without prune keeps).
+#[test]
+fn pull_of_a_branch_gone_from_the_remote_is_an_error() {
+    let s = setup();
+    let c1 = add_commit(&s.a, 0..100, 0.0, 1);
+    push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap();
+    create_branch(&s.a, "side", "main").unwrap();
+    push(&s.a, "origin", &s.remote, "side", false, &NoProgress).unwrap();
+    pull(&s.b, "origin", &s.remote, None, &NoProgress).unwrap();
+    push_delete(&s.a, "origin", &s.remote, "main").unwrap();
+
+    let err = pull(&s.b, "origin", &s.remote, None, &NoProgress).unwrap_err();
+    assert!(
+        matches!(&err, Error::Remote { message, .. } if message == "no branch \"main\" on the remote"),
+        "{err:?}"
+    );
+    assert_eq!(s.b.read_ref("main").unwrap(), Some(c1));
+    assert_eq!(s.b.read_remote_ref("origin", "main").unwrap(), Some(c1));
+}
+
+/// The remote's `x` is replaced by `x/y` (and later the reverse). A clone that tracked the old
+/// name still fetches, pulls and pushes: the stale tracking ref in the way goes, the others
+/// stay. Push clears the way before the remote moves, and refuses if the remote still has
+/// the branch in the way.
+#[test]
+fn a_stale_tracking_ref_in_the_way_of_a_new_remote_branch_is_replaced() {
+    let s = setup();
+    let c1 = add_commit(&s.a, 0..100, 0.0, 1);
+    push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap();
+    for b in ["x", "old"] {
+        create_branch(&s.a, b, "main").unwrap();
+        push(&s.a, "origin", &s.remote, b, false, &NoProgress).unwrap();
+    }
+    pull(&s.b, "origin", &s.remote, None, &NoProgress).unwrap();
+    for b in ["x", "old"] {
+        push_delete(&s.a, "origin", &s.remote, b).unwrap();
+        delete_branch(&s.a, b, false).unwrap();
+    }
+    create_branch(&s.a, "x/y", "main").unwrap();
+    push(&s.a, "origin", &s.remote, "x/y", false, &NoProgress).unwrap();
+    let c2 = add_commit(&s.a, 100..120, 0.0, 2);
+    push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap();
+
+    // b's push of its own x/z (before any fetch): origin/x is gone remotely, so it goes first.
+    create_branch(&s.b, "x/z", "main").unwrap();
+    push(&s.b, "origin", &s.remote, "x/z", false, &NoProgress).unwrap();
+    assert_eq!(s.b.read_remote_ref("origin", "x").unwrap(), None);
+    assert_eq!(s.b.read_remote_ref("origin", "x/z").unwrap(), Some(c1));
+
+    // A fetch without prune deletes only the stale ref in the way (none left), keeps `old`.
+    let r = pull(&s.b, "origin", &s.remote, None, &NoProgress).unwrap();
+    assert_eq!((r.old, r.new), (Some(c1), c2));
+    assert_eq!(r.fetch.gone, [("old".to_owned(), c1)]);
+    assert!(r.fetch.pruned.is_empty());
+    assert_eq!(s.b.read_remote_ref("origin", "x/y").unwrap(), Some(c1));
+
+    // The reverse, on a clone that tracked x/y and x/z: the remote's x/y and x/z become x.
+    let dir = tempfile::tempdir().unwrap();
+    let c = common::init(dir.path());
+    c.add_remote("origin", &s.remote.root().display().to_string())
+        .unwrap();
+    fetch(&c, "origin", &s.remote, false, &NoProgress).unwrap();
+    // b can't push a branch x while the remote has x/y and x/z.
+    delete_branch(&s.b, "x/z", true).unwrap();
+    create_branch(&s.b, "x", "main").unwrap();
+    let err = push(&s.b, "origin", &s.remote, "x", false, &NoProgress).unwrap_err();
+    assert!(
+        matches!(&err, Error::InvalidBranchName { reason, .. } if reason == "branch \"x/y\" exists on origin"),
+        "{err:?}"
+    );
+    assert_eq!(s.remote.read_ref("x").unwrap(), None);
+    for b in ["x/y", "x/z"] {
+        push_delete(&s.a, "origin", &s.remote, b).unwrap();
+    }
+    push(&s.b, "origin", &s.remote, "x", false, &NoProgress).unwrap();
+    let r = fetch(&c, "origin", &s.remote, false, &NoProgress).unwrap();
+    assert_eq!(r.updated, [("x".to_owned(), None, c2)]);
+    assert_eq!(r.gone, [("x/y".to_owned(), c1), ("x/z".to_owned(), c1)]);
+    assert_eq!(r.pruned, ["x/y", "x/z"]);
+    assert_eq!(c.read_remote_ref("origin", "x").unwrap(), Some(c2));
 }

@@ -252,8 +252,11 @@ class FetchResult:
     objects: int
     bytes: int
     gone: list[tuple[str, str]] = field(default_factory=list)
-    """Tracking refs whose branch is gone from the remote: (branch, last known commit).
-    Deleted by `fetch(prune=True)`, kept otherwise."""
+    """Tracking refs whose branch is gone from the remote: (branch, last known commit)."""
+    pruned: list[str] = field(default_factory=list)
+    """The branches of `gone` whose tracking ref was deleted: all of them with
+    `fetch(prune=True)`; otherwise those in the way of a remote branch's (`x` once the remote
+    has `x/y`, or the reverse)."""
 
 
 @dataclass(frozen=True)
@@ -478,11 +481,11 @@ class Repo:
     ) -> FetchResult:
         """Download everything on `remote`'s branches and update `<remote>/<branch>`. With
         `prune`, also delete the tracking refs of branches gone from the remote (local branches
-        stay); without it they are kept and listed in `gone`."""
+        stay); without it they are kept, unless one is in the way of a remote branch's. All
+        are listed in `gone`, the deleted ones in `pruned`."""
         d = self._inner.fetch(remote, _Tqdm() if progress else None, prune)
-        if prune:
-            for branch, _ in d["gone"]:
-                logger.info("deleted %s/%s (gone from the remote)", remote, branch)
+        for branch in d["pruned"]:
+            logger.info("deleted %s/%s (gone from the remote)", remote, branch)
         return FetchResult(**d)
 
     def pull(

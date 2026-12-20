@@ -126,6 +126,13 @@ pub(crate) fn remove_ref_file(dir: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether ref files `a` and `b` can't both exist: one names a directory of the other (`model`
+/// and `model/x`).
+pub(crate) fn nested_refs(a: &str, b: &str) -> bool {
+    let under = |a: &str, b: &str| a.strip_prefix(b).is_some_and(|r| r.starts_with('/'));
+    under(a, b) || under(b, a)
+}
+
 /// A remote name is a single branch-name component (no `/`).
 pub(crate) fn validate_remote(name: &str) -> Result<()> {
     let reason = if name.contains('/') {

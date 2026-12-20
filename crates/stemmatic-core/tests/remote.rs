@@ -133,7 +133,8 @@ fn local_remote_round_trips_objects_and_refs() {
     let remote_dir = tempfile::tempdir().unwrap();
     let remote = LocalRemote::new(remote_dir.path().join("origin"));
     assert!(remote.list_objects().unwrap().is_empty());
-    assert!(remote.list_refs().unwrap().is_empty());
+    let err = remote.list_refs().unwrap_err();
+    assert!(err.to_string().ends_with("no such directory"), "{err}");
     assert_eq!(remote.read_ref("main").unwrap(), None);
 
     let c1 = add_commit(&a, 0, 30, 1);

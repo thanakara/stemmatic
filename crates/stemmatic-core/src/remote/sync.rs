@@ -13,7 +13,7 @@ use crate::error::{Error, Result};
 use crate::id::ObjectId;
 use crate::index::Index;
 use crate::object::ObjectKind;
-use crate::refs::Head;
+use crate::refs::{Head, nested_refs};
 use crate::store::Store;
 
 /// What a push did.
@@ -40,8 +40,10 @@ pub struct FetchReport {
     /// Remote branches whose tracking ref moved: `(branch, old, new)`.
     pub updated: Vec<(String, Option<ObjectId>, ObjectId)>,
     /// Tracking refs whose branch is gone from the remote: `(branch, last known commit)`.
-    /// Deleted when fetching with `prune`, kept otherwise.
     pub gone: Vec<(String, ObjectId)>,
+    /// The branches of `gone` whose tracking ref was deleted: all of them with `prune`; else
+    /// those in the way of a remote branch's (`x` once the remote has `x/y`, or the reverse).
+    pub pruned: Vec<String>,
     pub objects: usize,
     pub bytes: u64,
 }
@@ -76,6 +78,7 @@ pub fn push(
     let new = store
         .read_ref(branch)?
         .ok_or_else(|| Error::UnbornBranch(branch.to_owned()))?;
+    clear_tracking_path(store, name, remote, branch)?;
     let old = remote.read_ref(branch)?;
     let mut report = PushReport {
         branch: branch.to_owned(),
@@ -137,9 +140,29 @@ pub fn push_delete(
     Ok(old)
 }
 
+/// Push writes tracking ref `<name>/<branch>` once the remote has moved, so make sure it can
+/// before: a nested tracking ref (`x` for `x/y`, or the reverse) whose branch is gone from the
+/// remote is deleted; one whose branch is still there refuses the push.
+fn clear_tracking_path(store: &Store, name: &str, remote: &dyn Remote, branch: &str) -> Result<()> {
+    for (other, _) in store.remote_refs(name)? {
+        if !nested_refs(&other, branch) {
+            continue;
+        }
+        if remote.read_ref(&other)?.is_some() {
+            return Err(Error::InvalidBranchName {
+                name: branch.to_owned(),
+                reason: format!("branch {other:?} exists on {name}"),
+            });
+        }
+        store.delete_remote_ref(name, &other)?;
+    }
+    Ok(())
+}
+
 /// Download everything reachable from the remote's branches and update `refs/remotes/<name>/*`.
 /// With `prune`, also delete the tracking refs of branches gone from the remote (local branches
-/// are never touched); without it they are kept and listed in [`FetchReport::gone`].
+/// are never touched); without it they are kept, unless one is in the way of a remote
+/// branch's. All are listed in [`FetchReport::gone`], the deleted ones in `pruned`.
 ///
 /// Holds the writer lock: downloaded objects stay unreferenced until the tracking refs move at
 /// the end, and `gc` (which takes the same lock) must not see them in between.
@@ -168,8 +191,9 @@ fn fetch_locked(
     // Prune first: it also frees a name like `model/` for a new remote branch `model`.
     for (branch, id) in store.remote_refs(name)? {
         if !refs.iter().any(|(b, _)| *b == branch) {
-            if prune {
+            if prune || refs.iter().any(|(b, _)| nested_refs(b, &branch)) {
                 store.delete_remote_ref(name, &branch)?;
+                report.pruned.push(branch.clone());
             }
             report.gone.push((branch, id));
         }
@@ -230,9 +254,11 @@ pub fn pull(
     }
     let fetch = fetch_locked(store, name, remote, false, progress)?;
     let theirs_name = branch.unwrap_or(&local).to_owned();
-    let theirs = store
-        .read_remote_ref(name, &theirs_name)?
-        .ok_or_else(|| no_remote_branch(name, &theirs_name))?;
+    // A branch gone from the remote keeps its tracking ref (no prune), but isn't there to pull.
+    let theirs = match store.read_remote_ref(name, &theirs_name)? {
+        Some(id) if !fetch.gone.iter().any(|(b, _)| *b == theirs_name) => id,
+        _ => return Err(no_remote_branch(name, &theirs_name)),
+    };
 
     let old = store.read_ref(&local)?;
     let new = match old {

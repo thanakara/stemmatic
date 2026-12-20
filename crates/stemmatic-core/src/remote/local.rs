@@ -10,7 +10,7 @@ use rayon::prelude::*;
 
 use super::{ObjectRef, Progress, Remote, local_size, object_key, scan_objects};
 use crate::branch::scan_refs;
-use crate::error::{IoContext, Result};
+use crate::error::{Error, IoContext, Result};
 use crate::id::ObjectId;
 use crate::object::ObjectKind;
 use crate::refs::{read_ref_file, remove_ref_file, validate_branch};
@@ -72,8 +72,19 @@ impl Remote for LocalRemote {
         scan_objects(&self.root.join("objects"))
     }
 
+    /// Fetch starts here, so a remote that doesn't exist (never pushed to, or a typo) or is a
+    /// file is an error, not an empty remote. Push doesn't list: its first one creates it.
     fn list_refs(&self) -> Result<Vec<(String, ObjectId)>> {
-        scan_refs(&self.heads())
+        let fail = |message: &str| Error::Remote {
+            remote: self.root.display().to_string(),
+            message: message.to_owned(),
+        };
+        match fs::metadata(&self.root) {
+            Ok(meta) if meta.is_dir() => scan_refs(&self.heads()),
+            Ok(_) => Err(fail("not a directory")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Err(fail("no such directory")),
+            Err(e) => Err(e).at(&self.root),
+        }
     }
 
     fn read_ref(&self, branch: &str) -> Result<Option<ObjectId>> {

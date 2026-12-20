@@ -179,6 +179,7 @@ fn fetch_dict<'py>(
         .map(|(b, id)| (b.clone(), id.to_hex()))
         .collect();
     d.set_item("gone", gone)?;
+    d.set_item("pruned", r.pruned.clone())?;
     d.set_item("objects", r.objects)?;
     d.set_item("bytes", r.bytes)?;
     Ok(d)

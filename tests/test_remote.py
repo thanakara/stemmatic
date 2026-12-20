@@ -141,7 +141,7 @@ def test_promote_another_model_then_push_pull_and_delete(
     assert b.resolve("origin/model/large") == large
     pruned = b.fetch(prune=True, progress=False)
     assert pruned == stemmatic.FetchResult(
-        updated=[], objects=0, bytes=0, gone=[("model/large", large)]
+        updated=[], objects=0, bytes=0, gone=[("model/large", large)], pruned=["model/large"]
     )
     with pytest.raises(stemmatic.RevisionError):
         b.resolve("origin/model/large")

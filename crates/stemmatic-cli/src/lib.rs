@@ -478,7 +478,7 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
                 println!("{remote}/{branch}: {}", moved(*old, *new));
             }
             for (branch, id) in &r.gone {
-                if prune {
+                if r.pruned.contains(branch) {
                     println!(
                         "{remote}/{branch}: deleted (gone from the remote; was {})",
                         id.short()
@@ -491,7 +491,7 @@ fn execute(command: Command) -> stemmatic_core::Result<()> {
             }
             if !r.updated.is_empty() {
                 println!("fetched {} objects ({})", r.objects, size(r.bytes));
-            } else if !prune || r.gone.is_empty() {
+            } else if r.gone.is_empty() {
                 println!("{remote}: up to date");
             }
         }

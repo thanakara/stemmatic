@@ -603,7 +603,7 @@ mod tests {
             format!("file://{}", dir.display()),
         ] {
             let remote = connect(&url).unwrap();
-            assert!(remote.list_refs().unwrap().is_empty());
+            assert_eq!(remote.read_ref("main").unwrap(), None);
         }
     }
 }
