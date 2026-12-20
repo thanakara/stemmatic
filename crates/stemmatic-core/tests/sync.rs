@@ -601,6 +601,31 @@ fn a_branch_named_by_an_older_store_pushes_and_fetches() {
     assert!(gc(&s.b, false).unwrap().objects.is_empty());
 }
 
+/// Each object a push copies is new on the remote (`fs::copy` keeps the source's mtime on
+/// Windows), so another push's sweep never takes a copy in flight for an abandoned one.
+#[test]
+fn pushed_copies_are_new_files() {
+    let s = setup();
+    add_commit(&s.a, 0..100, 0.0, 1);
+    let past = SystemTime::now() - 2 * TMP_GRACE;
+    for (id, kind) in s.a.list_objects().unwrap() {
+        File::options()
+            .write(true)
+            .open(s.a.object_path(id, kind))
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+    }
+    push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap();
+    let objects = s.remote.list_objects().unwrap();
+    assert!(!objects.is_empty());
+    for obj in objects {
+        let path = s.remote.root().join(object_key(obj));
+        let age = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert!(age > past + TMP_GRACE, "{}", path.display());
+    }
+}
+
 /// A damaged local shard is refused before anything is sent: the remote never gets an object
 /// fetch would refuse for good, and the push goes through once the shard is whole again.
 #[test]

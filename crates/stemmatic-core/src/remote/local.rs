@@ -107,7 +107,8 @@ impl Remote for LocalRemote {
         progress: &dyn Progress,
     ) -> Result<()> {
         // Partial copies of a killed push stay in `tmp/` (nothing else reads them): the next
-        // upload removes those older than gc's grace, which another push's can't be.
+        // upload removes those older than gc's grace, which another push's can't be: they are
+        // written by streaming, since `fs::copy` keeps the source's mtime on Windows.
         sweep_tmp(&self.root.join("tmp"), false)?;
         progress.start(objects.len(), local_size(store, objects)?);
         let copy = |&obj: &ObjectRef| -> Result<()> {
@@ -116,7 +117,9 @@ impl Remote for LocalRemote {
                 return Ok(());
             }
             let src = store.object_path(obj.0, obj.1);
-            self.place(&dest, |tmp| fs::copy(&src, tmp).map(|_| ()))?;
+            self.place(&dest, |tmp| {
+                io::copy(&mut File::open(&src)?, &mut File::create(tmp)?).map(|_| ())
+            })?;
             progress.advance(fs::metadata(&dest).map_or(0, |m| m.len()));
             Ok(())
         };
