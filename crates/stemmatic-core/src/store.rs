@@ -18,6 +18,9 @@ use crate::object::ObjectKind;
 pub const DIR: &str = ".stem";
 const DEFAULT_BRANCH: &str = "main";
 
+/// `.stem/config.toml`. Each table keeps the keys stemmatic doesn't use (`extra`), so users can
+/// note their own settings there (such as the chunker a branch was made with): every config
+/// write puts them back. Comments are not kept.
 #[derive(Debug, Serialize, Deserialize)]
 struct Config {
     format_version: u32,
@@ -27,17 +30,24 @@ struct Config {
     /// Per-branch settings (`[branch."<name>"]`), local like remotes: never pushed.
     #[serde(default, rename = "branch", skip_serializing_if = "BTreeMap::is_empty")]
     branches: BTreeMap<String, BranchConfig>,
+    #[serde(flatten)]
+    extra: toml::Table,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 struct RemoteConfig {
     url: String,
+    #[serde(flatten)]
+    extra: toml::Table,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 struct BranchConfig {
     /// `NAME@REVISION` (or a bare name, copied as is from a tip that recorded no revision).
-    model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    #[serde(flatten)]
+    extra: toml::Table,
 }
 
 #[derive(Debug, Clone)]
@@ -63,6 +73,7 @@ impl Store {
             format_version: FORMAT_VERSION,
             remotes: BTreeMap::new(),
             branches: BTreeMap::new(),
+            extra: toml::Table::new(),
         })?;
         store.write_atomic(
             &store.root.join("HEAD"),
@@ -138,6 +149,7 @@ impl Store {
             name.to_owned(),
             RemoteConfig {
                 url: url.to_owned(),
+                extra: toml::Table::new(),
             },
         );
         self.write_config(&config)
@@ -160,22 +172,34 @@ impl Store {
     /// The model configured for `branch`, if any.
     pub(crate) fn branch_model(&self, branch: &str) -> Result<Option<Model>> {
         let config = self.read_config()?;
-        Ok(config.branches.get(branch).map(|b| Model::parse(&b.model)))
+        let model = config.branches.get(branch).and_then(|b| b.model.as_deref());
+        Ok(model.map(Model::parse))
     }
 
-    /// Set (or with `None`, remove) `branch`'s model. Writes nothing when it is unchanged.
+    /// Set (or with `None`, remove) `branch`'s model; the section's other keys stay. Writes
+    /// nothing when it is unchanged.
     pub(crate) fn set_branch_model(&self, branch: &str, model: Option<&Model>) -> Result<()> {
         let mut config = self.read_config()?;
         let new = model.map(ToString::to_string);
-        if config.branches.get(branch).map(|b| &b.model) == new.as_ref() {
+        let section = config.branches.get(branch);
+        if section.and_then(|b| b.model.as_ref()) == new.as_ref() {
             return Ok(());
         }
-        match new {
-            Some(model) => config
-                .branches
-                .insert(branch.to_owned(), BranchConfig { model }),
-            None => config.branches.remove(branch),
-        };
+        let section = config.branches.entry(branch.to_owned()).or_default();
+        section.model = new;
+        if section.model.is_none() && section.extra.is_empty() {
+            config.branches.remove(branch);
+        }
+        self.write_config(&config)
+    }
+
+    /// Drop `branch`'s section, the user's keys included: the branch is gone. Writes nothing
+    /// when there is none.
+    pub(crate) fn remove_branch_config(&self, branch: &str) -> Result<()> {
+        let mut config = self.read_config()?;
+        if config.branches.remove(branch).is_none() {
+            return Ok(());
+        }
         self.write_config(&config)
     }
 

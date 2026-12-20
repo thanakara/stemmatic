@@ -217,6 +217,77 @@ fn branches_keep_their_model_in_step() {
     assert!(!config(&store).contains("[branch.old]"));
 }
 
+/// config.toml is also the user's: keys stemmatic doesn't use survive every config write.
+#[test]
+fn keys_stemmatic_doesnt_use_are_kept() {
+    let (_dir, store) = tmp_store();
+    let (a, b) = ("my/model@v1", "other/m@r2");
+    commit_row(&store, "a", a, 1);
+    let path = store.root().join("config.toml");
+    std::fs::write(
+        &path,
+        format!(
+            r#"format_version = 1
+note = "mine"
+
+[remotes.backup]
+url = "D:/b"
+owner = "me"
+
+[branch.main]
+model = "{a}"
+chunker = "MDSplitter-510cap-o0-notrim"
+
+[branch.cand]
+chunker = "for the next model"
+
+[myapp]
+since = 2026-12-20
+tags = ["x", "y"]
+"#
+        ),
+    )
+    .unwrap();
+
+    store.add_remote("origin", "D:/o").unwrap();
+    checkout(&store, "side", true, false).unwrap();
+    checkout_orphan(&store, "cand", false).unwrap();
+    // A section with only the user's keys configures no model.
+    assert_eq!(model(&store).unwrap(), None);
+    set_model(&store, m(b), true, &Offline).unwrap();
+    commit_row(&store, "x", b, 2);
+    checkout(&store, "main", false, false).unwrap();
+    promote(&store, "cand", &at(3)).unwrap();
+    delete_branch(&store, "side", true).unwrap();
+    store.remove_remote("origin").unwrap();
+
+    let config: toml::Table = config(&store).parse().unwrap();
+    let get = |path: &str| {
+        let mut value = config.get(path.split('.').next().unwrap());
+        for key in path.split('.').skip(1) {
+            value = value.and_then(|v| v.get(key));
+        }
+        value.map(ToString::to_string)
+    };
+    for (path, want) in [
+        ("note", Some(r#""mine""#)),
+        ("remotes.backup.owner", Some(r#""me""#)),
+        ("remotes.origin", None),
+        (
+            "branch.main.chunker",
+            Some(r#""MDSplitter-510cap-o0-notrim""#),
+        ),
+        ("branch.main.model", Some(r#""other/m@r2""#)),
+        ("branch.cand.chunker", Some(r#""for the next model""#)),
+        ("branch.cand.model", Some(r#""other/m@r2""#)),
+        ("branch.side", None),
+        ("myapp.since", Some("2026-12-20")),
+        ("myapp.tags", Some(r#"["x", "y"]"#)),
+    ] {
+        assert_eq!(get(path).as_deref(), want, "{path}");
+    }
+}
+
 #[test]
 fn a_pulled_branch_takes_the_tips_model() {
     let (_dir, store) = tmp_store();

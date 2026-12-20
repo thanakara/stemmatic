@@ -218,7 +218,7 @@ pub fn delete_branch(store: &Store, name: &str, force: bool) -> Result<ObjectId>
         }
     }
     remove_ref_file(&store.root().join("refs/heads"), name)?;
-    store.set_branch_model(name, None)?;
+    store.remove_branch_config(name)?;
     Ok(id)
 }
 
@@ -300,7 +300,7 @@ pub fn checkout_orphan(store: &Store, name: &str, force: bool) -> Result<Checkou
     if discard {
         Index::default().save(store)?;
     }
-    // A section left by an earlier unborn branch of this name doesn't carry over.
+    // A model left by an earlier unborn branch of this name doesn't carry over.
     store.set_branch_model(name, None)?;
     let head = Head::Branch(name.to_owned());
     store.set_head(&head)?;
