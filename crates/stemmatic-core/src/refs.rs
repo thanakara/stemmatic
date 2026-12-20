@@ -92,11 +92,17 @@ impl Store {
     }
 }
 
-/// The commit in ref file `path`, or `None` if there is no such file.
+/// The commit in ref file `path`, or `None` if there is no such file: nothing there, a file
+/// where a parent directory would be, or a directory (`model` while `model/x` exists).
 pub(crate) fn read_ref_file(path: &Path) -> Result<Option<ObjectId>> {
     match fs::read_to_string(path) {
         Ok(text) => text.trim_end().parse().map(Some),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e)
+            if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+                || path.is_dir() =>
+        {
+            Ok(None)
+        }
         Err(e) => Err(e).at(path),
     }
 }

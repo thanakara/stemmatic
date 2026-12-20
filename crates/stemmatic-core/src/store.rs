@@ -216,13 +216,19 @@ impl Store {
     /// Replace `path` with `bytes` atomically: temp file → fsync → rename.
     pub(crate) fn write_atomic(&self, path: &Path, bytes: &[u8]) -> Result<()> {
         let tmp = self.tmp_path();
-        let mut file = File::create(&tmp).at(&tmp)?;
-        file.write_all(bytes).at(&tmp)?;
-        file.sync_all().at(&tmp)?;
-        drop(file);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).at(parent)?;
+        let written = (|| {
+            let mut file = File::create(&tmp).at(&tmp)?;
+            file.write_all(bytes).at(&tmp)?;
+            file.sync_all().at(&tmp)?;
+            drop(file);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).at(parent)?;
+            }
+            fs::rename(&tmp, path).at(path)
+        })();
+        if written.is_err() {
+            let _ = fs::remove_file(&tmp);
         }
-        fs::rename(&tmp, path).at(path)
+        written
     }
 }

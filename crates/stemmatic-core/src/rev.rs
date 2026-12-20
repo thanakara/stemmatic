@@ -43,15 +43,18 @@ fn resolve_base(store: &Store, base: &str) -> Result<ObjectId> {
             Head::Detached(id) => Ok(id),
         };
     }
+    // A name that can't be a branch is no branch here: it may still be a hash prefix.
+    let or_none = |read| match read {
+        Err(Error::InvalidBranchName { .. }) => Ok(None),
+        read => read,
+    };
     // A branch shadows a hash prefix.
-    match store.read_ref(base) {
-        Ok(Some(id)) => return Ok(id),
-        Ok(None) | Err(Error::InvalidBranchName { .. }) => {}
-        Err(e) => return Err(e),
+    if let Some(id) = or_none(store.read_ref(base))? {
+        return Ok(id);
     }
     if let Some((remote, branch)) = base.split_once('/')
         && store.remotes()?.contains_key(remote)
-        && let Some(id) = store.read_remote_ref(remote, branch)?
+        && let Some(id) = or_none(store.read_remote_ref(remote, branch))?
     {
         return Ok(id);
     }

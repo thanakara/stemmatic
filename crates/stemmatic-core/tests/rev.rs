@@ -1,6 +1,7 @@
 use arrow_buffer::ScalarBuffer;
 use stemmatic_core::{
-    AddOptions, CommitOptions, Error, Head, ObjectId, ObjectKind, Store, add, commit, log, resolve,
+    AddOptions, CommitOptions, Error, Head, ObjectId, ObjectKind, Store, add, checkout, commit,
+    delete_branch, log, resolve,
 };
 
 mod common;
@@ -103,6 +104,39 @@ fn branch_names_shadow_prefixes() {
     let prefix = &c3.to_hex()[..6];
     store.write_ref(prefix, c1).unwrap();
     assert_eq!(resolve(&store, prefix).unwrap(), c1);
+}
+
+#[test]
+fn names_that_are_no_ref_are_unknown_revisions() {
+    let (_dir, store) = tmp_store();
+    let [c1, ..] = chain(&store);
+    store.write_ref("model/x", c1).unwrap();
+    store.add_remote("origin", "D:/r").unwrap();
+    store.write_remote_ref("origin", "model/x", c1).unwrap();
+    // A directory of refs (`model`), an invalid name (with or without a remote prefix) and a
+    // device name all fall through to "unknown revision".
+    for rev in [
+        "model",
+        "origin/model",
+        "origin/Main",
+        "origin/nul",
+        "nul",
+        "con",
+    ] {
+        assert!(
+            matches!(resolve(&store, rev), Err(Error::UnknownRevision(_))),
+            "{rev}"
+        );
+    }
+    assert!(matches!(
+        checkout(&store, "model", false, false),
+        Err(Error::UnknownRevision(_))
+    ));
+    assert!(matches!(
+        delete_branch(&store, "model", true),
+        Err(Error::UnknownBranch(_))
+    ));
+    assert_eq!(resolve(&store, "origin/model/x").unwrap(), c1);
 }
 
 #[test]

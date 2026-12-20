@@ -139,6 +139,18 @@ fn refs_and_head_round_trip() {
 }
 
 #[test]
+fn failed_ref_write_leaves_no_temp_file() {
+    let (_dir, store) = tmp_store();
+    let c1 = ObjectId::of(b"commit 1");
+    store.write_ref("model", c1).unwrap();
+    // `model` is a file, so `model/` can't be a directory.
+    assert!(store.write_ref("model/x", c1).is_err());
+    assert!(tmp_is_empty(&store));
+    assert_eq!(store.read_ref("model/x").unwrap(), None);
+    assert_eq!(store.read_ref("model").unwrap(), Some(c1));
+}
+
+#[test]
 fn garbage_head_is_an_error() {
     let (_dir, store) = tmp_store();
     fs::write(store.root().join("HEAD"), "nonsense\n").unwrap();
