@@ -670,7 +670,12 @@ class Repo:
         revision: str = "HEAD",
         ids_path: str | os.PathLike[str] | None = None,
     ) -> int:
-        """Write `revision` to a `.npy` file plus ids (default `<stem>.ids.txt`)."""
+        """Write `revision` to a `.npy` file plus ids (default `<stem>.ids.txt`).
+
+        Both are written beside their targets and renamed into place at the end, so an export
+        that fails part way leaves the earlier files as they were. A path inside a store's
+        `.stem/`, or `ids_path` equal to `path`, raises InvalidInputError.
+        """
         out = Path(path)
         ids_out = Path(ids_path) if ids_path is not None else out.with_name(f"{out.stem}.ids.txt")
         return self._inner.export(revision, out, ids_out)

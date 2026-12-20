@@ -101,6 +101,80 @@ fn export_round_trips_through_ingest() {
     assert_eq!(read_ids.slice(0, 40), v.ids);
 }
 
+/// An export that fails part way leaves the earlier files as they were, and no temp files.
+#[test]
+fn a_failed_export_leaves_the_old_files() {
+    let (_dir, store) = tmp_store();
+    add_docs(&store, &[1, 2, 3], 0.0);
+    commit_now(&store, 1);
+    let head = resolve(&store, "HEAD").unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let (npy, ids) = (out.path().join("o.npy"), out.path().join("o.ids.txt"));
+    export(&store, head, &npy, &ids).unwrap();
+    let before = (std::fs::read(&npy).unwrap(), std::fs::read(&ids).unwrap());
+
+    add_docs(&store, &[4], 0.0);
+    commit_now(&store, 2);
+    let head = resolve(&store, "HEAD").unwrap();
+    // A shard swapped for another valid one: export opens it, then fails on its rows.
+    let c = stemmatic_core::Commit::read(&store, head).unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let other_store = common::init(other.path());
+    let decoy = stemmatic_core::shard::write(&other_store, &["x", "y"], &[0.0; 6], 3).unwrap();
+    std::fs::copy(
+        other_store.object_path(decoy, ObjectKind::Arrow),
+        store.object_path(c.shards[0], ObjectKind::Arrow),
+    )
+    .unwrap();
+    let err = export(&store, head, &npy, &ids).unwrap_err();
+    assert!(matches!(err, Error::Corrupt { .. }), "{err:?}");
+    assert_eq!(
+        (std::fs::read(&npy).unwrap(), std::fs::read(&ids).unwrap()),
+        before
+    );
+    let names: Vec<_> = std::fs::read_dir(out.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+}
+
+/// Export never writes into a store's `.stem/`, nor ids over its own `.npy`.
+#[test]
+fn export_refuses_paths_in_the_store_and_one_file_for_both() {
+    let (dir, store) = tmp_store();
+    add_docs(&store, &[1, 2], 0.0);
+    commit_now(&store, 1);
+    let head = resolve(&store, "HEAD").unwrap();
+    let head_file = store.root().join("HEAD");
+    let head_bytes = std::fs::read(&head_file).unwrap();
+    let ok = dir.path().join("ok.npy");
+    let ok_ids = dir.path().join("ok.ids.txt");
+    let sneaky = dir.path().join("sub/../.STEM/HEAD"); // another spelling, any case
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    for (npy, ids) in [
+        (&head_file, &ok_ids),
+        (&ok, &head_file),
+        (&sneaky, &ok_ids),
+        (&ok, &store.root().join("objects/x.ids.txt")),
+    ] {
+        let err = export(&store, head, npy, ids).unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidInput(ref m) if m.ends_with("is in a store (.stem/)")),
+            "{npy:?} {ids:?}: {err:?}"
+        );
+    }
+    assert_eq!(std::fs::read(&head_file).unwrap(), head_bytes);
+
+    let same = dir.path().join("sub/../ok.npy");
+    let err = export(&store, head, &ok, &same).unwrap_err();
+    assert!(
+        matches!(err, Error::InvalidInput(ref m) if m.contains("same file")),
+        "{err:?}"
+    );
+    assert!(!ok.exists());
+}
+
 #[test]
 fn ids_with_line_breaks_are_rejected_at_add() {
     let (_dir, store) = tmp_store();

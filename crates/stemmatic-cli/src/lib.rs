@@ -126,6 +126,9 @@ enum Command {
         json: bool,
     },
     /// Write a revision's vectors to a .npy file plus an ids file (same order).
+    ///
+    /// Both are written beside their targets and renamed into place at the end, so an export
+    /// that fails part way leaves the earlier files as they were.
     Export {
         #[arg(default_value = "HEAD")]
         revision: String,

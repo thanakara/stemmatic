@@ -8,9 +8,10 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rayon::prelude::*;
 
@@ -19,10 +20,10 @@ use crate::error::{Error, IoContext, Result};
 use crate::id::ObjectId;
 use crate::index::Location;
 use crate::ingest::read_exact_at;
-use crate::manifest::{ManifestEntry, Rows, Segment};
+use crate::manifest::{ManifestEntry, Record, Rows, Segment};
 use crate::object::ObjectKind;
 use crate::shard::Shard;
-use crate::store::Store;
+use crate::store::{IN_A_STORE, Store, in_a_store};
 
 /// Bytes per export block: one worker reads and writes one block at a time.
 const BLOCK_BYTES: usize = 16 << 20;
@@ -220,6 +221,10 @@ impl Iterator for VectorBatches {
 
 /// Write `commit_id`'s vectors to a `.npy` (C-order `<f4`, shape `(rows, dims)`) and its
 /// ids to a text file, one per line, in the same order. Returns the row count.
+///
+/// Both are written to temp files beside them and renamed into place at the end (ids, then
+/// the `.npy`), so a failed or killed export leaves the earlier files as they were. A path in
+/// a store's `.stem/`, or ids at the `.npy`'s own path, is refused.
 pub fn export(store: &Store, commit_id: ObjectId, npy: &Path, ids: &Path) -> Result<usize> {
     export_blocks(store, commit_id, npy, ids, BLOCK_BYTES)
 }
@@ -231,15 +236,94 @@ fn export_blocks(
     ids: &Path,
     block_bytes: usize,
 ) -> Result<usize> {
+    check_outputs(npy, ids)?;
     let commit = Commit::read(store, commit_id)?;
-    let dims = commit.space.space.dims;
     let records = commit.records(store)?;
     let shards = open_shards(store, &commit)?;
 
+    let (npy_tmp, ids_tmp) = (temp_beside(npy), temp_beside(ids));
+    let written = (|| {
+        write_npy(
+            store,
+            &commit,
+            &records,
+            &shards,
+            block_bytes,
+            &npy_tmp,
+            npy,
+        )?;
+        write_ids(&records, &ids_tmp, ids)?;
+        fs::rename(&ids_tmp, ids).at(ids)?;
+        fs::rename(&npy_tmp, npy).at(npy)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&npy_tmp);
+        let _ = fs::remove_file(&ids_tmp);
+    }
+    written.map(|()| records.len())
+}
+
+/// Refuse an output in a store's `.stem/` and ids written over the `.npy`. Folders are
+/// resolved first, so another spelling (`x/../.stem/HEAD`) is caught too.
+fn check_outputs(npy: &Path, ids: &Path) -> Result<()> {
+    let (npy_at, ids_at) = (resolved(npy)?, resolved(ids)?);
+    for (given, at) in [(npy, &npy_at), (ids, &ids_at)] {
+        if in_a_store(at) {
+            return Err(Error::InvalidInput(format!(
+                "{} {IN_A_STORE}",
+                given.display()
+            )));
+        }
+    }
+    let same = if cfg!(any(windows, target_os = "macos")) {
+        npy_at.as_os_str().eq_ignore_ascii_case(&ids_at)
+    } else {
+        npy_at == ids_at
+    };
+    if same {
+        return Err(Error::InvalidInput(format!(
+            "ids and .npy are the same file: {}",
+            ids.display()
+        )));
+    }
+    Ok(())
+}
+
+/// `path` with its folder resolved (the folder must exist; the file need not).
+fn resolved(path: &Path) -> Result<PathBuf> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| Error::InvalidInput(format!("{} is not a file path", path.display())))?;
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    Ok(fs::canonicalize(dir).at(dir)?.join(name))
+}
+
+/// A fresh hidden temp path in `path`'s folder, so the final rename stays on one volume.
+fn temp_beside(path: &Path) -> PathBuf {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!(".{name}.{}-{n}.tmp", std::process::id()))
+}
+
+/// The `.npy` at `tmp`; I/O errors name `npy`, the file being exported.
+fn write_npy(
+    store: &Store,
+    commit: &Commit,
+    records: &[Record],
+    shards: &HashMap<ObjectId, Shard>,
+    block_bytes: usize,
+    tmp: &Path,
+    npy: &Path,
+) -> Result<()> {
+    let dims = commit.space.space.dims;
     let row_bytes = dims * 4;
     let block_rows = (block_bytes / row_bytes).max(1);
     let header = npy_header(records.len(), dims);
-    let file = File::create(npy).at(npy)?;
+    let file = File::create(tmp).at(npy)?;
     file.set_len((header.len() + records.len() * row_bytes) as u64)
         .at(npy)?;
     write_all_at(&file, &header, 0).at(npy)?;
@@ -258,24 +342,29 @@ fn export_blocks(
             |(out, inputs, buf), (i, block)| {
                 buf.resize(block.len() * row_bytes, 0);
                 let at = |i: usize| (block[i].chunk_id.as_str(), block[i].location);
-                read_runs(store, &shards, block.len(), at, row_bytes, inputs, buf)?;
+                read_runs(store, shards, block.len(), at, row_bytes, inputs, buf)?;
                 let out = match out {
                     Some(f) => f,
-                    None => out.insert(OpenOptions::new().write(true).open(npy).at(npy)?),
+                    None => out.insert(OpenOptions::new().write(true).open(tmp).at(npy)?),
                 };
                 let offset = header.len() + i * block_rows * row_bytes;
                 write_all_at(out, buf, offset as u64).at(npy)
             },
         )?;
-    file.sync_all().at(npy)?;
+    file.sync_all().at(npy)
+}
 
-    let mut text = BufWriter::new(File::create(ids).at(ids)?);
-    for r in &records {
+/// The ids file at `tmp`, one per line; I/O errors name `ids`.
+fn write_ids(records: &[Record], tmp: &Path, ids: &Path) -> Result<()> {
+    let mut text = BufWriter::new(File::create(tmp).at(ids)?);
+    for r in records {
         text.write_all(r.chunk_id.as_bytes()).at(ids)?;
         text.write_all(b"\n").at(ids)?;
     }
-    text.flush().at(ids)?;
-    Ok(records.len())
+    text.into_inner()
+        .map_err(std::io::IntoInnerError::into_error)
+        .and_then(|f| f.sync_all())
+        .at(ids)
 }
 
 /// Fill `buf` with the vectors of rows `0..n` (little-endian f32, as stored), one positioned

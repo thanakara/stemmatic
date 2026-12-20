@@ -295,14 +295,19 @@ impl Store {
     }
 }
 
+pub(crate) const IN_A_STORE: &str = "is in a store (.stem/)";
+
+/// `path` is a `.stem/` folder or below one (any case: Windows and macOS ignore it).
+pub(crate) fn in_a_store(path: &Path) -> bool {
+    path.components()
+        .any(|c| c.as_os_str().eq_ignore_ascii_case(DIR))
+}
+
 /// Why the local directory `path` can't be a remote: it is in a store (a `.stem/` folder or
 /// below one), or it holds one. Pushing there would move the store's refs under it.
 fn store_problem(path: &Path) -> Option<&'static str> {
-    if path
-        .components()
-        .any(|c| c.as_os_str().eq_ignore_ascii_case(DIR))
-    {
-        Some("is in a store (.stem/)")
+    if in_a_store(path) {
+        Some(IN_A_STORE)
     } else if path.join(DIR).is_dir() {
         Some("holds a store (.stem/)")
     } else {
