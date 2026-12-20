@@ -85,13 +85,25 @@ pub fn gc(store: &Store, dry_run: bool) -> Result<GcReport> {
     Ok(report)
 }
 
-/// Commits every ref points to: local branches, remote-tracking refs, and a detached HEAD.
+/// Commits every ref points to: local branches, remote-tracking refs, and a detached HEAD. A
+/// ref that can't be read (HEAD's branch included) is an error, never a branch left out.
 fn roots(store: &Store) -> Result<Vec<ObjectId>> {
-    let mut roots: Vec<ObjectId> = scan_refs(&store.root().join("refs/heads"))?
-        .into_iter()
-        .chain(scan_refs(&store.root().join("refs/remotes"))?)
-        .map(|(_, id)| id)
-        .collect();
+    let mut refs = scan_refs(&store.root().join("refs/heads"))?;
+    // One scan per remote: a remote's own directory may be empty (all its branches deleted).
+    let remotes = store.root().join("refs/remotes");
+    match fs::read_dir(&remotes) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.at(&remotes)?;
+                if entry.file_type().at(&entry.path())?.is_dir() {
+                    refs.extend(scan_refs(&entry.path())?);
+                }
+            }
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(e).at(&remotes),
+    }
+    let mut roots: Vec<ObjectId> = refs.into_iter().map(|(_, id)| id).collect();
     if let Head::Detached(id) = store.head()? {
         roots.push(id);
     }

@@ -552,6 +552,28 @@ fn corrupt_remote_object_is_rejected_on_fetch() {
     assert_eq!(s.b.read_remote_ref("origin", "main").unwrap(), None);
 }
 
+/// A remote ref damaged into a directory isn't a branch gone from the remote: fetch fails
+/// naming it, and the tracking ref stays, `prune` or not.
+#[test]
+fn a_remote_ref_that_is_a_directory_is_an_error_not_gone() {
+    let s = setup();
+    let tip = add_commit(&s.a, 0..10, 0.0, 1);
+    push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap();
+    fetch(&s.b, "origin", &s.remote, false, &NoProgress).unwrap();
+    let path = s.remote.root().join("refs/heads/main");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+
+    for prune in [false, true] {
+        let err = fetch(&s.b, "origin", &s.remote, prune, &NoProgress).unwrap_err();
+        assert!(
+            matches!(&err, Error::Corrupt { path: p, .. } if *p == path),
+            "{err}"
+        );
+        assert_eq!(s.b.read_remote_ref("origin", "main").unwrap(), Some(tip));
+    }
+}
+
 /// A damaged local shard is refused before anything is sent: the remote never gets an object
 /// fetch would refuse for good, and the push goes through once the shard is whole again.
 #[test]

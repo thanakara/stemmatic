@@ -104,7 +104,7 @@ pub enum Error {
     /// What the existing side is, in the fields that differ: `branch main is normalized`.
     #[error("embedding space mismatch: {0}")]
     SpaceMismatch(String),
-    #[error("corrupt object {}: {message}", path.display())]
+    #[error("corrupt {}: {message}", path.display())]
     Corrupt { path: PathBuf, message: String },
     #[error(transparent)]
     Arrow(#[from] arrow_schema::ArrowError),

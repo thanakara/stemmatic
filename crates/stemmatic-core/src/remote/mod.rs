@@ -112,7 +112,12 @@ pub(crate) fn scan_objects(dir: &Path) -> Result<HashSet<ObjectRef>> {
         }
         let fan_path = fan.path();
         for entry in fs::read_dir(&fan_path).at(&fan_path)? {
-            let name = entry.at(&fan_path)?.file_name();
+            let entry = entry.at(&fan_path)?;
+            // Only files are objects: a directory named like one would be skipped by push.
+            if !entry.file_type().at(&entry.path())?.is_file() {
+                continue;
+            }
+            let name = entry.file_name();
             let key = format!(
                 "{}/{}",
                 fan.file_name().to_string_lossy(),

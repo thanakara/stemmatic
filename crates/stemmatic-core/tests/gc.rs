@@ -158,6 +158,55 @@ fn sweeps_only_old_tmp_files() {
     assert!(tmp.join("new.tmp").exists());
 }
 
+/// A ref damaged into a directory hides its branch's commits: gc refuses instead of deleting
+/// them (HEAD's branch, another branch, a nested one), and reading the ref says so too. A
+/// remote's own directory left empty is no damage.
+#[test]
+fn refuses_when_a_ref_is_a_directory_with_no_refs() {
+    let (dir, store) = tmp_store();
+    add_ids(&store, &ids(0..4), 1.0, &AddOptions::default());
+    let tip = commit_at(&store, 1);
+    let remote = LocalRemote::new(dir.path().join("origin"));
+    push(&store, "origin", &remote, "main", false, &NoProgress).unwrap();
+    store.delete_remote_ref("origin", "main").unwrap();
+    assert!(store.root().join("refs/remotes/origin").is_dir());
+    assert!(gc(&store, false).unwrap().objects.is_empty());
+
+    let objects = store.list_objects().unwrap();
+    store.write_ref("feat", tip).unwrap();
+    store.write_ref("model/a", tip).unwrap();
+    let heads = store.root().join("refs/heads");
+    for branch in ["main", "feat", "model/a"] {
+        let path = heads.join(branch);
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        for dry_run in [true, false] {
+            let err = gc(&store, dry_run).unwrap_err();
+            assert!(
+                matches!(&err, Error::Corrupt { path: p, .. } if *p == path),
+                "{branch}: {err}"
+            );
+        }
+        assert!(matches!(store.read_ref(branch), Err(Error::Corrupt { .. })));
+        assert!(matches!(branches(&store), Err(Error::Corrupt { .. })));
+        assert_eq!(store.list_objects().unwrap(), objects);
+        fs::remove_dir(&path).unwrap();
+        store.write_ref(branch, tip).unwrap();
+    }
+    assert!(gc(&store, false).unwrap().objects.is_empty());
+}
+
+/// Only files are objects: a directory named like one is neither listed nor collected.
+#[test]
+fn a_directory_named_like_an_object_is_not_an_object() {
+    let (_dir, store) = tmp_store();
+    let id = ObjectId::of(b"not stored");
+    fs::create_dir_all(store.object_path(id, ObjectKind::Arrow)).unwrap();
+    assert!(store.list_objects().unwrap().is_empty());
+    let r = gc(&store, false).unwrap();
+    assert!(r.objects.is_empty() && r.skipped.is_empty(), "{r:?}");
+}
+
 #[test]
 fn refuses_while_another_writer_holds_the_lock() {
     let (_dir, store) = tmp_store();

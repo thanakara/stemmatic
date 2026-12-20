@@ -93,17 +93,28 @@ impl Store {
 }
 
 /// The commit in ref file `path`, or `None` if there is no such file: nothing there, a file
-/// where a parent directory would be, or a directory (`model` while `model/x` exists).
+/// where a parent directory would be, or a directory of refs (`model` while `model/x` exists).
+/// A directory with no ref in it is an error ([`empty_ref_dir`]).
 pub(crate) fn read_ref_file(path: &Path) -> Result<Option<ObjectId>> {
     match fs::read_to_string(path) {
         Ok(text) => text.trim_end().parse().map(Some),
-        Err(e)
-            if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
-                || path.is_dir() =>
-        {
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(None),
+        Err(_) if path.is_dir() => {
+            if crate::branch::scan_refs(path)?.is_empty() {
+                return Err(empty_ref_dir(path.to_path_buf()));
+            }
             Ok(None)
         }
         Err(e) => Err(e).at(path),
+    }
+}
+
+/// A directory with no ref in it where a ref or a directory of refs belongs: a ref damaged
+/// into a directory (its commit is unknown), or one a crash left behind when deleting `x/y`.
+pub(crate) fn empty_ref_dir(path: PathBuf) -> Error {
+    Error::Corrupt {
+        path,
+        message: "a directory with no refs in it".into(),
     }
 }
 

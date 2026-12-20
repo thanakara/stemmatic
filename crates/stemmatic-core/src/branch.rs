@@ -17,7 +17,9 @@ use crate::index::Index;
 use crate::manifest::Record;
 use crate::object::ObjectKind;
 use crate::plan::{HashKind, Upstream};
-use crate::refs::{Head, nested_refs, read_ref_file, remove_ref_file, validate_branch};
+use crate::refs::{
+    Head, empty_ref_dir, nested_refs, read_ref_file, remove_ref_file, validate_branch,
+};
 use crate::remote::is_ancestor;
 use crate::rev::resolve;
 use crate::store::Store;
@@ -28,27 +30,36 @@ pub fn branches(store: &Store) -> Result<Vec<(String, ObjectId)>> {
 }
 
 /// Every ref file below `dir` as (`/`-joined relative name, commit), sorted by name. Names that
-/// aren't valid branch names (such as stray editor files) are skipped.
+/// aren't valid branch names (such as stray editor files) are skipped. A directory below `dir`
+/// with no ref in it is an error ([`empty_ref_dir`]): it may be a ref that became a directory,
+/// and leaving it out would drop that branch's commits from gc's roots.
 pub(crate) fn scan_refs(dir: &Path) -> Result<Vec<(String, ObjectId)>> {
-    fn walk(dir: &Path, prefix: &str, out: &mut Vec<(String, ObjectId)>) -> Result<()> {
+    /// Whether `dir` holds a ref.
+    fn walk(dir: &Path, prefix: &str, out: &mut Vec<(String, ObjectId)>) -> Result<bool> {
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e).at(dir),
         };
+        let mut found = false;
         for entry in entries {
             let entry = entry.at(dir)?;
             let path = entry.path();
             let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
+            if validate_branch(&name).is_err() {
+                continue;
+            }
             if entry.file_type().at(&path)?.is_dir() {
-                walk(&path, &format!("{name}/"), out)?;
-            } else if validate_branch(&name).is_ok()
-                && let Some(id) = read_ref_file(&path)?
-            {
+                if !walk(&path, &format!("{name}/"), out)? {
+                    return Err(empty_ref_dir(path));
+                }
+                found = true;
+            } else if let Some(id) = read_ref_file(&path)? {
                 out.push((name, id));
+                found = true;
             }
         }
-        Ok(())
+        Ok(found)
     }
     let mut out = Vec::new();
     walk(dir, "", &mut out)?;
