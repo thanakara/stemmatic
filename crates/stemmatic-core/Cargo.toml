@@ -14,7 +14,7 @@ workspace = true
 [dependencies]
 arrow-array = "60.2.0"
 arrow-buffer = "60.2.0"
-arrow-ipc = "60.2.0"
+arrow-ipc = { version = "60.2.0", features = ["lz4", "zstd"] }
 arrow-schema = "60.2.0"
 arrow-select = "60.2.0"
 blake3 = "1.8.8"

@@ -13,7 +13,7 @@ use arrow_array::{Array, ArrayRef, RecordBatch};
 use arrow_buffer::ScalarBuffer;
 use arrow_schema::{DataType, Schema};
 
-use crate::error::{Error, IoContext, Result, bad_file};
+use crate::error::{IoContext, Result, bad_file};
 use crate::id::ObjectId;
 use crate::index::Lineage;
 
@@ -69,7 +69,7 @@ fn open(
             let roots = names.iter().filter_map(|n| schema.index_of(n).ok());
             let mask = ProjectionMask::roots(builder.parquet_schema(), roots);
             let reader = builder.with_projection(mask).build().map_err(unreadable)?;
-            Ok((names, Box::new(reader.map(|b| b.map_err(Error::from)))))
+            Ok((names, batches(path, reader)))
         }
         Some("arrow" | "feather" | "ipc") => {
             use arrow_ipc::reader::FileReader;
@@ -84,10 +84,21 @@ fn open(
                 .filter_map(|n| schema.index_of(n).ok())
                 .collect();
             let reader = open(Some(indices))?;
-            Ok((names, Box::new(reader.map(|b| b.map_err(Error::from)))))
+            Ok((names, batches(path, reader)))
         }
         _ => Err(bad("expected .parquet, .arrow, .feather or .ipc".into())),
     }
+}
+
+/// A reader's batches, each error naming the file.
+fn batches(
+    path: &Path,
+    reader: impl Iterator<Item = std::result::Result<RecordBatch, arrow_schema::ArrowError>>
+    + Send
+    + 'static,
+) -> Batches {
+    let bad = bad_file(path);
+    Box::new(reader.map(move |b| b.map_err(|e| bad(e.to_string()))))
 }
 
 impl Table {

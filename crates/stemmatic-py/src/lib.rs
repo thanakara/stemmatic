@@ -228,7 +228,7 @@ fn to_py(e: Error) -> PyErr {
         | Error::Model { .. }
         | Error::AlreadyInitialized(_)
         | Error::InvalidObjectId(_) => InvalidInputError::new_err(msg),
-        // I/O on the store's own files (inputs report as BadFile) and raw Arrow errors.
+        // I/O and Arrow errors on the store's own files (inputs report as BadFile).
         Error::Io { .. } | Error::Arrow(_) => StemmaticError::new_err(msg),
     }
 }

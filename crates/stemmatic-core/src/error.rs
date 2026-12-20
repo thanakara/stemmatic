@@ -115,6 +115,7 @@ pub enum Error {
         kind: ObjectKind,
         path: PathBuf,
     },
+    /// Building or writing the store's own Arrow data (input files report as BadFile).
     #[error(transparent)]
     Arrow(#[from] arrow_schema::ArrowError),
 }

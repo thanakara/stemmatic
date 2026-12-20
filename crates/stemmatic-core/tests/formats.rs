@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 use arrow_array::builder::{FixedSizeListBuilder, Float32Builder, ListBuilder};
 use arrow_array::{ArrayRef, Float64Array, LargeStringArray, RecordBatch, StringArray};
+use arrow_ipc::CompressionType;
+use arrow_ipc::writer::{FileWriter, IpcWriteOptions};
 use arrow_schema::{DataType, Field, Schema};
 use stemmatic_core::ingest::MatrixFile;
 use stemmatic_core::table::Table;
@@ -86,9 +88,21 @@ fn write_parquet(dir: &Path, name: &str, b: &RecordBatch) -> PathBuf {
 }
 
 fn write_ipc(dir: &Path, name: &str, b: &RecordBatch) -> PathBuf {
+    write_ipc_compressed(dir, name, b, None)
+}
+
+fn write_ipc_compressed(
+    dir: &Path,
+    name: &str,
+    b: &RecordBatch,
+    compression: Option<CompressionType>,
+) -> PathBuf {
     let path = dir.join(name);
-    let mut w =
-        arrow_ipc::writer::FileWriter::try_new(File::create(&path).unwrap(), &b.schema()).unwrap();
+    let options = IpcWriteOptions::default()
+        .try_with_compression(compression)
+        .unwrap();
+    let file = File::create(&path).unwrap();
+    let mut w = FileWriter::try_new_with_options(file, &b.schema(), options).unwrap();
     w.write(b).unwrap();
     w.finish().unwrap();
     path
@@ -174,6 +188,59 @@ fn bad_tables_are_rejected_clearly() {
 
     fs::write(d.join("junk.parquet"), b"not parquet").unwrap();
     assert!(bad_file(Table::read(&d.join("junk.parquet"))).contains("parquet"));
+}
+
+/// pyarrow writes `.feather` LZ4-compressed by default; zstd is the other IPC codec.
+#[test]
+fn compressed_arrow_tables() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = batch(vec![("id", ids()), ("vector", fixed_list())]);
+    for (name, codec) in [
+        ("t.feather", CompressionType::LZ4_FRAME),
+        ("t.arrow", CompressionType::ZSTD),
+    ] {
+        let t = Table::read(&write_ipc_compressed(dir.path(), name, &b, Some(codec))).unwrap();
+        assert_eq!(t.ids, ["c", "a", "b"]);
+        assert_eq!(&t.vectors[..], rows().concat().as_slice());
+    }
+}
+
+/// An error in a batch (here a damaged LZ4 frame) names the file, like the other table errors.
+#[test]
+fn a_bad_batch_names_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let n = 1000;
+    let ids: ArrayRef = Arc::new(StringArray::from_iter_values(
+        (0..n).map(|i| format!("{i:04}")),
+    ));
+    let mut v = FixedSizeListBuilder::new(Float32Builder::new(), 4);
+    for _ in 0..n {
+        v.values().append_slice(&[0.5; 4]);
+        v.append(true);
+    }
+    let b = batch(vec![("id", ids), ("vector", Arc::new(v.finish()))]);
+    let path = write_ipc_compressed(
+        dir.path(),
+        "t.feather",
+        &b,
+        Some(CompressionType::LZ4_FRAME),
+    );
+
+    // Break the magic of every LZ4 frame: the schema still opens, decoding a batch fails.
+    let mut bytes = fs::read(&path).unwrap();
+    let magic = [0x04, 0x22, 0x4d, 0x18];
+    let at: Vec<usize> = (0..bytes.len() - 3)
+        .filter(|&i| bytes[i..i + 4] == magic)
+        .collect();
+    assert!(!at.is_empty(), "no LZ4 frame found");
+    for i in at {
+        bytes[i] = 0;
+    }
+    fs::write(&path, bytes).unwrap();
+    match Table::read(&path) {
+        Err(Error::BadFile { path: p, .. }) => assert_eq!(p, path),
+        other => panic!("expected BadFile, got {other:?}"),
+    }
 }
 
 /// A safetensors file with the given tensors (name, dtype, shape, raw bytes).
