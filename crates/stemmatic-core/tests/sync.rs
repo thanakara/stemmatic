@@ -8,7 +8,8 @@ use stemmatic_core::remote::object_key;
 use stemmatic_core::{
     AddOptions, Commit, CommitOptions, Error, LocalRemote, NoProgress, ObjectId, ObjectKind,
     ObjectRef, Progress, PromoteOptions, Remote, Store, add, checkout, checkout_orphan, commit,
-    create_branch, delete_branch, fetch, gc, log, promote, pull, push, push_delete, vectors,
+    create_branch, delete_branch, fetch, gc, log, model, promote, pull, push, push_delete, reset,
+    vectors,
 };
 
 mod common;
@@ -110,21 +111,27 @@ fn setup() -> Setup {
 
 /// Upsert rows `range` (values salted by `salt`) in shards of 64 rows and commit at time `t`.
 fn add_commit(store: &Store, range: std::ops::Range<usize>, salt: f32, t: u64) -> ObjectId {
+    stage(store, range, salt, false);
+    let opts = CommitOptions {
+        message: format!("t{t}"),
+        created_at: Some(t),
+    };
+    commit(store, &opts).unwrap()
+}
+
+/// Stage rows `range` (values salted by `salt`) in shards of 64 rows.
+fn stage(store: &Store, range: std::ops::Range<usize>, salt: f32, patch: bool) {
     let ids: Vec<String> = range.clone().map(|i| format!("doc-{i:06}")).collect();
     let vecs: ScalarBuffer<f32> = (0..range.len() * 4)
         .map(|i| i as f32 + salt)
         .collect::<Vec<_>>()
         .into();
     let opts = AddOptions {
+        patch,
         rows_per_shard: Some(64),
         ..AddOptions::default()
     };
     add(store, &ids, vecs, 4, &opts).unwrap();
-    let opts = CommitOptions {
-        message: format!("t{t}"),
-        created_at: Some(t),
-    };
-    commit(store, &opts).unwrap()
 }
 
 fn objects_of(store: &Store, id: ObjectId) -> HashSet<ObjectRef> {
@@ -385,6 +392,46 @@ fn interrupted_push_leaves_no_commit_without_its_parents_and_a_repush_completes(
     assert_eq!((r.old, r.new), (None, commits[39]));
     let p = pull(&s.b, "origin", &s.remote, None, &NoProgress).unwrap();
     assert_eq!(history(&s.b, p.new), history(&s.a, commits[39]));
+}
+
+/// Staged changes belong to the tip they were staged on: committing a whole set after a pull
+/// would revert it, and an unborn branch's staged vectors would be stranded under the pulled
+/// model. Pull refuses them all and touches nothing, not even the tracking ref.
+#[test]
+fn pull_is_refused_while_changes_are_staged() {
+    let s = setup();
+    let c1 = add_commit(&s.a, 0..100, 0.0, 1);
+    push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap();
+    pull(&s.b, "origin", &s.remote, None, &NoProgress).unwrap();
+    let c2 = add_commit(&s.a, 0..200, 0.0, 2);
+    push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap();
+
+    for patch in [false, true] {
+        stage(&s.b, 0..10, 7.0, patch);
+        let err = pull(&s.b, "origin", &s.remote, None, &NoProgress).unwrap_err();
+        assert!(
+            matches!(err, Error::IndexNotEmpty),
+            "patch={patch}: {err:?}"
+        );
+        assert_eq!(s.b.read_ref("main").unwrap(), Some(c1));
+        assert_eq!(s.b.read_remote_ref("origin", "main").unwrap(), Some(c1));
+        assert!(reset(&s.b).unwrap(), "the staged rows are still there");
+    }
+    let r = pull(&s.b, "origin", &s.remote, None, &NoProgress).unwrap();
+    assert_eq!((r.old, r.new), (Some(c1), c2));
+
+    // An unborn branch of another model with staged vectors.
+    let dir = tempfile::tempdir().unwrap();
+    let c = common::init(dir.path());
+    c.add_remote("origin", &s.remote.root().display().to_string())
+        .unwrap();
+    common::configure(&c, "other/model@r9");
+    stage(&c, 0..10, 0.0, false);
+    let err = pull(&c, "origin", &s.remote, None, &NoProgress).unwrap_err();
+    assert!(matches!(err, Error::IndexNotEmpty), "{err:?}");
+    assert_eq!(c.read_ref("main").unwrap(), None);
+    assert!(c.remote_refs("origin").unwrap().is_empty());
+    assert_eq!(model(&c).unwrap().unwrap().to_string(), "other/model@r9");
 }
 
 #[test]

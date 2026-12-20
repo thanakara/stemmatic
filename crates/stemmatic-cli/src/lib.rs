@@ -170,7 +170,7 @@ enum Command {
         #[arg(short, long)]
         force: bool,
     },
-    /// Fast-forward the current branch to REVISION.
+    /// Fast-forward the current branch to REVISION. Refused while changes are staged.
     Merge {
         revision: String,
         /// Required: only fast-forward merges are supported.
@@ -231,7 +231,8 @@ enum Command {
         #[arg(short, long)]
         prune: bool,
     },
-    /// Fetch, then fast-forward the current branch to `<remote>/<branch>`.
+    /// Fetch, then fast-forward the current branch to `<remote>/<branch>`. Refused while
+    /// changes are staged.
     Pull {
         #[arg(default_value = "origin")]
         remote: String,

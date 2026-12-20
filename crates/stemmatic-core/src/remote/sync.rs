@@ -11,6 +11,7 @@ use super::{NoProgress, ObjectRef, Progress, Remote, local_size, reachable};
 use crate::commit::Commit;
 use crate::error::{Error, Result};
 use crate::id::ObjectId;
+use crate::index::Index;
 use crate::object::ObjectKind;
 use crate::refs::Head;
 use crate::store::Store;
@@ -203,7 +204,9 @@ fn fetch_locked(
 }
 
 /// Fetch, then fast-forward the current branch to `<name>/<branch>` (default: the same name).
-/// Diverged history is refused (no merges: `promote` takes theirs); the index is left alone.
+/// Diverged history is refused (no merges: `promote` takes theirs). Refused while changes are
+/// staged: they were staged against the old tip, and committing them after the move would undo
+/// what was pulled.
 #[tracing::instrument(level = "debug", skip(store, remote, progress))]
 pub fn pull(
     store: &Store,
@@ -216,6 +219,9 @@ pub fn pull(
         return Err(Error::DetachedHead);
     };
     let _lock = store.lock()?;
+    if !Index::load(store)?.is_empty() {
+        return Err(Error::IndexNotEmpty);
+    }
     let fetch = fetch_locked(store, name, remote, false, progress)?;
     let theirs_name = branch.unwrap_or(&local).to_owned();
     let theirs = store

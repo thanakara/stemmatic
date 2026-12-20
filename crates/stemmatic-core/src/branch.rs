@@ -340,12 +340,16 @@ impl Merge {
 }
 
 /// Fast-forward the current branch to `rev`. Already containing `rev` is a no-op; diverged
-/// history is refused (stemmatic has no true merges).
+/// history is refused (stemmatic has no true merges). Refused while changes are staged, like
+/// [`pull`](crate::pull): they were staged against the old tip.
 pub fn merge_ff_only(store: &Store, rev: &str) -> Result<Merge> {
     let _lock = store.lock()?;
     let Head::Branch(branch) = store.head()? else {
         return Err(Error::DetachedHead);
     };
+    if !Index::load(store)?.is_empty() {
+        return Err(Error::IndexNotEmpty);
+    }
     let theirs = resolve(store, rev)?;
     let old = store.read_ref(&branch)?;
     let new = match old {

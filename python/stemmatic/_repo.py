@@ -489,7 +489,8 @@ class Repo:
         self, remote: str = "origin", branch: str | None = None, *, progress: bool = True
     ) -> PullResult:
         """Fetch, then fast-forward the current branch to `<remote>/<branch>` (default: the
-        same name). Raises RemoteError if the histories have diverged."""
+        same name). Raises RemoteError if the histories have diverged, InvalidInputError while
+        changes are staged."""
         d = self._inner.pull(remote, branch, _Tqdm() if progress else None)
         d["fetch"] = FetchResult(**d["fetch"])
         return PullResult(**d)
@@ -523,7 +524,8 @@ class Repo:
         return CheckoutResult(**self._inner.checkout(target, create, orphan, force))
 
     def merge(self, revision: str, *, ff_only: bool = True) -> MergeResult:
-        """Fast-forward the current branch to `revision` (the only kind of merge)."""
+        """Fast-forward the current branch to `revision` (the only kind of merge). Raises
+        InvalidInputError while changes are staged."""
         if not ff_only:
             raise _stemmatic.InvalidInputError("only fast-forward merges are supported")
         return MergeResult(**self._inner.merge_ff_only(revision))

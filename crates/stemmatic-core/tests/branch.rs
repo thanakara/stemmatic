@@ -3,7 +3,7 @@ use stemmatic_core::{
     AddOptions, Chunker, Commit, CommitOptions, Error, HashKind, Head, Lineage, Model, ObjectId,
     ObjectKind, PromoteOptions, Relation, Store, add, add_with_lineage, branch_list, branches,
     checkout, checkout_orphan, commit, create_branch, current_branch, delete_branch, log,
-    merge_ff_only, promote, resolve, rollback,
+    merge_ff_only, promote, reset, resolve, rollback,
 };
 
 mod common;
@@ -205,6 +205,34 @@ fn merge_fast_forward_only() {
     commit_one(&store, "d", 4);
     let err = merge_ff_only(&store, "main").unwrap_err();
     assert!(matches!(err, Error::NotFastForward { .. }), "{err:?}");
+}
+
+/// Like pull: staged changes belong to the old tip (a whole set committed after the move would
+/// revert it; an unborn branch would take the merged model), so merge refuses them all.
+#[test]
+fn merge_is_refused_while_changes_are_staged() {
+    let (_dir, store) = tmp_store();
+    let c1 = commit_one(&store, "a", 1);
+    checkout(&store, "side", true, false).unwrap();
+    commit_one(&store, "b", 2);
+    checkout(&store, "main", false, false).unwrap();
+
+    for opts in [AddOptions::default(), patch()] {
+        add_one(&store, "z", &opts);
+        let err = merge_ff_only(&store, "side").unwrap_err();
+        assert!(matches!(err, Error::IndexNotEmpty), "{err:?}");
+        assert_eq!(store.read_ref("main").unwrap(), Some(c1));
+        assert!(reset(&store).unwrap(), "the staged row is still there");
+    }
+
+    checkout_orphan(&store, "fresh", false).unwrap();
+    common::configure(&store, "other/model@r9");
+    add_one(&store, "z", &AddOptions::default());
+    let err = merge_ff_only(&store, "side").unwrap_err();
+    assert!(matches!(err, Error::IndexNotEmpty), "{err:?}");
+    assert_eq!(store.read_ref("fresh").unwrap(), None);
+    let model = stemmatic_core::model(&store).unwrap().unwrap();
+    assert_eq!(model.to_string(), "other/model@r9");
 }
 
 /// Commit `ids` as 3-d vectors of model "b@r1" on the current (orphan) branch at time `t`, on

@@ -58,7 +58,7 @@ pub enum Error {
     CurrentBranch(String),
     #[error("branch {0:?} is not merged into any other branch (use -D to delete it anyway)")]
     BranchNotMerged(String),
-    #[error("staged changes would be lost; commit them first, or use --force to discard them")]
+    #[error("there are staged changes")]
     IndexNotEmpty,
 
     #[error("invalid HEAD: {0:?}")]
