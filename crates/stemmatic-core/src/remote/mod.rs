@@ -54,10 +54,19 @@ pub trait Remote: Send + Sync {
         objects: &[ObjectRef],
         progress: &dyn Progress,
     ) -> Result<()>;
-    /// Point `branch` at `id`; also write `HEAD` (to `branch`) when `set_head` and none exists.
-    fn put_ref(&self, branch: &str, id: ObjectId, set_head: bool) -> Result<()>;
-    /// Delete `branch` (a missing one is fine). Its objects stay on the remote.
-    fn delete_ref(&self, branch: &str) -> Result<()>;
+    /// Point `branch` at `new` if it still points to `old` (`None`: it doesn't exist) or
+    /// already to `new`; also write `HEAD` (to `branch`) when `set_head` and none exists.
+    /// `Ok(false)`: the branch moved since `old` was read, and nothing was written.
+    fn put_ref(
+        &self,
+        branch: &str,
+        old: Option<ObjectId>,
+        new: ObjectId,
+        set_head: bool,
+    ) -> Result<bool>;
+    /// Delete `branch` if it still points to `old` (a missing one is fine); `Ok(false)`: it
+    /// moved, and nothing was deleted. Its objects stay on the remote.
+    fn delete_ref(&self, branch: &str, old: ObjectId) -> Result<bool>;
     /// Download `objects` into `store`, verifying each against its id.
     fn get_objects(
         &self,

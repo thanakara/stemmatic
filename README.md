@@ -118,7 +118,9 @@ goes on its own branch, which you then promote.
   (SPLADE-style) embeddings don't fit; float16 and bfloat16 may come later.
 - One embedding space (model, dimensions, normalized or not) per commit; one branch per model.
 - `export` and `vectors()` return rows sorted by id, not in the order you added them.
-- `push` expects one writer per remote branch at a time.
+- A push refuses to replace a remote branch that moved since it started. A Hugging Face bucket has
+  no conditional write, so two pushes to one branch there that finish at the same moment can still
+  both succeed, the later one replacing the other: push to a bucket branch from one place at a time.
 
 ## How it stores versions
 

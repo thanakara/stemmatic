@@ -42,6 +42,9 @@ pub enum Error {
     )]
     NonFastForward { remote: String, branch: String },
 
+    #[error("rejected: {branch} on {remote} changed while this push ran")]
+    RemoteMoved { remote: String, branch: String },
+
     #[error("{branch} and {upstream} have diverged; only fast-forward pulls are supported")]
     Diverged { branch: String, upstream: String },
 

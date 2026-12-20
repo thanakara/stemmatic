@@ -35,11 +35,11 @@ impl Remote for Timed<'_> {
     fn put_objects(&self, s: &Store, o: &[ObjectRef], p: &dyn Progress) -> Result<()> {
         timed("put_objects", || self.0.put_objects(s, o, p))
     }
-    fn put_ref(&self, b: &str, id: ObjectId, h: bool) -> Result<()> {
-        timed("put_ref", || self.0.put_ref(b, id, h))
+    fn put_ref(&self, b: &str, old: Option<ObjectId>, new: ObjectId, h: bool) -> Result<bool> {
+        timed("put_ref", || self.0.put_ref(b, old, new, h))
     }
-    fn delete_ref(&self, b: &str) -> Result<()> {
-        timed("delete_ref", || self.0.delete_ref(b))
+    fn delete_ref(&self, b: &str, old: ObjectId) -> Result<bool> {
+        timed("delete_ref", || self.0.delete_ref(b, old))
     }
     fn get_objects(&self, s: &Store, o: &[ObjectRef], p: &dyn Progress) -> Result<()> {
         timed("get_objects", || self.0.get_objects(s, o, p))
@@ -124,6 +124,11 @@ fn push_pull_round_trip_on_a_real_bucket() {
         let (va, vb) = (vectors(&a, c2).unwrap(), vectors(&b, c2).unwrap());
         assert_eq!((va.ids, va.values), (vb.ids, vb.values));
         assert_eq!(remote.list_refs().unwrap(), [("main".to_owned(), c2)]);
+
+        // A ref that moved since it was read (r.new → c2) is neither replaced nor deleted.
+        assert!(!remote.put_ref("main", Some(r.new), r.new, false).unwrap());
+        assert!(!remote.delete_ref("main", r.new).unwrap());
+        assert_eq!(remote.read_ref("main").unwrap(), Some(c2));
     }));
     let deleted = hf.delete_all().unwrap();
     eprintln!("cleanup: deleted {deleted} files under {url}");

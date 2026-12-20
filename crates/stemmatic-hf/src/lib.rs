@@ -375,22 +375,39 @@ impl Remote for HfRemote {
         Ok(())
     }
 
-    fn put_ref(&self, branch: &str, id: ObjectId, set_head: bool) -> Result<()> {
+    // A bucket has no conditional write: put_ref/delete_ref re-read the ref right before
+    // writing, which narrows the window between two pushes to about one request.
+
+    fn put_ref(
+        &self,
+        branch: &str,
+        old: Option<ObjectId>,
+        new: ObjectId,
+        set_head: bool,
+    ) -> Result<bool> {
+        let current = self.read_ref(branch)?;
+        if current != old && current != Some(new) {
+            return Ok(false);
+        }
         // HEAD first and on its own, so the ref update is a single-file (all-or-nothing) batch.
         if set_head && self.read_small(self.key("HEAD"))?.is_none() {
             let head = format!("ref: refs/heads/{branch}\n");
             self.upload_bytes(self.key("HEAD"), head.into_bytes())?;
         }
-        self.upload_bytes(self.ref_key(branch), format!("{id}\n").into_bytes())
+        self.upload_bytes(self.ref_key(branch), format!("{new}\n").into_bytes())?;
+        Ok(true)
     }
 
-    fn delete_ref(&self, branch: &str) -> Result<()> {
+    fn delete_ref(&self, branch: &str, old: ObjectId) -> Result<bool> {
+        if matches!(self.read_ref(branch)?, Some(id) if id != old) {
+            return Ok(false);
+        }
         let paths = vec![self.ref_key(branch)];
         match self
             .rt
             .block_on(self.bucket.delete_files().paths(paths).send())
         {
-            Ok(_) | Err(HFError::EntryNotFound { .. }) => Ok(()),
+            Ok(_) | Err(HFError::EntryNotFound { .. }) => Ok(true),
             Err(e) => Err(self.err(e)),
         }
     }

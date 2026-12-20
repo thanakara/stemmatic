@@ -61,7 +61,9 @@ impl PullReport {
     }
 }
 
-/// Push local `branch` to `remote` (named `name`, for the tracking ref).
+/// Push local `branch` to `remote` (named `name`, for the tracking ref). The remote branch
+/// moves only from the commit read at the start: if another push moved it meanwhile, this one
+/// is refused, `force` included (force replaces what it read, not what it never saw).
 #[tracing::instrument(level = "debug", skip(store, remote, progress))]
 pub fn push(
     store: &Store,
@@ -108,7 +110,9 @@ pub fn push(
         report.bytes = local_size(store, &missing)?;
         remote.put_objects(store, &missing, progress)?;
     }
-    remote.put_ref(branch, new, old.is_none())?;
+    if !remote.put_ref(branch, old, new, old.is_none())? {
+        return Err(moved(name, branch));
+    }
     store.write_remote_ref(name, branch, new)?;
     Ok(report)
 }
@@ -126,7 +130,9 @@ pub fn push_delete(
     let old = remote
         .read_ref(branch)?
         .ok_or_else(|| no_remote_branch(name, branch))?;
-    remote.delete_ref(branch)?;
+    if !remote.delete_ref(branch, old)? {
+        return Err(moved(name, branch));
+    }
     store.delete_remote_ref(name, branch)?;
     Ok(old)
 }
@@ -268,6 +274,13 @@ pub fn is_ancestor(store: &Store, ancestor: ObjectId, descendant: ObjectId) -> R
         }
     }
     Ok(false)
+}
+
+fn moved(remote: &str, branch: &str) -> Error {
+    Error::RemoteMoved {
+        remote: remote.to_owned(),
+        branch: branch.to_owned(),
+    }
 }
 
 fn no_remote_branch(remote: &str, branch: &str) -> Error {

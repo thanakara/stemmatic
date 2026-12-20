@@ -15,11 +15,13 @@ use stemmatic_core::{
 mod common;
 
 /// Wraps a remote, recording each call; can fail the ref update to simulate a crash between
-/// the two push phases.
+/// the two push phases, or move the branch right after it is read (`race`), as another
+/// clone's push landing meanwhile would.
 struct Counting {
     inner: LocalRemote,
     calls: Mutex<Vec<&'static str>>,
     fail_ref: bool,
+    race: Mutex<Option<ObjectId>>,
 }
 
 impl Counting {
@@ -28,7 +30,13 @@ impl Counting {
             inner: inner.clone(),
             calls: Mutex::default(),
             fail_ref: false,
+            race: Mutex::default(),
         }
+    }
+    fn racing(inner: &LocalRemote, to: ObjectId) -> Self {
+        let r = Self::new(inner);
+        *r.race.lock().unwrap() = Some(to);
+        r
     }
     fn calls(&self) -> Vec<&'static str> {
         self.calls.lock().unwrap().clone()
@@ -49,7 +57,11 @@ impl Remote for Counting {
     }
     fn read_ref(&self, branch: &str) -> stemmatic_core::Result<Option<ObjectId>> {
         self.note("read_ref");
-        self.inner.read_ref(branch)
+        let current = self.inner.read_ref(branch)?;
+        if let Some(to) = self.race.lock().unwrap().take() {
+            assert!(self.inner.put_ref(branch, current, to, false)?);
+        }
+        Ok(current)
     }
     fn put_objects(
         &self,
@@ -60,7 +72,13 @@ impl Remote for Counting {
         self.note("put_objects");
         self.inner.put_objects(s, o, p)
     }
-    fn put_ref(&self, branch: &str, id: ObjectId, set_head: bool) -> stemmatic_core::Result<()> {
+    fn put_ref(
+        &self,
+        branch: &str,
+        old: Option<ObjectId>,
+        new: ObjectId,
+        set_head: bool,
+    ) -> stemmatic_core::Result<bool> {
         self.note("put_ref");
         if self.fail_ref {
             return Err(Error::Remote {
@@ -68,11 +86,11 @@ impl Remote for Counting {
                 message: "connection dropped".into(),
             });
         }
-        self.inner.put_ref(branch, id, set_head)
+        self.inner.put_ref(branch, old, new, set_head)
     }
-    fn delete_ref(&self, branch: &str) -> stemmatic_core::Result<()> {
+    fn delete_ref(&self, branch: &str, old: ObjectId) -> stemmatic_core::Result<bool> {
         self.note("delete_ref");
-        self.inner.delete_ref(branch)
+        self.inner.delete_ref(branch, old)
     }
     fn get_objects(
         &self,
@@ -325,6 +343,39 @@ fn non_fast_forward_is_rejected_unless_forced() {
     let r = push(&s.a, "origin", &s.remote, "main", true, &NoProgress).unwrap();
     assert_eq!((r.old, r.new), (Some(theirs), ours));
     assert_eq!(s.remote.read_ref("main").unwrap(), Some(ours));
+}
+
+/// Another clone's push lands between this push's read of the remote branch and its update.
+/// This push is refused, forced or not, instead of silently replacing the other commit; so is
+/// a delete. Nothing local moves.
+#[test]
+fn push_is_refused_when_the_remote_branch_moves_meanwhile() {
+    let s = setup();
+    let c1 = add_commit(&s.a, 0..100, 0.0, 1);
+    push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap();
+    pull(&s.b, "origin", &s.remote, None, &NoProgress).unwrap();
+    // b's commit, uploaded under another branch: the race moves main onto it.
+    let theirs = add_commit(&s.b, 100..120, 0.0, 2);
+    create_branch(&s.b, "side", "main").unwrap();
+    push(&s.b, "origin", &s.remote, "side", false, &NoProgress).unwrap();
+    add_commit(&s.a, 200..220, 0.0, 3);
+
+    for (force, to) in [(false, theirs), (true, c1)] {
+        let racing = Counting::racing(&s.remote, to);
+        let err = push(&s.a, "origin", &racing, "main", force, &NoProgress).unwrap_err();
+        assert!(matches!(err, Error::RemoteMoved { .. }), "{err:?}");
+        assert_eq!(
+            s.remote.read_ref("main").unwrap(),
+            Some(to),
+            "force={force}"
+        );
+        assert_eq!(s.a.read_remote_ref("origin", "main").unwrap(), Some(c1));
+    }
+    let racing = Counting::racing(&s.remote, theirs);
+    let err = push_delete(&s.a, "origin", &racing, "main").unwrap_err();
+    assert!(matches!(err, Error::RemoteMoved { .. }), "{err:?}");
+    assert_eq!(s.remote.read_ref("main").unwrap(), Some(theirs));
+    assert_eq!(s.a.read_remote_ref("origin", "main").unwrap(), Some(c1));
 }
 
 #[test]

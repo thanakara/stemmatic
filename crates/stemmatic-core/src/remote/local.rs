@@ -1,7 +1,7 @@
 //! A remote that is a plain directory (a NAS, a USB drive, or a tempdir in tests).
 
 use std::collections::HashSet;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,6 +35,21 @@ impl LocalRemote {
 
     fn heads(&self) -> PathBuf {
         self.root.join("refs/heads")
+    }
+
+    /// Hold `<root>/lock` while a ref is read and replaced, so two pushes can't both see the
+    /// old value. An OS lock (released on crash), waited for: it's held for one read and rename.
+    fn lock(&self) -> Result<File> {
+        fs::create_dir_all(&self.root).at(&self.root)?;
+        let path = self.root.join("lock");
+        let file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&path)
+            .at(&path)?;
+        file.lock().at(&path)?;
+        Ok(file)
     }
 
     /// Write `dest` atomically: stage in `<root>/tmp/`, then rename over.
@@ -95,22 +110,37 @@ impl Remote for LocalRemote {
         Ok(())
     }
 
-    fn put_ref(&self, branch: &str, id: ObjectId, set_head: bool) -> Result<()> {
+    fn put_ref(
+        &self,
+        branch: &str,
+        old: Option<ObjectId>,
+        new: ObjectId,
+        set_head: bool,
+    ) -> Result<bool> {
         validate_branch(branch)?;
+        let _lock = self.lock()?;
         let path = self.heads().join(branch);
-        self.place(&path, |tmp| fs::write(tmp, format!("{id}\n")))?;
+        let current = read_ref_file(&path)?;
+        if current != old && current != Some(new) {
+            return Ok(false);
+        }
+        self.place(&path, |tmp| fs::write(tmp, format!("{new}\n")))?;
         let head = self.root.join("HEAD");
         if set_head && !head.exists() {
             self.place(&head, |tmp| {
                 fs::write(tmp, format!("ref: refs/heads/{branch}\n"))
             })?;
         }
-        Ok(())
+        Ok(true)
     }
 
-    fn delete_ref(&self, branch: &str) -> Result<()> {
+    fn delete_ref(&self, branch: &str, old: ObjectId) -> Result<bool> {
         validate_branch(branch)?;
-        remove_ref_file(&self.heads(), branch)
+        let _lock = self.lock()?;
+        match read_ref_file(&self.heads().join(branch))? {
+            Some(id) if id != old => Ok(false),
+            _ => remove_ref_file(&self.heads(), branch).map(|()| true),
+        }
     }
 
     fn get_objects(

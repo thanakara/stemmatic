@@ -139,8 +139,8 @@ fn local_remote_round_trips_objects_and_refs() {
     let c1 = add_commit(&a, 0, 30, 1);
     let objects = reachable(&a, &[c1], |_| false, |_| true).unwrap();
     remote.put_objects(&a, &objects, &NoProgress).unwrap();
-    remote.put_ref("main", c1, true).unwrap();
-    remote.put_ref("model/x", c1, true).unwrap();
+    assert!(remote.put_ref("main", None, c1, true).unwrap());
+    assert!(remote.put_ref("model/x", None, c1, true).unwrap());
 
     assert_eq!(remote.list_objects().unwrap(), a.list_objects().unwrap());
     assert_eq!(
