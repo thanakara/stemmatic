@@ -20,54 +20,54 @@ use stemmatic_core::{
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 create_exception!(
-    _stemmatic,
+    stemmatic,
     StemmaticError,
     PyException,
     "Base class for stemmatic errors."
 );
 create_exception!(
-    _stemmatic,
+    stemmatic,
     NotARepoError,
     StemmaticError,
     "No .stem/ repository found."
 );
 create_exception!(
-    _stemmatic,
+    stemmatic,
     InvalidInputError,
     StemmaticError,
-    "Bad ids, vectors, files or space."
+    "Bad ids, vectors, files, names or space, or an operation the repository's state refuses."
 );
 create_exception!(
-    _stemmatic,
+    stemmatic,
     RevisionError,
     StemmaticError,
-    "Unknown, ambiguous or unborn revision."
+    "Unknown, ambiguous or unborn revision, or a detached HEAD."
 );
 create_exception!(
-    _stemmatic,
+    stemmatic,
     LockedError,
     StemmaticError,
     "Another stemmatic process holds the lock."
 );
 create_exception!(
-    _stemmatic,
+    stemmatic,
     CorruptError,
     StemmaticError,
-    "A stored object failed validation."
+    "A store file is damaged, missing, or in a format this version can't read."
 );
 
 create_exception!(
-    _stemmatic,
+    stemmatic,
     RemoteError,
     StemmaticError,
     "Unknown remote or a failed remote operation."
 );
 
 create_exception!(
-    _stemmatic,
+    stemmatic,
     NonFastForwardError,
     RemoteError,
-    "The remote branch isn't an ancestor of the local one (fetch first, or force)."
+    "Push rejected: the remote branch isn't an ancestor of the local one, or moved meanwhile."
 );
 
 /// Forwards transfer progress to a Python object with `start(files, bytes)`,
@@ -185,12 +185,17 @@ fn fetch_dict<'py>(
     Ok(d)
 }
 
+/// Every variant is listed, so a new one has to pick its class here.
 fn to_py(e: Error) -> PyErr {
     let msg = e.to_string();
     match e {
         Error::NotARepo(_) => NotARepoError::new_err(msg),
         Error::Locked(_) => LockedError::new_err(msg),
-        Error::Corrupt { .. } | Error::MissingObject { .. } => CorruptError::new_err(msg),
+        Error::Corrupt { .. }
+        | Error::MissingObject { .. }
+        | Error::InvalidHead(_)
+        | Error::Config { .. }
+        | Error::UnsupportedFormat { .. } => CorruptError::new_err(msg),
         Error::NonFastForward { .. } | Error::RemoteMoved { .. } => {
             NonFastForwardError::new_err(msg)
         }
@@ -201,6 +206,7 @@ fn to_py(e: Error) -> PyErr {
         | Error::UnknownChunk { .. }
         | Error::AmbiguousRevision { .. }
         | Error::UnbornBranch(_)
+        | Error::DetachedHead
         | Error::NotInHistory { .. }
         | Error::RevisionOutOfRange { .. } => RevisionError::new_err(msg),
         Error::InvalidInput(_)
@@ -215,10 +221,15 @@ fn to_py(e: Error) -> PyErr {
         | Error::CurrentBranch(_)
         | Error::BranchNotMerged(_)
         | Error::IndexNotEmpty
+        | Error::NothingToCommit
+        | Error::NotFastForward { .. }
         | Error::EmptyMessage
         | Error::NoModel(_)
-        | Error::Model { .. } => InvalidInputError::new_err(msg),
-        _ => StemmaticError::new_err(msg),
+        | Error::Model { .. }
+        | Error::AlreadyInitialized(_)
+        | Error::InvalidObjectId(_) => InvalidInputError::new_err(msg),
+        // I/O on the store's own files (inputs report as BadFile) and raw Arrow errors.
+        Error::Io { .. } | Error::Arrow(_) => StemmaticError::new_err(msg),
     }
 }
 

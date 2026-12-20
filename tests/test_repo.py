@@ -127,7 +127,7 @@ def test_errors_map_to_exception_classes(
         stemmatic.Repo.open(tmp_path_factory.mktemp("elsewhere"))
     with pytest.raises(stemmatic.RevisionError, match="no commits yet"):
         repo.vectors()
-    with pytest.raises(stemmatic.StemmaticError, match="nothing to commit"):
+    with pytest.raises(stemmatic.InvalidInputError, match="nothing to commit"):
         repo.commit("empty")
     with pytest.raises(stemmatic.InvalidInputError, match="duplicate"):
         repo.add(["a", "a"], embeddings(2))
@@ -154,6 +154,56 @@ def test_damaged_store_files_are_corrupt_errors(repo: stemmatic.Repo, tmp_path: 
     ref.write_bytes(b"\xef\xbb\xbf" + ref.read_bytes())
     with pytest.raises(stemmatic.CorruptError, match=r"main: doesn't hold a commit id$"):
         repo.vectors()
+
+
+def test_every_error_has_its_class(repo: stemmatic.Repo, tmp_path: Path) -> None:
+    with pytest.raises(stemmatic.InvalidInputError, match=r"missing\.npy"):
+        repo.add_file(tmp_path / "missing.npy")
+    repo.add(ids(2), embeddings(2))
+    first = repo.commit("one")
+    repo.checkout("side", create=True)
+    repo.add(ids(1, 5), embeddings(1, seed=1), patch=True)
+    repo.commit("side")
+    repo.checkout("main")
+    repo.add(ids(1, 6), embeddings(1, seed=2), patch=True)
+    repo.commit("main")
+    with pytest.raises(stemmatic.InvalidInputError, match="have diverged"):
+        repo.merge("side")
+    with pytest.raises(stemmatic.InvalidInputError, match="already a stemmatic repository"):
+        stemmatic.Repo.init(tmp_path)
+
+    repo.checkout(first)
+    for call in (
+        repo.model,
+        lambda: repo.set_model("m@r2", local=True),
+        lambda: repo.merge("side"),
+        lambda: repo.promote("side"),
+        lambda: repo.rollback(first),
+    ):
+        with pytest.raises(stemmatic.RevisionError, match="HEAD is detached"):
+            call()
+
+    stem = tmp_path / ".stem"
+    for name, text, message in [
+        ("HEAD", "garbage\n", "invalid HEAD"),
+        ("config.toml", "format_version = 99\n", "unsupported format version 99"),
+        ("config.toml", "[[[\n", "invalid config"),
+    ]:
+        (stem / name).write_bytes(text.encode())
+        with pytest.raises(stemmatic.CorruptError, match=message):
+            stemmatic.Repo.open(tmp_path).status()
+
+
+def test_errors_pickle(tmp_path: Path) -> None:
+    import pickle
+
+    with pytest.raises(stemmatic.NotARepoError) as raised:
+        stemmatic.Repo.open(tmp_path)
+    e = raised.value
+    assert type(e).__module__ == "stemmatic"
+    back = pickle.loads(pickle.dumps(e))
+    assert type(back) is stemmatic.NotARepoError
+    assert back.args == e.args
 
 
 def test_remotes(repo: stemmatic.Repo) -> None:

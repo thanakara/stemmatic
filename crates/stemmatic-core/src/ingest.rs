@@ -48,7 +48,7 @@ pub(crate) fn read_exact_at(
 /// The first `n` bytes of `file` (fewer if the file is shorter).
 fn read_prefix(path: &Path, file: &File, len: u64, n: usize) -> Result<Vec<u8>> {
     let mut buf = vec![0u8; n.min(usize::try_from(len).unwrap_or(usize::MAX))];
-    read_exact_at(file, &mut buf, 0).at(path)?;
+    read_exact_at(file, &mut buf, 0).input(path)?;
     Ok(buf)
 }
 
@@ -64,8 +64,8 @@ impl MatrixFile {
     /// A safetensors file's `embeddings` tensor (or its only tensor): F32, 2-D.
     pub fn open_safetensors(path: &Path) -> Result<Self> {
         let bad = bad_file(path);
-        let file = File::open(path).at(path)?;
-        let file_len = file.metadata().at(path)?.len();
+        let file = File::open(path).input(path)?;
+        let file_len = file.metadata().input(path)?.len();
         let header_len = read_prefix(path, &file, file_len, 8)?
             .get(..8)
             .map(|b| u64::from_le_bytes(b.try_into().expect("8 bytes")) as usize)
@@ -139,8 +139,8 @@ impl MatrixFile {
 
     pub fn open_npy(path: &Path) -> Result<Self> {
         let bad = bad_file(path);
-        let file = File::open(path).at(path)?;
-        let file_len = file.metadata().at(path)?.len();
+        let file = File::open(path).input(path)?;
+        let file_len = file.metadata().input(path)?.len();
         // The header length sits in bytes 8..12 (8..10 for v1); then read the whole header.
         let (_, end) = header_bounds(&read_prefix(path, &file, file_len, 12)?).map_err(&bad)?;
         let prefix = read_prefix(path, &file, file_len, end)?;
@@ -188,8 +188,8 @@ impl MatrixFile {
             std::slice::from_raw_parts_mut(values.as_mut_ptr().cast::<u8>(), values.len() * 4)
         };
         let at = self.offset + (start * self.dims * 4) as u64;
-        let file = File::open(&self.path).at(&self.path)?;
-        read_exact_at(&file, bytes, at).at(&self.path)?;
+        let file = File::open(&self.path).input(&self.path)?;
+        read_exact_at(&file, bytes, at).input(&self.path)?;
         Ok(values.into())
     }
 }
@@ -299,7 +299,7 @@ impl Ids {
 
     fn parse(path: &Path, capacity: usize) -> Result<Self> {
         let bad = bad_file(path);
-        let bytes = fs::read(path).at(path)?;
+        let bytes = fs::read(path).input(path)?;
         let text = String::from_utf8(bytes)
             .map_err(|e| bad(format!("not UTF-8 (byte {})", e.utf8_error().valid_up_to())))?;
         let body_start = if text.starts_with('\u{feff}') { 3 } else { 0 };

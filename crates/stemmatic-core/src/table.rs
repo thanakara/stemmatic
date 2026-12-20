@@ -56,7 +56,7 @@ fn open(
     pick: impl FnOnce(&Schema) -> Msg<Vec<String>>,
 ) -> Result<(Vec<String>, Batches)> {
     let bad = bad_file(path);
-    let file = File::open(path).at(path)?;
+    let file = File::open(path).input(path)?;
     match path.extension().and_then(|e| e.to_str()) {
         Some("parquet") => {
             use parquet::arrow::ProjectionMask;
@@ -74,7 +74,7 @@ fn open(
         Some("arrow" | "feather" | "ipc") => {
             use arrow_ipc::reader::FileReader;
             let open = |projection| {
-                FileReader::try_new(File::open(path).at(path)?, projection)
+                FileReader::try_new(File::open(path).input(path)?, projection)
                     .map_err(|e| bad(format!("not an Arrow IPC file: {e}")))
             };
             let schema = open(None)?.schema();

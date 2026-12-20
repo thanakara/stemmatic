@@ -130,6 +130,9 @@ pub(crate) fn bad_file(path: &Path) -> impl Fn(String) -> Error + use<> {
 /// Attach the path an I/O error happened on.
 pub(crate) trait IoContext<T> {
     fn at(self, path: &Path) -> Result<T>;
+    /// For a file the caller gave (an input to add, an ids file): a [`Error::BadFile`] with
+    /// the same text as [`IoContext::at`], so a missing input is bad input, not a store failure.
+    fn input(self, path: &Path) -> Result<T>;
 }
 
 impl<T> IoContext<T> for std::io::Result<T> {
@@ -138,5 +141,9 @@ impl<T> IoContext<T> for std::io::Result<T> {
             path: path.to_path_buf(),
             source,
         })
+    }
+
+    fn input(self, path: &Path) -> Result<T> {
+        self.map_err(|source| bad_file(path)(source.to_string()))
     }
 }
