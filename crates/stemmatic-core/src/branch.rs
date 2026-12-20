@@ -18,7 +18,7 @@ use crate::manifest::Record;
 use crate::object::ObjectKind;
 use crate::plan::{HashKind, Upstream};
 use crate::refs::{
-    Head, empty_ref_dir, nested_refs, read_ref_file, remove_ref_file, validate_branch,
+    Head, nested_refs, read_ref_file, remove_ref_file, validate_branch, validate_new_branch,
 };
 use crate::remote::is_ancestor;
 use crate::rev::resolve;
@@ -30,18 +30,16 @@ pub fn branches(store: &Store) -> Result<Vec<(String, ObjectId)>> {
 }
 
 /// Every ref file below `dir` as (`/`-joined relative name, commit), sorted by name. Names that
-/// aren't valid branch names (such as stray editor files) are skipped. A directory below `dir`
-/// with no ref in it is an error ([`empty_ref_dir`]): it may be a ref that became a directory,
-/// and leaving it out would drop that branch's commits from gc's roots.
+/// no ref can have (stray files such as `.DS_Store`) are skipped, and so are directories with
+/// no ref in them: one a cleanup couldn't remove (a stray file, a handle held open) is no ref,
+/// and a ref that became one has lost its commit like a deleted ref file.
 pub(crate) fn scan_refs(dir: &Path) -> Result<Vec<(String, ObjectId)>> {
-    /// Whether `dir` holds a ref.
-    fn walk(dir: &Path, prefix: &str, out: &mut Vec<(String, ObjectId)>) -> Result<bool> {
+    fn walk(dir: &Path, prefix: &str, out: &mut Vec<(String, ObjectId)>) -> Result<()> {
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e).at(dir),
         };
-        let mut found = false;
         for entry in entries {
             let entry = entry.at(dir)?;
             let path = entry.path();
@@ -50,16 +48,12 @@ pub(crate) fn scan_refs(dir: &Path) -> Result<Vec<(String, ObjectId)>> {
                 continue;
             }
             if entry.file_type().at(&path)?.is_dir() {
-                if !walk(&path, &format!("{name}/"), out)? {
-                    return Err(empty_ref_dir(path));
-                }
-                found = true;
+                walk(&path, &format!("{name}/"), out)?;
             } else if let Some(id) = read_ref_file(&path)? {
                 out.push((name, id));
-                found = true;
             }
         }
-        Ok(found)
+        Ok(())
     }
     let mut out = Vec::new();
     walk(dir, "", &mut out)?;
@@ -162,10 +156,11 @@ pub(crate) fn branch_names(store: &Store) -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// Refuse a name for a new branch: invalid, taken, or one whose ref file would clash with
-/// another branch's (`model` and `model/x`) or shadow a remote's tracking refs (`origin/x`).
+/// Refuse a name for a new branch: invalid, taken (also in another case), or one whose ref file
+/// would clash with another branch's (`model` and `model/x`) or shadow a remote's tracking refs
+/// (`origin/x`).
 fn check_new_branch(store: &Store, name: &str) -> Result<()> {
-    validate_branch(name)?;
+    validate_new_branch(name)?;
     let invalid = |reason: String| Error::InvalidBranchName {
         name: name.to_owned(),
         reason,
@@ -188,7 +183,7 @@ fn check_new_branch(store: &Store, name: &str) -> Result<()> {
 
 /// Create `name` at revision `start`.
 pub fn create_branch(store: &Store, name: &str, start: &str) -> Result<ObjectId> {
-    validate_branch(name)?;
+    validate_new_branch(name)?;
     let _lock = store.lock()?;
     check_new_branch(store, name)?;
     let id = resolve(store, start)?;
@@ -313,7 +308,7 @@ fn leave_unborn(store: &Store, next: &Head) -> Result<()> {
 /// Put HEAD on a new, unborn branch `name` (`checkout --orphan`). Its first commit has no
 /// parent and may use any embedding space, which is how a branch for another model starts.
 pub fn checkout_orphan(store: &Store, name: &str, force: bool) -> Result<Checkout> {
-    validate_branch(name)?;
+    validate_new_branch(name)?;
     let _lock = store.lock()?;
     check_new_branch(store, name)?;
     let discard = !Index::load(store)?.is_empty();

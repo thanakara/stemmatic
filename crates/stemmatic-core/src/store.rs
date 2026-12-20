@@ -160,7 +160,7 @@ impl Store {
     }
 
     pub fn add_remote(&self, name: &str, url: &str) -> Result<()> {
-        crate::refs::validate_remote(name)?;
+        crate::refs::validate_new_remote(name)?;
         if url.trim().is_empty() {
             return Err(Error::InvalidInput("remote url is empty".into()));
         }

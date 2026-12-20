@@ -86,7 +86,8 @@ pub fn gc(store: &Store, dry_run: bool) -> Result<GcReport> {
 }
 
 /// Commits every ref points to: local branches, remote-tracking refs, and a detached HEAD. A
-/// ref that can't be read (HEAD's branch included) is an error, never a branch left out.
+/// ref file that can't be read, or a ref of HEAD's branch that can't, is an error, never a
+/// branch left out.
 fn roots(store: &Store) -> Result<Vec<ObjectId>> {
     let mut refs = scan_refs(&store.heads_dir())?;
     // One scan per remote: a remote's own directory may be empty (all its branches deleted).
@@ -104,8 +105,13 @@ fn roots(store: &Store) -> Result<Vec<ObjectId>> {
         Err(e) => return Err(e).at(&remotes),
     }
     let mut roots: Vec<ObjectId> = refs.into_iter().map(|(_, id)| id).collect();
-    if let Head::Detached(id) = store.head()? {
-        roots.push(id);
+    match store.head()? {
+        Head::Detached(id) => roots.push(id),
+        // In the scan already; read on its own so that one that can't be read (a directory
+        // with no refs in it, which the scan skips) is an error, not an unborn branch.
+        Head::Branch(branch) => {
+            store.read_ref(&branch)?;
+        }
     }
     Ok(roots)
 }

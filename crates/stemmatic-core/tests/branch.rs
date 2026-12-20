@@ -1,3 +1,5 @@
+use std::fs;
+
 use arrow_buffer::ScalarBuffer;
 use stemmatic_core::{
     AddOptions, Chunker, Commit, CommitOptions, Error, HashKind, Head, Lineage, Model, ObjectId,
@@ -70,9 +72,10 @@ fn case_and_trailing_dot_aliases_are_refused() {
     commit_one(&store, "a", 1);
     checkout(&store, "side", true, false).unwrap();
     for alias in ["Main", "MAIN", "main."] {
+        // `main.` is no ref there (invalid on Windows, a missing file elsewhere).
         assert!(matches!(
             delete_branch(&store, alias, true),
-            Err(Error::InvalidBranchName { .. })
+            Err(Error::InvalidBranchName { .. } | Error::UnknownBranch(_))
         ));
         assert!(matches!(
             checkout(&store, alias, false, false),
@@ -91,6 +94,92 @@ fn case_and_trailing_dot_aliases_are_refused() {
             Err(Error::InvalidBranchName { .. })
         ));
     }
+}
+
+/// A store from 0.11 may have branches whose names a new one can't take (`Feature`): they stay
+/// branches, so gc keeps their commits and HEAD can sit on one. Their name is taken in any
+/// case: a typed `feature` neither reaches `Feature` (on a case-insensitive file system it
+/// would open it) nor creates a second ref beside it.
+#[test]
+fn names_from_older_stores_stay_branches() {
+    let (_dir, store) = tmp_store();
+    let c1 = commit_one(&store, "a", 1);
+    checkout(&store, "side", true, false).unwrap();
+    let c2 = commit_one(&store, "b", 2);
+    checkout(&store, "main", false, false).unwrap();
+    let heads = store.root().join("refs/heads");
+    fs::rename(heads.join("side"), heads.join("Feature")).unwrap();
+    fs::create_dir(heads.join("Exp")).unwrap();
+    fs::write(heads.join("Exp/a"), format!("{c1}\n")).unwrap();
+
+    let names = |store: &Store| -> Vec<String> {
+        branches(store)
+            .unwrap()
+            .into_iter()
+            .map(|(b, _)| b)
+            .collect()
+    };
+    assert_eq!(names(&store), ["Exp/a", "Feature", "main"]);
+    assert!(
+        stemmatic_core::gc(&store, false)
+            .unwrap()
+            .objects
+            .is_empty()
+    );
+    assert_eq!(resolve(&store, "Feature").unwrap(), c2);
+
+    for name in ["feature", "exp/a", "exp"] {
+        let err = create_branch(&store, name, "main").unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidBranchName { .. }),
+            "{name}: {err}"
+        );
+        assert!(delete_branch(&store, name, true).is_err(), "{name}");
+        assert!(matches!(
+            checkout(&store, name, false, false),
+            Err(Error::UnknownRevision(_))
+        ));
+    }
+    assert_eq!(
+        create_branch(&store, "feature", "main")
+            .unwrap_err()
+            .to_string(),
+        r#"invalid branch name "feature": "Feature" exists"#
+    );
+
+    let co = checkout(&store, "Feature", false, false).unwrap();
+    assert_eq!(co.head, Head::Branch("Feature".into()));
+    common::configure(&store, common::MODEL); // its section, as 0.11 wrote it
+    let c3 = commit_one(&store, "c", 3);
+    assert_eq!(store.read_ref("Feature").unwrap(), Some(c3));
+    checkout(&store, "main", false, false).unwrap();
+    delete_branch(&store, "Feature", true).unwrap();
+    delete_branch(&store, "Exp/a", true).unwrap();
+    assert_eq!(names(&store), ["main"]);
+}
+
+/// A directory of refs that a delete couldn't remove (a stray file in it, such as `.DS_Store`)
+/// holds no branch: listing, gc and adding a remote go on.
+#[test]
+fn a_ref_directory_left_with_a_stray_file_is_no_branch() {
+    let (_dir, store) = tmp_store();
+    let c1 = commit_one(&store, "a", 1);
+    create_branch(&store, "model/a", "HEAD").unwrap();
+    let model = store.root().join("refs/heads/model");
+    fs::write(model.join(".DS_Store"), b"finder").unwrap();
+    delete_branch(&store, "model/a", false).unwrap();
+    assert!(model.is_dir());
+    fs::create_dir(store.root().join("refs/heads/empty")).unwrap();
+
+    assert_eq!(branches(&store).unwrap(), vec![("main".into(), c1)]);
+    assert_eq!(branch_list(&store).unwrap().len(), 1);
+    assert!(
+        stemmatic_core::gc(&store, false)
+            .unwrap()
+            .objects
+            .is_empty()
+    );
+    store.add_remote("origin", "D:/r").unwrap();
 }
 
 #[test]

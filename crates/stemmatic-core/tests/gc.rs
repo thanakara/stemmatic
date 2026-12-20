@@ -158,11 +158,12 @@ fn sweeps_only_old_tmp_files() {
     assert!(tmp.join("new.tmp").exists());
 }
 
-/// A ref damaged into a directory hides its branch's commits: gc refuses instead of deleting
-/// them (HEAD's branch, another branch, a nested one), and reading the ref says so too. A
-/// remote's own directory left empty is no damage.
+/// HEAD's branch whose ref is a directory with no refs in it would read as unborn: gc refuses
+/// instead of deleting its commits, and reading the ref says so too. Another branch's such
+/// directory is like a deleted ref file (no branch, read or written); so is a remote's own
+/// directory left empty.
 #[test]
-fn refuses_when_a_ref_is_a_directory_with_no_refs() {
+fn refuses_when_heads_ref_is_a_directory_with_no_refs() {
     let (dir, store) = tmp_store();
     add_ids(&store, &ids(0..4), 1.0, &AddOptions::default());
     let tip = commit_at(&store, 1);
@@ -173,27 +174,28 @@ fn refuses_when_a_ref_is_a_directory_with_no_refs() {
     assert!(gc(&store, false).unwrap().objects.is_empty());
 
     let objects = store.list_objects().unwrap();
-    store.write_ref("feat", tip).unwrap();
-    store.write_ref("model/a", tip).unwrap();
     let heads = store.root().join("refs/heads");
-    for branch in ["main", "feat", "model/a"] {
-        let path = heads.join(branch);
-        fs::remove_file(&path).unwrap();
-        fs::create_dir(&path).unwrap();
-        for dry_run in [true, false] {
-            let err = gc(&store, dry_run).unwrap_err();
-            assert!(
-                matches!(&err, Error::Corrupt { path: p, .. } if *p == path),
-                "{branch}: {err}"
-            );
-        }
-        assert!(matches!(store.read_ref(branch), Err(Error::Corrupt { .. })));
-        assert!(matches!(branches(&store), Err(Error::Corrupt { .. })));
-        assert_eq!(store.list_objects().unwrap(), objects);
-        fs::remove_dir(&path).unwrap();
-        store.write_ref(branch, tip).unwrap();
+    let path = heads.join("main");
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    for dry_run in [true, false] {
+        let err = gc(&store, dry_run).unwrap_err();
+        assert!(
+            matches!(&err, Error::Corrupt { path: p, .. } if *p == path),
+            "{err}"
+        );
     }
-    assert!(gc(&store, false).unwrap().objects.is_empty());
+    assert!(matches!(store.read_ref("main"), Err(Error::Corrupt { .. })));
+    assert_eq!(store.list_objects().unwrap(), objects);
+    fs::remove_dir(&path).unwrap();
+    store.write_ref("main", tip).unwrap();
+
+    for branch in ["feat", "model/a"] {
+        let path = heads.join(branch);
+        fs::create_dir_all(&path).unwrap();
+        assert_eq!(branches(&store).unwrap(), vec![("main".into(), tip)]);
+        assert!(gc(&store, false).unwrap().objects.is_empty());
+    }
 }
 
 /// Only files are objects: a directory named like one is neither listed nor collected.

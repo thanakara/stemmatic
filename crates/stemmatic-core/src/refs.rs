@@ -46,15 +46,12 @@ impl Store {
 
     /// Commit a branch points to, or `None` if the branch has no commits yet.
     pub fn read_ref(&self, branch: &str) -> Result<Option<ObjectId>> {
-        validate_branch(branch)?;
-        read_ref_file(&join_slashed(&self.heads_dir(), branch))
+        read_ref_named(&self.heads_dir(), branch)
     }
 
     /// Last known commit of `branch` on `remote` (updated by fetch and push).
     pub fn read_remote_ref(&self, remote: &str, branch: &str) -> Result<Option<ObjectId>> {
-        let dir = self.remote_refs_dir(remote)?;
-        validate_branch(branch)?;
-        read_ref_file(&join_slashed(&dir, branch))
+        read_ref_named(&self.remote_refs_dir(remote)?, branch)
     }
 
     pub fn write_remote_ref(&self, remote: &str, branch: &str, id: ObjectId) -> Result<()> {
@@ -108,6 +105,15 @@ pub(crate) fn join_slashed(dir: &Path, rel: &str) -> PathBuf {
     let mut path = dir.to_path_buf();
     path.extend(rel.split('/'));
     path
+}
+
+/// The commit in ref `branch` below `dir`, found by its exact spelling ([`find_ref`]).
+pub(crate) fn read_ref_named(dir: &Path, branch: &str) -> Result<Option<ObjectId>> {
+    validate_branch(branch)?;
+    match find_ref(dir, branch)? {
+        Some(path) => read_ref_file(&path),
+        None => Ok(None),
+    }
 }
 
 /// The commit in ref file `path`, or `None` if there is no such file: nothing there, a file
@@ -169,12 +175,65 @@ pub(crate) fn nested_refs(a: &str, b: &str) -> bool {
     under(a, b) || under(b, a)
 }
 
-/// A remote name is a single branch-name component (no `/`).
+/// `dir` joined with ref name `rel` if each component is there spelled exactly so, `None` if
+/// one is missing. A component there in another case is an error: on a case-insensitive file
+/// system (Windows, macOS, a network share) `Main` would open `main`. Directories of refs are
+/// small, so each component is looked up in a listing of its parent.
+pub(crate) fn find_ref(dir: &Path, rel: &str) -> Result<Option<PathBuf>> {
+    let mut path = dir.to_path_buf();
+    for (i, component) in rel.split('/').enumerate() {
+        let entries = match fs::read_dir(&path) {
+            Ok(entries) => entries,
+            Err(_) if !path.is_dir() => return Ok(None),
+            Err(e) => return Err(e).at(&path),
+        };
+        let mut other_case = None;
+        let mut exact = false;
+        for entry in entries {
+            let name = entry.at(&path)?.file_name();
+            if name == component {
+                exact = true;
+                break;
+            }
+            if name.eq_ignore_ascii_case(component) {
+                other_case = Some(name);
+            }
+        }
+        if !exact {
+            return match other_case {
+                Some(name) => {
+                    let mut existing: Vec<String> =
+                        rel.split('/').take(i).map(str::to_owned).collect();
+                    existing.push(name.to_string_lossy().into_owned());
+                    Err(Error::InvalidBranchName {
+                        name: rel.to_owned(),
+                        reason: format!("{:?} exists", existing.join("/")),
+                    })
+                }
+                None => Ok(None),
+            };
+        }
+        path.push(component);
+    }
+    Ok(Some(path))
+}
+
+/// A remote name is a single branch-name component (no `/`): one a store already has (see
+/// [`validate_branch`]).
 pub(crate) fn validate_remote(name: &str) -> Result<()> {
+    remote_check(name, false)
+}
+
+/// A name for a new remote (see [`validate_new_branch`]).
+pub(crate) fn validate_new_remote(name: &str) -> Result<()> {
+    remote_check(name, true)
+}
+
+fn remote_check(name: &str, new: bool) -> Result<()> {
     let reason = if name.contains('/') {
         Some("\"/\" is not allowed".to_owned())
     } else {
-        name_problem(name, "remote")
+        name_problem(name, "remote", new)
     };
     match reason {
         Some(reason) => Err(invalid_remote(name, &reason)),
@@ -186,11 +245,22 @@ pub(crate) fn invalid_remote(name: &str, reason: &str) -> Error {
     Error::InvalidInput(format!("invalid remote name {name:?}: {reason}"))
 }
 
-/// A conservative subset of git's rules, also safe as a path on case-insensitive file systems:
-/// `/`-separated components of `[a-z0-9._-]`, none empty, none starting with `.` or `-`, none
-/// ending in `.` or `.lock`, none a Windows device name.
+/// A name a ref may already have: a conservative subset of git's rules, as stemmatic has always
+/// accepted them (so a store from 0.11 keeps its branches): `/`-separated components of
+/// `[A-Za-z0-9._-]`, none empty, none starting with `.` or `-`, none ending in `.lock`. On
+/// Windows also none ending in `.` and none a device name, which can't be files there.
 pub(crate) fn validate_branch(name: &str) -> Result<()> {
-    match name_problem(name, "branch") {
+    branch_check(name, false)
+}
+
+/// A name for a new branch: also lowercase, none ending in `.` and none a Windows device name
+/// on any system, so it is the same ref on every file system and in a bucket.
+pub(crate) fn validate_new_branch(name: &str) -> Result<()> {
+    branch_check(name, true)
+}
+
+fn branch_check(name: &str, new: bool) -> Result<()> {
+    match name_problem(name, "branch", new) {
         Some(reason) => Err(Error::InvalidBranchName {
             name: name.to_owned(),
             reason,
@@ -199,18 +269,20 @@ pub(crate) fn validate_branch(name: &str) -> Result<()> {
     }
 }
 
-/// Why `name` can't be a `kind` (branch or remote) name, if it can't.
-fn name_problem(name: &str, kind: &str) -> Option<String> {
+/// Why `name` can't be a `kind` (branch or remote) name, if it can't; `new` for a name being
+/// created.
+fn name_problem(name: &str, kind: &str, new: bool) -> Option<String> {
     if name.is_empty() {
         return Some("empty".to_owned());
     }
-    if name.bytes().any(|b| b.is_ascii_uppercase()) {
+    if new && name.bytes().any(|b| b.is_ascii_uppercase()) {
         return Some(format!("{kind} names are lowercase"));
     }
+    let portable = new || cfg!(windows);
     name.split('/').find_map(|c| {
         let bad_char = c
             .chars()
-            .find(|&ch| !(ch.is_ascii_lowercase() || ch.is_ascii_digit() || "._-".contains(ch)));
+            .find(|&ch| !(ch.is_ascii_alphanumeric() || "._-".contains(ch)));
         Some(if c.is_empty() {
             "empty component".to_owned()
         } else if let Some(ch) = bad_char {
@@ -219,9 +291,9 @@ fn name_problem(name: &str, kind: &str) -> Option<String> {
             format!("{c:?} starts with \"{}\"", &c[..1])
         } else if c.ends_with(".lock") {
             format!("{c:?} ends with \".lock\"")
-        } else if c.ends_with('.') {
+        } else if portable && c.ends_with('.') {
             format!("{c:?} ends with \".\"")
-        } else if is_device_name(c) {
+        } else if portable && is_device_name(c) {
             format!("{c:?} is a Windows device name")
         } else {
             return None;
@@ -229,9 +301,12 @@ fn name_problem(name: &str, kind: &str) -> Option<String> {
     })
 }
 
-/// `nul`, `con`, `com1`, …, also with an extension (`nul.txt`): Windows opens the device.
+/// `nul`, `con`, `com1`, …, in any case and also with an extension (`nul.txt`): Windows opens
+/// the device.
 fn is_device_name(component: &str) -> bool {
     let stem = component.split('.').next().unwrap_or(component);
+    let stem = stem.to_ascii_lowercase();
+    let stem = stem.as_str();
     matches!(stem, "con" | "prn" | "aux" | "nul")
         || ["com", "lpt"].iter().any(|p| {
             stem.strip_prefix(p)
@@ -241,7 +316,7 @@ fn is_device_name(component: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{validate_branch, validate_remote};
+    use super::{validate_branch, validate_new_branch, validate_new_remote, validate_remote};
 
     #[test]
     fn branch_names() {
@@ -254,19 +329,31 @@ mod tests {
             "com10",
             "console",
         ] {
+            assert!(validate_new_branch(good).is_ok(), "{good}");
             assert!(validate_branch(good).is_ok(), "{good}");
         }
         for bad in [
             "", "/main", "main/", "a//b", ".hidden", "-x", "a/../b", "x.lock", "sp ace", "é",
-            "Main", "HEAD", "main.", "a./b", "nul", "a/con", "lpt1.txt", "com9",
         ] {
+            assert!(validate_new_branch(bad).is_err(), "{bad}");
             assert!(validate_branch(bad).is_err(), "{bad}");
         }
+        // Names 0.11 could create: never new, still read (on Windows, not those it can't hold).
+        for old in ["Main", "HEAD", "exp/A"] {
+            assert!(validate_new_branch(old).is_err(), "{old}");
+            assert!(validate_branch(old).is_ok(), "{old}");
+        }
+        for old in ["main.", "a./b", "nul", "a/con", "lpt1.txt", "com9", "NUL"] {
+            assert!(validate_new_branch(old).is_err(), "{old}");
+            assert_eq!(validate_branch(old).is_ok(), cfg!(not(windows)), "{old}");
+        }
+        assert!(validate_new_remote("Origin").is_err());
+        assert!(validate_remote("Origin").is_ok());
     }
 
     #[test]
     fn one_reason_per_rule() {
-        let reason = |name| validate_branch(name).unwrap_err().to_string();
+        let reason = |name| validate_new_branch(name).unwrap_err().to_string();
         assert_eq!(
             reason("Main"),
             r#"invalid branch name "Main": branch names are lowercase"#
@@ -300,7 +387,7 @@ mod tests {
             reason("m/nul"),
             r#"invalid branch name "m/nul": "nul" is a Windows device name"#
         );
-        let remote = |name| validate_remote(name).unwrap_err().to_string();
+        let remote = |name| validate_new_remote(name).unwrap_err().to_string();
         assert_eq!(
             remote("Origin"),
             r#"invalid input: invalid remote name "Origin": remote names are lowercase"#

@@ -568,10 +568,10 @@ fn fetch_of_a_commit_missing_on_the_remote_says_so() {
     assert_eq!(s.b.read_remote_ref("origin", "main").unwrap(), None);
 }
 
-/// A remote ref damaged into a directory isn't a branch gone from the remote: fetch fails
-/// naming it, and the tracking ref stays, `prune` or not.
+/// A remote ref that is a directory with no refs in it (a delete that couldn't remove it, or a
+/// damaged ref) is no branch: fetch reports it gone, and only `prune` deletes the tracking ref.
 #[test]
-fn a_remote_ref_that_is_a_directory_is_an_error_not_gone() {
+fn a_remote_ref_that_is_a_directory_with_no_refs_is_gone() {
     let s = setup();
     let tip = add_commit(&s.a, 0..10, 0.0, 1);
     push(&s.a, "origin", &s.remote, "main", false, &NoProgress).unwrap();
@@ -580,14 +580,25 @@ fn a_remote_ref_that_is_a_directory_is_an_error_not_gone() {
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
 
-    for prune in [false, true] {
-        let err = fetch(&s.b, "origin", &s.remote, prune, &NoProgress).unwrap_err();
-        assert!(
-            matches!(&err, Error::Corrupt { path: p, .. } if *p == path),
-            "{err}"
-        );
-        assert_eq!(s.b.read_remote_ref("origin", "main").unwrap(), Some(tip));
-    }
+    let r = fetch(&s.b, "origin", &s.remote, false, &NoProgress).unwrap();
+    assert_eq!(r.gone, vec![("main".to_owned(), tip)]);
+    assert_eq!(s.b.read_remote_ref("origin", "main").unwrap(), Some(tip));
+    let r = fetch(&s.b, "origin", &s.remote, true, &NoProgress).unwrap();
+    assert_eq!(r.pruned, ["main"]);
+    assert_eq!(s.b.read_remote_ref("origin", "main").unwrap(), None);
+}
+
+/// A branch named by 0.11 (`Feature`, which a new branch can't be) pushes and fetches like any.
+#[test]
+fn a_branch_named_by_an_older_store_pushes_and_fetches() {
+    let s = setup();
+    let tip = add_commit(&s.a, 0..10, 0.0, 1);
+    s.a.write_ref("Feature", tip).unwrap();
+    push(&s.a, "origin", &s.remote, "Feature", false, &NoProgress).unwrap();
+    assert_eq!(s.remote.read_ref("Feature").unwrap(), Some(tip));
+    fetch(&s.b, "origin", &s.remote, false, &NoProgress).unwrap();
+    assert_eq!(s.b.read_remote_ref("origin", "Feature").unwrap(), Some(tip));
+    assert!(gc(&s.b, false).unwrap().objects.is_empty());
 }
 
 /// A damaged local shard is refused before anything is sent: the remote never gets an object

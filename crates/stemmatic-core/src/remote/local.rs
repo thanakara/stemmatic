@@ -14,7 +14,7 @@ use crate::error::{Error, IoContext, Result};
 use crate::gc::sweep_tmp;
 use crate::id::ObjectId;
 use crate::object::ObjectKind;
-use crate::refs::{join_slashed, read_ref_file, remove_ref_file, validate_branch};
+use crate::refs::{join_slashed, read_ref_named, remove_ref_file};
 use crate::store::Store;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -97,8 +97,7 @@ impl Remote for LocalRemote {
     }
 
     fn read_ref(&self, branch: &str) -> Result<Option<ObjectId>> {
-        validate_branch(branch)?;
-        read_ref_file(&self.head_path(branch))
+        read_ref_named(&self.heads(), branch)
     }
 
     fn put_objects(
@@ -140,14 +139,14 @@ impl Remote for LocalRemote {
         new: ObjectId,
         set_head: bool,
     ) -> Result<bool> {
-        validate_branch(branch)?;
         let _lock = self.lock()?;
-        let path = self.head_path(branch);
-        let current = read_ref_file(&path)?;
+        let current = read_ref_named(&self.heads(), branch)?;
         if current != old && current != Some(new) {
             return Ok(false);
         }
-        self.place(&path, |tmp| fs::write(tmp, format!("{new}\n")))?;
+        self.place(&self.head_path(branch), |tmp| {
+            fs::write(tmp, format!("{new}\n"))
+        })?;
         let head = self.root.join("HEAD");
         if set_head && !head.exists() {
             self.place(&head, |tmp| {
@@ -158,9 +157,8 @@ impl Remote for LocalRemote {
     }
 
     fn delete_ref(&self, branch: &str, old: ObjectId) -> Result<bool> {
-        validate_branch(branch)?;
         let _lock = self.lock()?;
-        match read_ref_file(&self.head_path(branch))? {
+        match read_ref_named(&self.heads(), branch)? {
             Some(id) if id != old => Ok(false),
             _ => remove_ref_file(&self.heads(), branch).map(|()| true),
         }
