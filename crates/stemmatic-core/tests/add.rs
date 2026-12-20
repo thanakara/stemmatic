@@ -337,6 +337,18 @@ fn add_rm_and_plan_check_ids_alike() {
     assert!(!store.root().join("index").exists());
 }
 
+/// A thread count far above the shard count costs nothing (B2: it used to spawn them all).
+#[test]
+fn huge_thread_counts_start_a_writer_per_shard() {
+    let (_dir, store) = tmp_store();
+    let opts = AddOptions {
+        threads: 1_000_000,
+        ..small_shards(2)
+    };
+    let report = add(&store, &ids(0..5), vecs(5, 2, 0.0), 2, &opts).unwrap();
+    assert_eq!(report.shards.len(), 3);
+}
+
 #[test]
 fn nan_and_infinity_are_refused() {
     let (_dir, store) = tmp_store();

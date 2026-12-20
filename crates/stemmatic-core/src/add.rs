@@ -349,6 +349,11 @@ fn shard_ranges(rows: usize, per_shard: usize) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// `threads` writers, but no more than there are shards to write (and at least one).
+fn writers(threads: usize, shards: usize) -> usize {
+    threads.min(shards).max(1)
+}
+
 /// Write one shard per range on `threads` workers. Workers claim ranges in order, so a
 /// sequential source ([`InOrder`]) is never asked for rows far ahead of the ones it has read.
 fn write_shards(
@@ -360,7 +365,7 @@ fn write_shards(
     let failed = AtomicBool::new(false);
     let mut shards = vec![None; ranges.len()];
     std::thread::scope(|s| {
-        let workers: Vec<_> = (0..threads.max(1))
+        let workers: Vec<_> = (0..writers(threads, ranges.len()))
             .map(|_| {
                 s.spawn(|| -> Result<Vec<(usize, ObjectId)>> {
                     let mut done = Vec::new();
@@ -562,5 +567,19 @@ pub(crate) fn validate_ids<S: AsRef<str>>(ids: &[S]) -> Result<()> {
     match sorted.windows(2).find(|w| w[0] == w[1]) {
         Some(w) => Err(Error::DuplicateId(w[0].to_owned())),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::writers;
+
+    /// A thread per shard at most (B2: `--threads 200000` spawned 200k threads for 10 rows).
+    #[test]
+    fn writers_never_outnumber_shards() {
+        assert_eq!(writers(200_000, 1), 1);
+        assert_eq!(writers(8, 3), 3);
+        assert_eq!(writers(8, 100), 8);
+        assert_eq!(writers(0, 5), 1);
     }
 }
