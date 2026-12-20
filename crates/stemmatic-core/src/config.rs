@@ -4,7 +4,8 @@
 //! stemmatic keeps the section in step as branches move: a new branch takes its start commit's
 //! model (`checkout -b` on an unborn branch copies the section), promote, rollback, fast-forward
 //! merges and pulls set it to the new tip's, and deleting a branch removes it. An orphan
-//! starts without one.
+//! starts without a model, and an unborn branch HEAD leaves loses its model. Other keys in a
+//! section are the user's: only deleting the branch removes them.
 
 use crate::commit::Commit;
 use crate::error::{Error, Result};

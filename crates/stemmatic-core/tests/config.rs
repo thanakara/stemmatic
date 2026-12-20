@@ -288,6 +288,61 @@ tags = ["x", "y"]
     }
 }
 
+/// An unborn branch HEAD leaves has no ref, so `branch -D` can't remove its section: leaving
+/// it drops its model (the user's keys stay).
+#[test]
+fn leaving_an_unborn_branch_drops_its_model() {
+    let (_dir, store) = tmp_store();
+    let (a, b) = ("my/model@v1", "other/m@r2");
+    let c1 = commit_row(&store, "a", a, 1);
+
+    // By checkout to another branch, and to a commit.
+    for target in ["main".to_owned(), c1.to_hex()] {
+        checkout_orphan(&store, "cand", false).unwrap();
+        set_model(&store, m(b), true, &Offline).unwrap();
+        checkout(&store, &target, false, false).unwrap();
+        assert!(!config(&store).contains("[branch.cand]"), "{target}");
+        checkout(&store, "main", false, false).unwrap();
+    }
+
+    // By `checkout -b` (which takes the model along) and by another orphan; a reminder stays.
+    checkout_orphan(&store, "cand", false).unwrap();
+    set_model(&store, m(b), true, &Offline).unwrap();
+    let path = store.root().join("config.toml");
+    let text = config(&store).replace("[branch.cand]\n", "[branch.cand]\nchunker = \"c\"\n");
+    std::fs::write(&path, text).unwrap();
+    checkout(&store, "cand2", true, false).unwrap();
+    assert_eq!(model(&store).unwrap(), Some(m(b)));
+    checkout_orphan(&store, "cand3", false).unwrap();
+    let text = config(&store);
+    assert!(
+        text.contains("[branch.cand]\nchunker = \"c\"\n\n"),
+        "{text}"
+    );
+    assert!(!text.contains("cand2"), "{text}");
+    assert!(
+        text.contains(&format!("[branch.main]\nmodel = \"{a}\"\n")),
+        "{text}"
+    );
+}
+
+#[test]
+fn remote_config_writes_take_the_lock() {
+    let (_dir, store) = tmp_store();
+    store.add_remote("origin", "D:/o").unwrap();
+    let lock = store.lock().unwrap();
+    assert!(matches!(
+        store.add_remote("backup", "D:/b"),
+        Err(Error::Locked(_))
+    ));
+    assert!(matches!(
+        store.remove_remote("origin"),
+        Err(Error::Locked(_))
+    ));
+    drop(lock);
+    store.remove_remote("origin").unwrap();
+}
+
 #[test]
 fn a_pulled_branch_takes_the_tips_model() {
     let (_dir, store) = tmp_store();

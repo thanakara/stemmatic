@@ -133,6 +133,7 @@ impl Store {
         if url.trim().is_empty() {
             return Err(Error::InvalidInput("remote url is empty".into()));
         }
+        let _lock = self.lock()?;
         let mut config = self.read_config()?;
         if config.remotes.contains_key(name) {
             return Err(Error::RemoteExists(name.to_owned()));
@@ -157,6 +158,7 @@ impl Store {
 
     /// Remove the remote `name` and its tracking refs.
     pub fn remove_remote(&self, name: &str) -> Result<()> {
+        let _lock = self.lock()?;
         let mut config = self.read_config()?;
         if config.remotes.remove(name).is_none() {
             return Err(Error::UnknownRemote(name.to_owned()));

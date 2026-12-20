@@ -279,12 +279,25 @@ pub fn checkout(store: &Store, target: &str, create: bool, force: bool) -> Resul
     if discard {
         Index::default().save(store)?;
     }
+    leave_unborn(store, &head)?;
     store.set_head(&head)?;
     Ok(Checkout {
         head,
         commit,
         discarded_index: discard,
     })
+}
+
+/// Before HEAD moves to `next`: an unborn branch it leaves never had a commit, so its model
+/// goes (`branch -D` can't reach a branch without a ref). The user's own keys stay.
+fn leave_unborn(store: &Store, next: &Head) -> Result<()> {
+    if let Head::Branch(current) = store.head()?
+        && !matches!(next, Head::Branch(b) if *b == current)
+        && store.read_ref(&current)?.is_none()
+    {
+        store.set_branch_model(&current, None)?;
+    }
+    Ok(())
 }
 
 /// Put HEAD on a new, unborn branch `name` (`checkout --orphan`). Its first commit has no
@@ -303,6 +316,7 @@ pub fn checkout_orphan(store: &Store, name: &str, force: bool) -> Result<Checkou
     // A model left by an earlier unborn branch of this name doesn't carry over.
     store.set_branch_model(name, None)?;
     let head = Head::Branch(name.to_owned());
+    leave_unborn(store, &head)?;
     store.set_head(&head)?;
     Ok(Checkout {
         head,
