@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0](https://github.com/thanakara/stemmatic/compare/v0.11.1...v0.12.0) - 2026-12-25
+
+### <!-- 2 -->Bug Fixes
+
+- *(tables)* read lz4/zstd Arrow IPC files; name the file in table errors
+- *(py)* refuse a bare str for ids; release the GIL in reset; guard VectorBatches
+- *(py)* exception classes that fit and pickle
+- *(store)* name damaged files in errors; recreate tmp/
+- *(remote)* replace stale tracking refs, report missing remotes and branches
+- *(remote)* move a remote branch only if it is where push found it
+- *(refs)* [**breaking**] lowercase-only branch and remote names
+- *(gc)* skip temp files that vanish during a sweep
+- *(remote)* stream pushed copies so their temp files are new
+- *(export)* rename the .npy before the ids
+- *(refs)* keep branches named by older stores; ignore ref dirs with no refs
+- *(cli)* state each fact once
+- *(rm)* refuse on a detached HEAD and count only ids that exist
+- *(export)* write through temp files; refuse outputs inside the store
+- *(add)* start no more writer threads than shards
+- *(ids)* one id reader and one id check for add, rm and plan
+- *(ingest)* check safetensors offsets and shape
+- *(add)* normalized branches need unit rows; others take any rows
+- *(index)* report a damaged staging index instead of panicking
+- *(gc)* refuse when a ref can't be read
+- *(remote)* verify objects before pushing them
+- *(core)* verify commit ids on read
+- *(remote)* sweep stale temp files on the remote
+- [**breaking**] pull and merge refuse while changes are staged
+- *(remote)* upload commits after their data, oldest first
+- *(remote)* resolve relative urls against the store; refuse a store as a remote
+- *(config)* lock config writes in remote add/remove; drop an abandoned unborn branch's model
+- *(config)* keep keys stemmatic doesn't use
+- *(branch)* mark promoted only while that promote is current
+- *(refs)* read invalid or directory refs as missing
+
 ## [0.11.1](https://github.com/thanakara/stemmatic/compare/v0.11.0...v0.11.1) - 2026-12-20
 
 ### <!-- 2 -->Bug Fixes
