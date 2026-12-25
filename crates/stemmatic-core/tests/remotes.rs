@@ -92,15 +92,18 @@ fn a_store_is_not_a_remote() {
     let (a, b) = (dir.path().join("a"), dir.path().join("b"));
     let store = Store::init(&a).unwrap();
     Store::init(&b).unwrap();
-    for url in [
+    let mut urls = vec![
         ".stem",
         ".",
         "../a",
         "../b",
         "../b/.stem",
         "file://../b/.stem/objects",
-        "../B/.STEM",
-    ] {
+    ];
+    if cfg!(any(windows, target_os = "macos")) {
+        urls.push("../B/.STEM"); // the same folder where the file system ignores case
+    }
+    for url in urls {
         let err = store.add_remote("x", url).unwrap_err();
         assert!(matches!(err, Error::InvalidInput(_)), "{url}: {err:?}");
     }

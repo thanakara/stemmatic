@@ -173,7 +173,13 @@ fn export_refuses_paths_in_the_store_and_one_file_for_both() {
     let head_bytes = std::fs::read(&head_file).unwrap();
     let ok = dir.path().join("ok.npy");
     let ok_ids = dir.path().join("ok.ids.txt");
-    let sneaky = dir.path().join("sub/../.STEM/HEAD"); // another spelling, any case
+    // Another spelling; in another case where the file system ignores case.
+    let stem = if cfg!(any(windows, target_os = "macos")) {
+        ".STEM"
+    } else {
+        ".stem"
+    };
+    let sneaky = dir.path().join(format!("sub/../{stem}/HEAD"));
     std::fs::create_dir(dir.path().join("sub")).unwrap();
     for (npy, ids) in [
         (&head_file, &ok_ids),
